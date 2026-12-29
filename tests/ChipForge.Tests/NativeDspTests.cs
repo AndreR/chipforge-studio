@@ -71,8 +71,8 @@ public class NativeDspTests
             fixed (float** ppPtrs = ptrs)
             fixed (nuint* pLens = lens)
             {
-                float selfLoss = NativeDsp.chipforge_eval_loss(ppPtrs, pLens, &sample, 1, in targetG, in f, 22050, 0, 1, 1, 0.0f);
-                float diffLoss = NativeDsp.chipforge_eval_loss(ppPtrs, pLens, &sample, 1, in otherG, in f, 22050, 0, 1, 1, 0.0f);
+                float selfLoss = NativeDsp.chipforge_eval_loss_ex(ppPtrs, pLens, &sample, 1, in targetG, in f, 22050, 0, 1, 1, 0.0f, 0, 0);
+                float diffLoss = NativeDsp.chipforge_eval_loss_ex(ppPtrs, pLens, &sample, 1, in otherG, in f, 22050, 0, 1, 1, 0.0f, 0, 0);
                 Assert.True(selfLoss < 1e-4f, $"Expected self-loss ~0, got {selfLoss}");
                 Assert.True(diffLoss > selfLoss + 0.05f, $"Expected mismatched loss > self-loss, got {diffLoss} vs {selfLoss}");
             }
@@ -317,15 +317,15 @@ public class NativeDspTests
         float* detunes = stackalloc float[3] { 0f, 0f, 6f };
         byte* vols = stackalloc byte[3] { 15, 4, 15 };
 
-        nuint monoLen = NativeDsp.chipforge_render_cross_sid_note(
-            genomes, filters, detunes, vols, 3, 60, 0.35f, 0.8f, 22050, 0, 1, 0, null, 0);
+        nuint monoLen = NativeDsp.chipforge_render_cross_sid_note_exact(
+            genomes, filters, detunes, vols, 3, 60, 0.35f, 0.0f, 0.8f, 22050, 0, 1, 0, null, 0);
         Assert.True(monoLen > 1000);
 
         float[] mono = new float[monoLen];
         fixed (float* pMono = mono)
         {
-            nuint w = NativeDsp.chipforge_render_cross_sid_note(
-                genomes, filters, detunes, vols, 3, 60, 0.35f, 0.8f, 22050, 0, 1, 0, pMono, monoLen);
+            nuint w = NativeDsp.chipforge_render_cross_sid_note_exact(
+                genomes, filters, detunes, vols, 3, 60, 0.35f, 0.0f, 0.8f, 22050, 0, 1, 0, pMono, monoLen);
             Assert.Equal(monoLen, w);
         }
 

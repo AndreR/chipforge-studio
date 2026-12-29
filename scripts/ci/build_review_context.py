@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +46,14 @@ DEFAULT_MAX_FILES_PER_CHUNK = 20
 DEFAULT_MAX_CHUNK_LINES = 6000
 MAX_SUSPECTS_PER_FILE = 12
 SKIP_LLM_DOMAINS = {"locales", "sidfont-data"}
+
+LINKED_ISSUE_RE = re.compile(
+    r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*#(\d+)\b"
+)
+MAX_ISSUE_BODY_CHARS = 2500
+MAX_TOTAL_ISSUE_CHARS = 8000
+MAX_LINKED_ISSUES = 10
+TRUNCATION_SUFFIX = "\n...[truncated]"
 
 
 def run_git(args: list[str], cwd: Path) -> str:
@@ -304,6 +314,156 @@ def plan_chunks(
     return chunks
 
 
+def extract_linked_issue_numbers(pr_body: str) -> list[int]:
+    """Extract unique GitHub issue numbers referenced by Closes/Fixes/Resolves #N in order."""
+    if not pr_body:
+        return []
+    seen: set[int] = set()
+    numbers: list[int] = []
+    for match in LINKED_ISSUE_RE.finditer(pr_body):
+        num = int(match.group(1))
+        if num > 0 and num not in seen:
+            seen.add(num)
+            numbers.append(num)
+    return numbers
+
+
+def truncate_issue_body(body: str, max_chars: int) -> tuple[str, bool]:
+    """Truncate an issue body cleanly to at most max_chars characters."""
+    normalized = (body or "").replace("\r\n", "\n").strip()
+    if not normalized:
+        return "", False
+    if max_chars <= 0:
+        return "", True
+    if len(normalized) <= max_chars:
+        return normalized, False
+
+    if max_chars <= len(TRUNCATION_SUFFIX):
+        return normalized[:max_chars], True
+
+    cutoff = max_chars - len(TRUNCATION_SUFFIX)
+    head = normalized[:cutoff]
+    min_keep = int(cutoff * 0.6)
+    best_break = max(head.rfind("\n"), head.rfind(" "))
+    if best_break >= min_keep:
+        head = head[:best_break]
+    head = head.rstrip()
+    return f"{head}{TRUNCATION_SUFFIX}", True
+
+
+def normalize_linked_issues(
+    raw_issues: list[dict[str, Any]],
+    max_body_chars: int = MAX_ISSUE_BODY_CHARS,
+    max_total_chars: int = MAX_TOTAL_ISSUE_CHARS,
+    max_issues: int = MAX_LINKED_ISSUES,
+) -> list[dict[str, Any]]:
+    """Normalize and bound linked GitHub issue payloads for the review manifest."""
+    normalized: list[dict[str, Any]] = []
+    remaining_total = max(0, max_total_chars)
+    seen_numbers: set[int] = set()
+
+    for raw in raw_issues:
+        if len(normalized) >= max_issues:
+            break
+        if not isinstance(raw, dict):
+            continue
+        number = raw.get("number")
+        if not isinstance(number, int) or number <= 0 or number in seen_numbers:
+            continue
+        seen_numbers.add(number)
+
+        labels: list[str] = []
+        for lbl in raw.get("labels") or []:
+            if isinstance(lbl, dict) and lbl.get("name"):
+                labels.append(str(lbl["name"]))
+            elif isinstance(lbl, str) and lbl:
+                labels.append(lbl)
+
+        body_budget = min(max_body_chars, remaining_total)
+        body_text, truncated = truncate_issue_body(str(raw.get("body") or ""), body_budget)
+        remaining_total = max(0, remaining_total - len(body_text))
+
+        normalized.append(
+            {
+                "number": number,
+                "title": str(raw.get("title") or "").strip(),
+                "state": str(raw.get("state") or "").strip(),
+                "labels": labels,
+                "body": body_text,
+                "body_truncated": truncated,
+            }
+        )
+    return normalized
+
+
+def run_gh_json(args: list[str], cwd: Path, timeout: int = 15) -> Any | None:
+    """Run a read-only gh CLI query and return parsed JSON, or None on any failure."""
+    try:
+        result = subprocess.run(
+            ["gh", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"[warn] gh {' '.join(args)} unavailable/failed: {exc}", file=sys.stderr)
+        return None
+    if result.returncode != 0:
+        print(
+            f"[warn] gh {' '.join(args)} failed ({result.returncode}): {result.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        return json.loads(result.stdout or "null")
+    except json.JSONDecodeError as exc:
+        print(f"[warn] gh {' '.join(args)} invalid JSON: {exc}", file=sys.stderr)
+        return None
+
+
+def fetch_linked_issues(
+    repo_root: Path,
+    pr_number: int,
+    github_repo: str = "",
+    gh_runner: Callable[[list[str], Path], Any | None] = run_gh_json,
+    max_body_chars: int = MAX_ISSUE_BODY_CHARS,
+    max_total_chars: int = MAX_TOTAL_ISSUE_CHARS,
+    max_issues: int = MAX_LINKED_ISSUES,
+) -> list[dict[str, Any]]:
+    """Fetch PR body via gh and resolve linked issues; gracefully degrades to []."""
+    if pr_number <= 0:
+        return []
+
+    repo_args = ["--repo", github_repo] if github_repo else []
+    pr_data = gh_runner(["pr", "view", str(pr_number), *repo_args, "--json", "body"], repo_root)
+    if not isinstance(pr_data, dict):
+        return []
+
+    issue_numbers = extract_linked_issue_numbers(str(pr_data.get("body") or ""))
+    if not issue_numbers:
+        return []
+
+    raw_issues: list[dict[str, Any]] = []
+    for issue_num in issue_numbers[:max_issues]:
+        issue_data = gh_runner(
+            ["issue", "view", str(issue_num), *repo_args, "--json", "number,title,state,labels,body"],
+            repo_root,
+        )
+        if isinstance(issue_data, dict):
+            raw_issues.append(issue_data)
+
+    return normalize_linked_issues(
+        raw_issues,
+        max_body_chars=max_body_chars,
+        max_total_chars=max_total_chars,
+        max_issues=max_issues,
+    )
+
+
 def build_manifest(
     repo_root: Path,
     base_ref: str,
@@ -312,6 +472,8 @@ def build_manifest(
     max_suspects: int,
     max_files_per_chunk: int,
     max_chunk_lines: int,
+    pr_number: int = 0,
+    github_repo: str = "",
 ) -> dict[str, Any]:
     diff_range = f"{base_ref}...{head_ref}" if head_ref != "WORKING" else base_ref
     pathspec_excludes = [f":(exclude){prefix.rstrip('/')}" for prefix in EXCLUDED_DIFF_PREFIXES]
@@ -388,10 +550,13 @@ def build_manifest(
         data_summary["meta_files_changed"] and any(d == "build-ci" for d in domain_counts)
     )
 
+    linked_issues = fetch_linked_issues(repo_root, pr_number, github_repo) if pr_number > 0 else []
+
     manifest: dict[str, Any] = {
         "base_ref": base_ref,
         "head_ref": head_ref,
         "head_sha": head_sha,
+        "linked_issues": linked_issues,
         "total_changed_files": len(changed),
         "reviewable_files_count": len(reviewable_files),
         "domain_counts": dict(sorted(domain_counts.items())),
@@ -428,7 +593,13 @@ def build_manifest(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build PR review manifest JSON.")
-    parser.add_argument("--repo", default=".", help="Repository root directory.")
+    parser.add_argument("--repo-root", default=".", help="Workspace git repository root directory.")
+    parser.add_argument(
+        "--repo",
+        default=os.environ.get("GITHUB_REPOSITORY", ""),
+        help="GitHub owner/repo (e.g. owner/repo) for fetching PR and linked issues via gh.",
+    )
+    parser.add_argument("--pr", type=int, default=0, help="Optional PR number to fetch linked GitHub issues.")
     parser.add_argument("--base", default="origin/main", help="Base git ref (e.g. origin/main or HEAD).")
     parser.add_argument("--head", default="HEAD", help="Head git ref, or 'WORKING' for uncommitted working tree.")
     parser.add_argument("--gates-dir", default="", help="Optional directory containing CI gate JSON reports.")
@@ -448,7 +619,7 @@ def main() -> int:
     parser.add_argument("--out", default=".review-artifacts/pr-manifest.json", help="Output JSON file path.")
     args = parser.parse_args()
 
-    repo_root = Path(args.repo).resolve()
+    repo_root = Path(args.repo_root).resolve()
     gates_dir = Path(args.gates_dir).resolve() if args.gates_dir else None
     manifest = build_manifest(
         repo_root,
@@ -458,6 +629,8 @@ def main() -> int:
         args.max_suspects,
         args.max_files_per_chunk,
         args.max_chunk_lines,
+        pr_number=args.pr,
+        github_repo=args.repo,
     )
 
     out_path = Path(args.out)
@@ -468,7 +641,8 @@ def main() -> int:
         f"{manifest['reviewable_files_count']} reviewable, "
         f"{manifest['data_summary']['total_files']} data-skipped, "
         f"{len(manifest['chunks'])} chunks, "
-        f"{manifest['suspect_hunks_total']} suspect hunks)."
+        f"{manifest['suspect_hunks_total']} suspect hunks, "
+        f"{len(manifest['linked_issues'])} linked issues)."
     )
     return 0
 

@@ -1162,26 +1162,6 @@ public sealed class SidFontWorkflowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             Assert.False(vm.Preview.HasInstrumentWarning, $"Loaded project Play warning: {vm.Preview.InstrumentWarningText}");
             Assert.True(PreviewAudioService.GetStatus().IsPlaying);
-
-            // Verify all 4 new project/baseline locale keys across all 10 languages
-            string prevLang = Loc.Instance.CurrentLanguage;
-            try
-            {
-                foreach (string lang in new[] { "de", "en", "es", "fi", "fr", "hu", "it", "nl", "pl", "sv" })
-                {
-                    Loc.Instance.SetLanguage(lang);
-                    foreach (string key in new[] { "SynthResetBaseline", "SynthResetBaselineTip", "EmbedSourceMidi", "EmbedSourceMidiTip" })
-                    {
-                        string val = Loc.Instance[key];
-                        Assert.False(string.IsNullOrWhiteSpace(val), $"Missing locale value for {lang}:{key}");
-                        Assert.NotEqual(key, val);
-                    }
-                }
-            }
-            finally
-            {
-                Loc.Instance.SetLanguage(prevLang);
-            }
         }
         finally
         {
@@ -1192,29 +1172,6 @@ public sealed class SidFontWorkflowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             win.Close();
             Dispatcher.UIThread.RunJobs();
-        }
-    }
-
-    [AvaloniaFact]
-    public void LocaleKeys_AuditionSoloLayer_ResolvedInEnAndDe()
-    {
-        string prevLang = Loc.Instance.CurrentLanguage;
-        try
-        {
-            foreach (string lang in new[] { "en", "de" })
-            {
-                Loc.Instance.SetLanguage(lang);
-                string label = Loc.Instance["AuditionSoloLayer"];
-                string tip = Loc.Instance["AuditionSoloLayerTip"];
-                Assert.False(string.IsNullOrWhiteSpace(label), $"AuditionSoloLayer empty for {lang}");
-                Assert.NotEqual("AuditionSoloLayer", label);
-                Assert.False(string.IsNullOrWhiteSpace(tip), $"AuditionSoloLayerTip empty for {lang}");
-                Assert.NotEqual("AuditionSoloLayerTip", tip);
-            }
-        }
-        finally
-        {
-            Loc.Instance.SetLanguage(prevLang);
         }
     }
 

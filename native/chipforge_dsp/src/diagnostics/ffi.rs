@@ -1,12 +1,15 @@
-use crate::audio_player::{MidiPreviewCtrl, MidiPreviewNote, NativeTrackerPreviewSong};
+use crate::audio_player::{
+    MidiPreviewCtrl, MidiPreviewNote, NativeTrackerPreviewSong, TrackerSongSlices,
+};
 use crate::diagnostics::ab_compare::analyze_ab_diagnostics;
 use crate::diagnostics::capture::{capture_ab_bundle, capture_sng_bundle, DiagCaptureConfig};
 use crate::diagnostics::detectors::{analyze_sng_diagnostics, analyze_wav_diagnostics};
 use crate::diagnostics::events::{NativeAbMetrics, NativeDefectSpan, NativeWavHygieneReport};
 use crate::diagnostics::probe::{
     build_wav_slice_probe, compute_reg_frames_calibration_stats, resample_to_24k_anti_aliased,
-    run_sng_or_ab_slice_probe, NativeTimeSliceFrame,
+    run_sng_or_ab_slice_probe, NativeTimeSliceFrame, SliceProbeWindow,
 };
+use crate::diagnostics::quality_profile::{eval_quality_profile, NativeQualityProfile};
 use crate::{ffi_guard, slice_from_raw_checked, slice_from_raw_mut_checked};
 use std::ffi::CStr;
 use std::fs::File;
@@ -136,81 +139,6 @@ fn fill_report_from_sid(
     dst.ref_true_peak_dbtp = -120.0;
 }
 
-unsafe fn unpack_tracker_song<'a>(
-    song: &'a NativeTrackerPreviewSong,
-) -> Option<(
-    u32,
-    [bool; 3],
-    usize,
-    &'a [f64],
-    &'a [crate::audio_player::NativeTrackerPreviewRow],
-    &'a [crate::audio_player::NativeTrackerPreviewInst],
-    &'a [u8],
-    &'a [u8],
-    &'a [u8],
-    &'a [u8],
-    &'a [u8],
-    &'a [u8],
-    &'a [u8],
-    &'a [u8],
-)> {
-    let n_sids = (song.num_sids as usize).clamp(1, 3);
-    let n_ch = n_sids * 3;
-    if song.total_rows == 0 || song.row_times.is_null() || song.rows.is_null() {
-        return None;
-    }
-    let total_cells = n_ch.checked_mul(song.total_rows)?;
-    let time_len = song.total_rows.checked_add(1)?;
-
-    let mut chip_6581 = [false; 3];
-    if !song.chip_is_6581.is_null() {
-        let s = slice_from_raw_checked(song.chip_is_6581, n_sids)?;
-        for c in 0..n_sids {
-            chip_6581[c] = s[c] != 0;
-        }
-    }
-
-    let row_times = slice_from_raw_checked(song.row_times, time_len)?;
-    let rows = slice_from_raw_checked(song.rows, total_cells)?;
-    let insts = if !song.insts.is_null() && song.num_insts > 0 {
-        slice_from_raw_checked(song.insts, song.num_insts)?
-    } else {
-        &[]
-    };
-
-    let pair = |l: *const u8, r: *const u8, len: usize| -> (&'a [u8], &'a [u8]) {
-        if !l.is_null() && !r.is_null() && len > 0 {
-            let ls = slice_from_raw_checked(l, len).unwrap_or(&[]);
-            let rs = slice_from_raw_checked(r, len).unwrap_or(&[]);
-            let n = ls.len().min(rs.len());
-            (&ls[..n], &rs[..n])
-        } else {
-            (&[], &[])
-        }
-    };
-    let (wt_l, wt_r) = pair(song.wt_l, song.wt_r, song.wt_len);
-    let (pt_l, pt_r) = pair(song.pt_l, song.pt_r, song.pt_len);
-    let (ft_l, ft_r) = pair(song.ft_l, song.ft_r, song.ft_len);
-    let (st_l, st_r) = pair(song.st_l, song.st_r, song.st_len);
-
-    Some((
-        n_sids as u32,
-        chip_6581,
-        n_sids,
-        row_times,
-        rows,
-        insts,
-        wt_l,
-        wt_r,
-        pt_l,
-        pt_r,
-        ft_l,
-        ft_r,
-        st_l,
-        st_r,
-    ))
-}
-
 /// Captures a stateless multi-tap SID render and writes summary metrics to `out_report`.
 /// Returns `0` on success, negative error codes on invalid arguments or render failure.
 ///
@@ -239,47 +167,11 @@ pub unsafe extern "C" fn chipforge_diag_capture_sng(
             } else {
                 DiagCaptureConfig::from(&*config)
             };
-            let song_ref = &*song;
-            let Some((
-                num_sids,
-                chip_6581,
-                n_sids,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-            )) = unpack_tracker_song(song_ref)
-            else {
+            let Some(slices) = TrackerSongSlices::from_ffi(&*song) else {
                 return -3;
             };
 
-            match capture_sng_bundle(
-                num_sids,
-                &chip_6581[..n_sids],
-                song_ref.multispeed,
-                song_ref.muted_voice_mask,
-                song_ref.total_rows,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-                song_ref.is_ntsc != 0,
-                &cfg,
-            ) {
+            match capture_sng_bundle(&slices, &cfg) {
                 Ok(sid) => {
                     let mut rep = NativeDiagCaptureReport::default();
                     fill_report_from_sid(&mut rep, &sid);
@@ -325,24 +217,7 @@ pub unsafe extern "C" fn chipforge_diag_capture_ab(
             } else {
                 DiagCaptureConfig::from(&*config)
             };
-            let song_ref = &*song;
-            let Some((
-                num_sids,
-                chip_6581,
-                n_sids,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-            )) = unpack_tracker_song(song_ref)
-            else {
+            let Some(slices) = TrackerSongSlices::from_ffi(&*song) else {
                 return -3;
             };
 
@@ -366,29 +241,7 @@ pub unsafe extern "C" fn chipforge_diag_capture_ab(
                 return -6;
             };
 
-            match capture_ab_bundle(
-                num_sids,
-                &chip_6581[..n_sids],
-                song_ref.multispeed,
-                song_ref.muted_voice_mask,
-                song_ref.total_rows,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-                song_ref.is_ntsc != 0,
-                &cfg,
-                sf2_str,
-                note_slice,
-                ctrl_slice,
-            ) {
+            match capture_ab_bundle(&slices, &cfg, sf2_str, note_slice, ctrl_slice) {
                 Ok(bundle) => {
                     let mut rep = NativeDiagCaptureReport::default();
                     fill_report_from_sid(&mut rep, &bundle.sid);
@@ -494,52 +347,16 @@ pub unsafe extern "C" fn chipforge_diag_analyze_sng(
             } else {
                 DiagCaptureConfig::from(&*config)
             };
-            let song_ref = &*song;
-            let Some((
-                num_sids,
-                chip_6581,
-                n_sids,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-            )) = unpack_tracker_song(song_ref)
-            else {
+            let Some(slices) = TrackerSongSlices::from_ffi(&*song) else {
                 return -3;
             };
 
-            match capture_sng_bundle(
-                num_sids,
-                &chip_6581[..n_sids],
-                song_ref.multispeed,
-                song_ref.muted_voice_mask,
-                song_ref.total_rows,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-                song_ref.is_ntsc != 0,
-                &cfg,
-            ) {
+            match capture_sng_bundle(&slices, &cfg) {
                 Ok(sid) => {
                     let mut rep = NativeDiagCaptureReport::default();
                     fill_report_from_sid(&mut rep, &sid);
                     *out_report = rep;
-                    let spans = analyze_sng_diagnostics(&sid, attr_slice, song_ref.total_rows);
+                    let spans = analyze_sng_diagnostics(&sid, attr_slice, slices.total_rows);
                     if max_spans > 0 && !out_spans.is_null() {
                         if let Some(dst) = slice_from_raw_mut_checked(out_spans, max_spans) {
                             let copy_n = spans.len().min(dst.len());
@@ -628,24 +445,7 @@ pub unsafe extern "C" fn chipforge_diag_analyze_ab(
             } else {
                 DiagCaptureConfig::from(&*config)
             };
-            let song_ref = &*song;
-            let Some((
-                num_sids,
-                chip_6581,
-                n_sids,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-            )) = unpack_tracker_song(song_ref)
-            else {
+            let Some(slices) = TrackerSongSlices::from_ffi(&*song) else {
                 return -3;
             };
             let sf2_str = if sf2_path.is_null() {
@@ -668,29 +468,7 @@ pub unsafe extern "C" fn chipforge_diag_analyze_ab(
                 return -6;
             };
 
-            match capture_ab_bundle(
-                num_sids,
-                &chip_6581[..n_sids],
-                song_ref.multispeed,
-                song_ref.muted_voice_mask,
-                song_ref.total_rows,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-                song_ref.is_ntsc != 0,
-                &cfg,
-                sf2_str,
-                note_slice,
-                ctrl_slice,
-            ) {
+            match capture_ab_bundle(&slices, &cfg, sf2_str, note_slice, ctrl_slice) {
                 Ok(bundle) => {
                     let mut rep = NativeDiagCaptureReport::default();
                     fill_report_from_sid(&mut rep, &bundle.sid);
@@ -702,13 +480,13 @@ pub unsafe extern "C" fn chipforge_diag_analyze_ab(
                             &bundle.sid,
                             r,
                             attr_slice,
-                            song_ref.total_rows,
+                            slices.total_rows,
                             note_slice,
                         )
                     } else {
                         (
                             NativeAbMetrics::default(),
-                            analyze_sng_diagnostics(&bundle.sid, attr_slice, song_ref.total_rows),
+                            analyze_sng_diagnostics(&bundle.sid, attr_slice, slices.total_rows),
                         )
                     };
                     *out_report = rep;
@@ -755,24 +533,7 @@ pub unsafe extern "C" fn chipforge_diag_render_ab_wavs(
             } else {
                 DiagCaptureConfig::from(&*config)
             };
-            let song_ref = &*song;
-            let Some((
-                num_sids,
-                chip_6581,
-                n_sids,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-            )) = unpack_tracker_song(song_ref)
-            else {
+            let Some(slices) = TrackerSongSlices::from_ffi(&*song) else {
                 return -3;
             };
             let sf2_str = if sf2_path.is_null() {
@@ -795,29 +556,8 @@ pub unsafe extern "C" fn chipforge_diag_render_ab_wavs(
                 return -6;
             };
 
-            let Ok(bundle) = capture_ab_bundle(
-                num_sids,
-                &chip_6581[..n_sids],
-                song_ref.multispeed,
-                song_ref.muted_voice_mask,
-                song_ref.total_rows,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-                song_ref.is_ntsc != 0,
-                &cfg,
-                sf2_str,
-                note_slice,
-                ctrl_slice,
-            ) else {
+            let Ok(bundle) = capture_ab_bundle(&slices, &cfg, sf2_str, note_slice, ctrl_slice)
+            else {
                 return -4;
             };
 
@@ -1009,24 +749,7 @@ pub unsafe extern "C" fn chipforge_diag_slice_probe_sng(
             } else {
                 DiagCaptureConfig::from(&*config)
             };
-            let song_ref = &*song;
-            let Some((
-                num_sids,
-                chip_6581,
-                n_sids,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-            )) = unpack_tracker_song(song_ref)
-            else {
+            let Some(slices) = TrackerSongSlices::from_ffi(&*song) else {
                 return -3;
             };
             let sf2_str = if sf2_path.is_null() {
@@ -1050,33 +773,19 @@ pub unsafe extern "C" fn chipforge_diag_slice_probe_sng(
             };
 
             let Ok(res) = run_sng_or_ab_slice_probe(
-                num_sids,
-                &chip_6581[..n_sids],
-                song_ref.multispeed,
-                song_ref.muted_voice_mask,
-                song_ref.total_rows,
-                row_times,
-                rows,
-                insts,
-                wt_l,
-                wt_r,
-                pt_l,
-                pt_r,
-                ft_l,
-                ft_r,
-                st_l,
-                st_r,
-                song_ref.is_ntsc != 0,
+                &slices,
                 &cfg,
                 attr_slice,
                 sf2_str,
                 note_slice,
                 ctrl_slice,
-                start_sec,
-                end_sec,
-                num_cols,
-                target_voice,
-                target_channel,
+                SliceProbeWindow {
+                    start_sec,
+                    end_sec,
+                    num_cols,
+                    target_voice,
+                    target_channel,
+                },
             ) else {
                 return -4;
             };
@@ -1155,6 +864,46 @@ pub unsafe extern "C" fn chipforge_diag_render_reg_frames_stats(
             if let Some(d) = slice_from_raw_mut_checked(out_rough_pcts, 4) {
                 d.copy_from_slice(&rough);
             }
+            0
+        }),
+    )
+}
+
+/// C-ABI entry point evaluating `NativeQualityProfile` for one candidate/reference mono WAV pair.
+///
+/// # Safety
+/// `cand_ptr`, `ref_ptr`, and `out_profile` must be valid for `len` floats / 1 struct respectively.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_eval_quality_profile(
+    cand_ptr: *const f32,
+    ref_ptr: *const f32,
+    len: usize,
+    sample_rate: u32,
+    gate_sec: f32,
+    out_profile: *mut NativeQualityProfile,
+) -> i32 {
+    ffi_guard(
+        -99,
+        AssertUnwindSafe(|| {
+            if cand_ptr.is_null() || ref_ptr.is_null() || out_profile.is_null() {
+                return -1;
+            }
+            if len < 64 {
+                return -2;
+            }
+            let Some(cand) = slice_from_raw_checked(cand_ptr, len) else {
+                return -1;
+            };
+            let Some(ref_w) = slice_from_raw_checked(ref_ptr, len) else {
+                return -1;
+            };
+            let Some(out_slice) = slice_from_raw_mut_checked(out_profile, 1) else {
+                return -1;
+            };
+            let Some(profile) = eval_quality_profile(cand, ref_w, sample_rate, gate_sec) else {
+                return -2;
+            };
+            out_slice[0] = profile;
             0
         }),
     )

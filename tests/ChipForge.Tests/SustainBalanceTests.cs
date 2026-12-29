@@ -150,7 +150,7 @@ public class SustainBalanceTests
                 ["4"] = new() { AvgSustainLufs = -12.0 },
             },
         };
-        var stubHook = new StaticAutotuneHook(autotuneCache);
+        var stubHook = new StubAutotuneHook(autotuneCache);
         var res = ChannelAllocator.AllocateChannels(
             events,
             totalRows: 24,
@@ -180,10 +180,5 @@ public class SustainBalanceTests
         Assert.Equal(14, EffectiveS(3));
         Assert.Equal(14, EffectiveS(5));
         Assert.Equal(7, EffectiveS(1));
-    }
-
-    private sealed class StaticAutotuneHook(AutotuneResult result) : IAutotuneHook
-    {
-        public AutotuneResult AutotuneSongInstruments(AutotuneRequest request) => result;
     }
 }

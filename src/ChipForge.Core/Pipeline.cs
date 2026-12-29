@@ -249,7 +249,7 @@ public sealed class ConversionPipeline
             HashSet<int>? manualIds = null;
             if (opts.CustomInstruments is { } midiCustom)
             {
-                manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                manualIds = ProjectInstrumentApplier.ApplyProjectInstrumentsToExport(
                     alloc.Instruments, alloc.Tables, midiCustom, is6581: is6581, standaloneMode: false);
             }
 
@@ -545,7 +545,7 @@ public sealed class ConversionPipeline
         HashSet<int>? manualIds = null;
         if (opts.CustomInstruments is { } customInstData)
         {
-            manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+            manualIds = ProjectInstrumentApplier.ApplyProjectInstrumentsToExport(
                 baseInstruments, baseTables, customInstData,
                 is6581: is6581, standaloneMode: true, isImportedSng: isImportedSng);
         }
@@ -675,48 +675,16 @@ public sealed class ConversionPipeline
         int numSids,
         int multispeed,
         MutableArrangementData? subMutArr,
-        bool isActiveSubtune = true) => new()
+        bool isActiveSubtune = true) => opts with
     {
-        MidiPath = opts.MidiPath,
-        SongTitle = opts.SongTitle,
-        Author = opts.Author,
-        Copyright = opts.Copyright,
-        SidModel = opts.SidModel,
-        SidModels = opts.SidModels,
+        SngPath = null,
         NumSids = numSids,
-        Sid2Address = opts.Sid2Address,
-        StereoStage = opts.StereoStage,
         Multispeed = multispeed,
-        TrackerTempo = opts.TrackerTempo,
-        PatternLen = opts.PatternLen,
         ChannelPatternLens = sub.ChannelPatternLens ?? (isActiveSubtune ? opts.ChannelPatternLens : null),
-        VoiceAlloc = opts.VoiceAlloc,
-        Reverb = opts.Reverb,
-        AudibilityMode = opts.AudibilityMode,
-        Accompany = opts.Accompany,
-        AccompanyStyle = opts.AccompanyStyle,
-        Strophes = opts.Strophes,
-        StrophePlan = opts.StrophePlan,
-        Autotune = opts.Autotune,
-        AutotuneAlways = opts.AutotuneAlways,
-        AutotuneEffort = opts.AutotuneEffort,
-        AutotuneIterations = opts.AutotuneIterations,
-        AutotuneSeed = opts.AutotuneSeed,
-        SidFontStack = opts.SidFontStack,
-        SidFontPath = opts.SidFontPath,
-        AudioRefMap = opts.AudioRefMap,
-        AudioRefMapPath = opts.AudioRefMapPath,
-        SoundFontPath = opts.SoundFontPath,
-        Brightness = opts.Brightness,
-        FilterRouting = opts.FilterRouting,
-        Layering = opts.Layering,
-        MaxRamBytes = opts.MaxRamBytes,
-        NoMasterVol = opts.NoMasterVol,
-        VideoStandard = opts.VideoStandard,
-        CustomInstruments = opts.CustomInstruments,
-        TrackOverrides = opts.TrackOverrides,
         TrackerOverrides = sub.TrackerOverrides.Count > 0 ? sub.TrackerOverrides : null,
         MutableArrangement = subMutArr,
+        Subtunes = null,
+        StandaloneSong = null,
     };
 
     private static ConversionResult ConvertStandaloneMultiSubtune(
@@ -750,7 +718,7 @@ public sealed class ConversionPipeline
             baseTables = importedSng.Tables;
             if (opts.CustomInstruments is { } customInstData)
             {
-                manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                manualIds = ProjectInstrumentApplier.ApplyProjectInstrumentsToExport(
                     baseInstruments, baseTables, customInstData,
                     is6581: is6581, standaloneMode: true, isImportedSng: true);
             }
@@ -768,7 +736,7 @@ public sealed class ConversionPipeline
             baseTables = built.Tables;
             if (opts.CustomInstruments is { } customInstData)
             {
-                manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                manualIds = ProjectInstrumentApplier.ApplyProjectInstrumentsToExport(
                     baseInstruments, baseTables, customInstData,
                     is6581: is6581, standaloneMode: true, isImportedSng: false);
             }
@@ -812,14 +780,14 @@ public sealed class ConversionPipeline
             {
                 var midiSubOpts = BuildMidiSubtune0Options(
                     opts, sub, numSids, multispeed, subMutArr, isActiveSubtune: opts.StandaloneSong is null);
-                var midiPrep = PreviewAudioService.PrepareSidAllocation(midiSubOpts);
+                var midiPrep = SidAllocationPreparer.PrepareStateless(midiSubOpts);
                 if (!midiBaseSeeded)
                 {
                     baseInstruments = midiPrep.Alloc.Instruments.Select(i => i.Clone()).ToList();
                     baseTables = midiPrep.Alloc.Tables.Clone();
                     if (opts.CustomInstruments is { } midiCustom)
                     {
-                        manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                        manualIds = ProjectInstrumentApplier.ApplyProjectInstrumentsToExport(
                             baseInstruments, baseTables, midiCustom,
                             is6581: is6581, standaloneMode: false);
                     }
@@ -888,7 +856,7 @@ public sealed class ConversionPipeline
                     baseTables = built.Tables;
                     if (opts.CustomInstruments is { } midiCustom)
                     {
-                        manualIds = PreviewAudioService.ApplyProjectInstrumentsToExport(
+                        manualIds = ProjectInstrumentApplier.ApplyProjectInstrumentsToExport(
                             baseInstruments, baseTables, midiCustom,
                             is6581: is6581, standaloneMode: false);
                     }

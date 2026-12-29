@@ -76,17 +76,10 @@ public sealed record TrackerTableRow(string IndexHex, string LeftHex, string Rig
 /// </summary>
 public sealed partial class TrackerViewModel : ObservableObject, IDisposable
 {
-    private static IBrush ResolveThemeBrush(string key, string fallbackHex)
-        => Avalonia.Application.Current is { } app
-           && Avalonia.Controls.ResourceNodeExtensions.TryFindResource(app, key, out var res)
-           && res is IBrush b
-            ? b
-            : new ImmutableSolidColorBrush(Color.Parse(fallbackHex));
-
-    private static IBrush StatusGreenBrush => ResolveThemeBrush("OkBrush", "#16A36A");
-    private static IBrush StatusAmberBrush => ResolveThemeBrush("WarnBrush", "#C98A06");
-    private static IBrush StatusRedBrush => ResolveThemeBrush("ErrorBrush", "#D63A3F");
-    private static IBrush StatusNeutralBrush => ResolveThemeBrush("TextPrimaryBrush", "#475062");
+    private static IBrush StatusGreenBrush => ThemeHelper.ResolveBrush("OkBrush", "#16A36A");
+    private static IBrush StatusAmberBrush => ThemeHelper.ResolveBrush("WarnBrush", "#C98A06");
+    private static IBrush StatusRedBrush => ThemeHelper.ResolveBrush("ErrorBrush", "#D63A3F");
+    private static IBrush StatusNeutralBrush => ThemeHelper.ResolveBrush("TextPrimaryBrush", "#475062");
 
     private readonly ProjectSession _session;
     private readonly PreviewController _preview;

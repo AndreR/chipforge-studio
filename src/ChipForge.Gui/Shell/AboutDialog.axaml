@@ -31,11 +31,11 @@
                    Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" />
         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" Margin="0,4,0,0">
           <TextBlock Name="VersionText" Classes="mono" FontSize="10"
-                     Foreground="{DynamicResource TextSecondaryBrush}" Text="v0.2.0-beta" />
+                     Foreground="{DynamicResource TextSecondaryBrush}" />
           <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="·" />
           <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="reSIDfp 6581/8580" />
           <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="·" />
-          <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text=".sidfont v1 · GTS5" />
+          <TextBlock Name="SidFontFormatText" Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
           <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="·" />
           <TextBlock Name="BackendStatusText" Classes="mono" FontSize="10" FontWeight="SemiBold"
                      Foreground="{DynamicResource VfdCyanTextBrush}" Text="{l:T AboutBackendCpu}" />

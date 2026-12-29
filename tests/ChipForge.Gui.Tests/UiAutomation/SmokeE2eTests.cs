@@ -25,10 +25,7 @@ public sealed class SmokeE2eTests
     public void LaunchApp_NavigateWorkspaces_AndCloseCleanly()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("RUN_FLAUI"), "1", StringComparison.Ordinal))
-        {
-            _output.WriteLine("Skipped FlaUI UIA3 smoke test (set RUN_FLAUI=1 to execute against Release ChipForge.Gui.exe).");
-            return;
-        }
+            Assert.Skip("Set RUN_FLAUI=1 to execute FlaUI UIA3 tests against Release ChipForge.Gui.exe.");
 
         string exePath = ResolveReleaseGuiExePath();
         Assert.True(File.Exists(exePath), $"Release executable not found at: {exePath}");
@@ -55,20 +52,14 @@ public sealed class SmokeE2eTests
                 .ToList();
 
             _output.WriteLine($"Discovered {railButtons.Count} workspace rail RadioButton elements.");
+            Assert.Equal(8, railButtons.Count);
             foreach (var rb in railButtons)
             {
-                try
-                {
-                    if (rb.Patterns.SelectionItem.IsSupported)
-                        rb.Patterns.SelectionItem.Pattern.Select();
-                    else if (rb.Patterns.Invoke.IsSupported)
-                        rb.Patterns.Invoke.Pattern.Invoke();
-                    Thread.Sleep(100);
-                }
-                catch
-                {
-                    // Continue smoke navigation if a transient layout shift occurs.
-                }
+                if (rb.Patterns.SelectionItem.IsSupported)
+                    rb.Patterns.SelectionItem.Pattern.Select();
+                else if (rb.Patterns.Invoke.IsSupported)
+                    rb.Patterns.Invoke.Pattern.Invoke();
+                Thread.Sleep(100);
             }
 
             mainWindow.Close();
@@ -101,10 +92,7 @@ public sealed class SmokeE2eTests
     public void HelpWindow_And_FullscreenStage_OpenAndCloseCleanly()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("RUN_FLAUI"), "1", StringComparison.Ordinal))
-        {
-            _output.WriteLine("Skipped FlaUI secondary-window test (set RUN_FLAUI=1 to execute against Release ChipForge.Gui.exe).");
-            return;
-        }
+            Assert.Skip("Set RUN_FLAUI=1 to execute FlaUI UIA3 tests against Release ChipForge.Gui.exe.");
 
         string exePath = ResolveReleaseGuiExePath();
         Assert.True(File.Exists(exePath), $"Release executable not found at: {exePath}");

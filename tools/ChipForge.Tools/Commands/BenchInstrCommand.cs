@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using ChipForge.Core;
+using ChipForge.Core.SidFont;
 using ChipForge.Tools.Common;
 
 namespace ChipForge.Tools.Commands;
@@ -68,7 +69,7 @@ public static class BenchInstrCommand
         Dictionary<int, (int InstId, float Loss)>? bestStaticMap = null;
         if (seedModes.Contains("best"))
         {
-            bestStaticMap = CoverageMatrix.LoadBestStaticPerProgram(coveragePath, GmPrograms.BaseInstCount);
+            bestStaticMap = SidFontBuilderService.LoadBestStaticPerProgram(coveragePath, GmPrograms.BaseInstCount);
         }
 
         Directory.CreateDirectory(outDir);
@@ -95,12 +96,12 @@ public static class BenchInstrCommand
         for (int pIdx = 0; pIdx < programs.Length; pIdx++)
         {
             int prog = programs[pIdx];
-            string progName = GmProgramNames.GetName(prog);
+            string progName = SidFontGmCatalog.GetMelodicName(prog);
             var refs = new float[ProbePitches.Length][];
             int[] progsArr = [prog];
             for (int k = 0; k < ProbePitches.Length; k++)
             {
-                refs[k] = Sf2Probe.Render(sf2Path, progsArr, ProbePitches[k], GateSec, TotalSec, sampleRate, isPerc: false);
+                refs[k] = NativeDsp.RenderSf2Probe(sf2Path, progsArr, ProbePitches[k], GateSec, TotalSec, sampleRate, isPerc: false);
             }
             sf2RefsByProg[prog] = refs;
 
@@ -166,7 +167,7 @@ public static class BenchInstrCommand
                     doneConfigs++;
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                         "  [{0,2}/{1}] prog={2,3} ({3,-22}) iters={4,4} seed={5,-6} (#{6,2}) init={7:F4} best={8:F4} ({9:+0.0;-0.0;0.0}%) t={10:F2}s/{11:F2}s det={12}",
-                        doneConfigs, totalConfigs, item.Prog, Truncate(item.ProgName, 22), item.Iters, item.SeedMode, item.SeedInstId,
+                        doneConfigs, totalConfigs, item.Prog, ToolHelpers.Truncate(item.ProgName, 22), item.Iters, item.SeedMode, item.SeedInstId,
                         init1, best1, -imprPct, sw1.Elapsed.TotalSeconds, sw2.Elapsed.TotalSeconds,
                         bitIdentical ? "OK" : "DIFF"));
                 }
@@ -215,13 +216,13 @@ public static class BenchInstrCommand
         int pitch60Idx = Array.IndexOf(ProbePitches, 60);
         foreach (int prog in wavProgs)
         {
-            string stem = $"prog_{prog:D3}_{SanitizeFileName(GmProgramNames.GetName(prog))}";
+            string stem = $"prog_{prog:D3}_{ToolHelpers.SanitizeFileName(SidFontGmCatalog.GetMelodicName(prog))}";
             float[] sf2Wav = pitch60Idx >= 0
                 ? sf2RefsByProg[prog][pitch60Idx]
-                : Sf2Probe.Render(sf2Path, [prog], 60, GateSec, TotalSec, sampleRate, isPerc: false);
+                : NativeDsp.RenderSf2Probe(sf2Path, [prog], 60, GateSec, TotalSec, sampleRate, isPerc: false);
 
             string refPath = Path.Combine(wavDir, $"{stem}_sf2_ref_p60.wav");
-            Wav.Write16(refPath, sf2Wav, (int)sampleRate);
+            WavCodec.WriteMonoPcm16(refPath, sampleRate, sf2Wav);
             wavFilesWritten.Add(Path.GetFileName(refPath));
 
             string bestSm = seedModes[0];
@@ -238,7 +239,7 @@ public static class BenchInstrCommand
 
             float[] sidWav = Synth.Render(bestEntry.Genome, sectionFilter, 60, GateSec, VelocityDyn, sampleRate, is6581, 1, 1, true);
             string sidPath = Path.Combine(wavDir, $"{stem}_sid_{bestSm}_iter{maxIter}_p60.wav");
-            Wav.Write16(sidPath, sidWav, (int)sampleRate);
+            WavCodec.WriteMonoPcm16(sidPath, sampleRate, sidWav);
             wavFilesWritten.Add(Path.GetFileName(sidPath));
         }
 
@@ -374,7 +375,7 @@ public static class BenchInstrCommand
                     for (int s = 0; s < pcts.Count; s++)
                         stepPctAccum[s].Add(pcts[s]);
 
-                    sb.Append($"| {prog} | {GmProgramNames.GetName(prog)} | {sm} | ");
+                    sb.Append($"| {prog} | {SidFontGmCatalog.GetMelodicName(prog)} | {sm} | ");
                     sb.Append(string.Join(" | ", losses.Select(l => l.ToString("F4", CultureInfo.InvariantCulture))));
                     sb.Append(" | ");
                     sb.Append(string.Join(" | ", pcts.Select(p => p.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) + "%")));
@@ -386,7 +387,7 @@ public static class BenchInstrCommand
             sb.AppendLine("**Mittlere Best-Loss-Reduktion über alle Programme/Seeds:** " +
                 string.Join(" | ", stepHeaders.Select((h, idx) =>
                     string.Format(CultureInfo.InvariantCulture, "`{0}`: Mittel {1:F2}% (Median {2:F2}%)",
-                        h, stepPctAccum[idx].Average(), Median(stepPctAccum[idx])))));
+                        h, stepPctAccum[idx].Average(), ToolHelpers.Median(stepPctAccum[idx])))));
             sb.AppendLine();
         }
 
@@ -435,14 +436,6 @@ public static class BenchInstrCommand
         File.WriteAllText(path, sb.ToString());
     }
 
-    private static double Median(List<double> values)
-    {
-        if (values.Count == 0) return 0.0;
-        var sorted = values.OrderBy(x => x).ToList();
-        int mid = sorted.Count / 2;
-        return sorted.Count % 2 == 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
-    }
-
     private static int[] SelectWavPrograms(int[] programs, int count)
     {
         if (programs.Length <= count)
@@ -471,18 +464,6 @@ public static class BenchInstrCommand
         if (list.Count == 0)
             throw new ArgumentException($"--{optName} must contain at least one value.");
         return [.. list];
-    }
-
-    private static string Truncate(string s, int max) =>
-        s.Length <= max ? s : s[..(max - 1)] + ".";
-
-    private static string SanitizeFileName(string name)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var sb = new StringBuilder(name.Length);
-        foreach (char c in name)
-            sb.Append(invalid.Contains(c) || c == ' ' ? '_' : c);
-        return sb.ToString();
     }
 
     private sealed record EffortBenchRecord(
@@ -534,7 +515,7 @@ public static class BenchInstrCommand
         string coveragePath = ap.GetString("coverage", DefaultCoverageCsv)!;
         Dictionary<int, (int InstId, float Loss)>? bestStaticMap = null;
         if (seedModes.Contains("best"))
-            bestStaticMap = CoverageMatrix.LoadBestStaticPerProgram(coveragePath, GmPrograms.BaseInstCount);
+            bestStaticMap = SidFontBuilderService.LoadBestStaticPerProgram(coveragePath, GmPrograms.BaseInstCount);
 
         Directory.CreateDirectory(outDir);
 
@@ -562,7 +543,7 @@ public static class BenchInstrCommand
                     var refs = new float[ProbePitches.Length][];
                     int[] progsArr = [prog];
                     for (int k = 0; k < ProbePitches.Length; k++)
-                        refs[k] = Sf2Probe.Render(sf2Path, progsArr, ProbePitches[k], GateSec, TotalSec, rate, isPerc: false);
+                        refs[k] = NativeDsp.RenderSf2Probe(sf2Path, progsArr, ProbePitches[k], GateSec, TotalSec, rate, isPerc: false);
                     sf2RefsCache[(prog, rate)] = refs;
                 }
             }
@@ -572,7 +553,7 @@ public static class BenchInstrCommand
         for (int pIdx = 0; pIdx < programs.Length; pIdx++)
         {
             int prog = programs[pIdx];
-            string progName = GmProgramNames.GetName(prog);
+            string progName = SidFontGmCatalog.GetMelodicName(prog);
             ulong taskSeed = (ulong)(1364 + prog);
 
             for (int sIdx = 0; sIdx < seedModes.Length; sIdx++)
@@ -640,7 +621,7 @@ public static class BenchInstrCommand
                     doneConfigs++;
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                         "  [{0,2}/{1}] prog={2,3} ({3,-20}) effort={4,-10} rate={5} seed={6,-6} init={7:F4} best={8:F4} ({9:+0.0;-0.0;0.0}%) t={10:F2}s/{11:F2}s det={12}",
-                        doneConfigs, totalConfigs, item.Prog, Truncate(item.ProgName, 20), efName, item.Rate, item.SeedMode,
+                        doneConfigs, totalConfigs, item.Prog, ToolHelpers.Truncate(item.ProgName, 20), efName, item.Rate, item.SeedMode,
                         init1, best1, -imprPct, sw1.Elapsed.TotalSeconds, sw2.Elapsed.TotalSeconds,
                         bitIdentical ? "OK" : "DIFF"));
                 }

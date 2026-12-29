@@ -4759,4 +4759,413 @@ pub fn refine_legato_retrigger(
     scored.first().map_or(*genome, |x| x.2)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn optimize_instrument_sa_with_48k_polish(
+    trimmed_refs: &[(&[f32], f64)],
+    samp_slice: &[NoteSample],
+    ref_feats_full: &[AudioFeatures],
+    seed_g: &SidGenome,
+    f_opt: Option<&FilterSpec>,
+    iterations: usize,
+    task_seed: u64,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    brightness: f32,
+    search_opts: &SearchOptions,
+) -> (f32, f32, SidGenome) {
+    if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+        let (half_sr, ref_feats_half) =
+            prepare_half_rate_refs(trimmed_refs, samp_slice, sample_rate);
+        let aa_decim = search_opts.enable_aa_decimation != 0;
+
+        let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581, multispeed);
+        let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+
+        let init_loss_full = eval_single_genome_ms_ex(
+            seed_g,
+            samp_slice,
+            ref_feats_full,
+            f_opt,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer_full,
+            aa_decim,
+            false,
+        );
+
+        let (_init_half, _best_half, _best_g_half, top_cands) = optimize_instrument_sa_top_k(
+            samp_slice,
+            &ref_feats_half,
+            seed_g,
+            f_opt,
+            iterations,
+            task_seed,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer_half,
+            search_opts,
+            6,
+        );
+
+        let eval_top = |(idx, &cand): (usize, &SidGenome)| {
+            let l = eval_single_genome_ms_ex(
+                &cand,
+                samp_slice,
+                ref_feats_full,
+                f_opt,
+                voices_mode,
+                multispeed,
+                brightness,
+                &renderer_full,
+                aa_decim,
+                false,
+            );
+            (l, idx, cand)
+        };
+        let scored_full: Vec<(f32, usize, SidGenome)> =
+            if should_use_rayon(search_opts.max_inner_threads) {
+                top_cands.par_iter().enumerate().map(eval_top).collect()
+            } else {
+                top_cands.iter().enumerate().map(eval_top).collect()
+            };
+
+        let mut best_full_loss = if init_loss_full.is_finite() && init_loss_full >= 0.0 {
+            init_loss_full
+        } else {
+            f32::INFINITY
+        };
+        let mut best_full_genome = *seed_g;
+        for (l, _idx, cand) in scored_full {
+            if l.is_finite() && l >= 0.0 && l < best_full_loss {
+                best_full_loss = l;
+                best_full_genome = cand;
+            }
+        }
+
+        let (polished_l, polished_g) = if search_opts.enable_coord_polish != 0 {
+            focused_48k_coord_polish(
+                best_full_genome,
+                best_full_loss,
+                samp_slice,
+                ref_feats_full,
+                f_opt,
+                voices_mode,
+                multispeed,
+                brightness,
+                &renderer_full,
+                search_opts,
+            )
+        } else {
+            (best_full_loss, best_full_genome)
+        };
+        (init_loss_full, polished_l, polished_g)
+    } else {
+        let renderer = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+        optimize_instrument_sa_ex(
+            samp_slice,
+            ref_feats_full,
+            seed_g,
+            f_opt,
+            iterations,
+            task_seed,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer,
+            search_opts,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn optimize_instrument_sa_multi_seed_with_48k_polish(
+    trimmed_refs: &[(&[f32], f64)],
+    samp_slice: &[NoteSample],
+    ref_feats_full: &[AudioFeatures],
+    raw_seeds: &[SidGenome],
+    f_opt: Option<&FilterSpec>,
+    iterations: usize,
+    task_seed: u64,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    brightness: f32,
+    search_opts: &SearchOptions,
+    want_compact: bool,
+) -> (f32, f32, SidGenome, Option<(f32, SidGenome)>, Option<(f32, SidGenome)>) {
+    if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+        let (half_sr, ref_feats_half) =
+            prepare_half_rate_refs(trimmed_refs, samp_slice, sample_rate);
+        let aa_decim = search_opts.enable_aa_decimation != 0;
+        let use_par = should_use_rayon(search_opts.max_inner_threads);
+
+        let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581, multispeed);
+        let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+
+        let eval_full_ms = |g: &SidGenome| -> f32 {
+            eval_single_genome_ms_ex(
+                g,
+                samp_slice,
+                ref_feats_full,
+                f_opt,
+                voices_mode,
+                multispeed,
+                brightness,
+                &renderer_full,
+                aa_decim,
+                false,
+            )
+        };
+
+        let mut init_best_g = raw_seeds[0];
+        let mut init_loss_full = f32::INFINITY;
+        let init_scores: Vec<f32> = if use_par && raw_seeds.len() > 1 {
+            raw_seeds.par_iter().map(eval_full_ms).collect()
+        } else {
+            raw_seeds.iter().map(eval_full_ms).collect()
+        };
+        for (&sg, sl) in raw_seeds.iter().zip(init_scores) {
+            if sl.is_finite() && sl >= 0.0 && sl < init_loss_full {
+                init_loss_full = sl;
+                init_best_g = sg;
+            }
+        }
+
+        let half_out = optimize_instrument_sa_multi_seed_ex(
+            samp_slice,
+            &ref_feats_half,
+            raw_seeds,
+            f_opt,
+            iterations,
+            task_seed,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer_half,
+            search_opts,
+            6,
+            want_compact,
+        );
+
+        let top_scores: Vec<f32> = if use_par && half_out.top_k.len() > 1 {
+            half_out.top_k.par_iter().map(eval_full_ms).collect()
+        } else {
+            half_out.top_k.iter().map(eval_full_ms).collect()
+        };
+        let mut best_full_loss = if init_loss_full.is_finite() && init_loss_full >= 0.0 {
+            init_loss_full
+        } else {
+            f32::INFINITY
+        };
+        let mut best_full_genome = init_best_g;
+        for (&cand, l) in half_out.top_k.iter().zip(top_scores) {
+            if l.is_finite() && l >= 0.0 && l < best_full_loss {
+                best_full_loss = l;
+                best_full_genome = cand;
+            }
+        }
+        let (polished_l, polished_g) = if search_opts.enable_coord_polish != 0 {
+            focused_48k_coord_polish(
+                best_full_genome,
+                best_full_loss,
+                samp_slice,
+                ref_feats_full,
+                f_opt,
+                voices_mode,
+                multispeed,
+                brightness,
+                &renderer_full,
+                search_opts,
+            )
+        } else {
+            (best_full_loss, best_full_genome)
+        };
+
+        let polish_compact = |compact_opt: Option<(f32, SidGenome)>| -> Option<(f32, SidGenome)> {
+            compact_opt.map(|(_, cg)| {
+                let cl = eval_full_ms(&cg);
+                if search_opts.enable_coord_polish != 0 && cg != polished_g {
+                    focused_48k_coord_polish(
+                        cg,
+                        cl,
+                        samp_slice,
+                        ref_feats_full,
+                        f_opt,
+                        voices_mode,
+                        multispeed,
+                        brightness,
+                        &renderer_full,
+                        search_opts,
+                    )
+                } else {
+                    (cl, cg)
+                }
+            })
+        };
+        let mut c2_full = if want_compact {
+            polish_compact(half_out.compact2)
+        } else {
+            None
+        };
+        let mut c4_full = if want_compact {
+            polish_compact(half_out.compact4)
+        } else {
+            None
+        };
+        if want_compact {
+            if (polished_g.wt_len as usize) <= 2
+                && c2_full.map_or(true, |(l2, _)| polished_l <= l2)
+            {
+                c2_full = Some((polished_l, polished_g));
+            }
+            if let Some((l2, g2)) = c2_full {
+                if c4_full.map_or(true, |(l4, _)| l2 <= l4) {
+                    c4_full = Some((l2, g2));
+                }
+            }
+            if (polished_g.wt_len as usize) <= 4
+                && c4_full.map_or(true, |(l4, _)| polished_l <= l4)
+            {
+                c4_full = Some((polished_l, polished_g));
+            }
+        }
+        (init_loss_full, polished_l, polished_g, c2_full, c4_full)
+    } else {
+        let renderer = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+        let out = optimize_instrument_sa_multi_seed_ex(
+            samp_slice,
+            ref_feats_full,
+            raw_seeds,
+            f_opt,
+            iterations,
+            task_seed,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer,
+            search_opts,
+            1,
+            want_compact,
+        );
+        (out.init_loss, out.best_loss, out.best_genome, out.compact2, out.compact4)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn optimize_instrument_multi_seed_pairs_with_48k_polish(
+    pairs: &[(SidGenome, FilterSpec)],
+    trimmed_refs: &[(&[f32], f64)],
+    samp_slice: &[NoteSample],
+    ref_feats_full: &[AudioFeatures],
+    iterations: usize,
+    task_seed: u64,
+    voices_mode: i32,
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    brightness: f32,
+    search_opts: &SearchOptions,
+) -> (SidGenome, FilterSpec, f32) {
+    if search_opts.enable_48k_polish != 0 && sample_rate >= 44100 {
+        let (half_sr, ref_feats_half) =
+            prepare_half_rate_refs(trimmed_refs, samp_slice, sample_rate);
+        let aa_decim = search_opts.enable_aa_decimation != 0;
+        let use_par = should_use_rayon(search_opts.max_inner_threads);
+
+        let renderer_half = FastGt2SidRenderer::new(half_sr, is_6581, multispeed);
+        let renderer_full = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+
+        let init_scores = eval_genome_filter_pairs_ms_ex(
+            pairs,
+            samp_slice,
+            ref_feats_full,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer_full,
+            aa_decim,
+            use_par,
+            false,
+        );
+        let mut best_full_g = pairs[0].0;
+        let mut best_full_f = pairs[0].1;
+        let mut best_full_l = f32::INFINITY;
+        for (&(sg, sf), &sl) in pairs.iter().zip(init_scores.iter()) {
+            if sl.is_finite() && sl < best_full_l {
+                best_full_l = sl;
+                best_full_g = sg;
+                best_full_f = sf;
+            }
+        }
+
+        let (half_g, half_f, _half_l) = optimize_instrument_multi_seed_pairs_ex(
+            pairs,
+            samp_slice,
+            &ref_feats_half,
+            iterations,
+            task_seed,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer_half,
+            search_opts,
+        );
+        let half_full_l = eval_single_genome_ms_ex(
+            &half_g,
+            samp_slice,
+            ref_feats_full,
+            active_filter_opt(&half_f),
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer_full,
+            aa_decim,
+            false,
+        );
+        if half_full_l.is_finite() && half_full_l < best_full_l {
+            best_full_l = half_full_l;
+            best_full_g = half_g;
+            best_full_f = half_f;
+        }
+
+        if search_opts.enable_coord_polish != 0 {
+            let (polished_l, polished_g) = coordinate_descent_polish_ex(
+                best_full_g,
+                best_full_l,
+                samp_slice,
+                ref_feats_full,
+                active_filter_opt(&best_full_f),
+                voices_mode,
+                multispeed,
+                brightness,
+                &renderer_full,
+                search_opts,
+                aa_decim,
+            );
+            (polished_g, best_full_f, polished_l)
+        } else {
+            (best_full_g, best_full_f, best_full_l)
+        }
+    } else {
+        let renderer = FastGt2SidRenderer::new(sample_rate, is_6581, multispeed);
+        optimize_instrument_multi_seed_pairs_ex(
+            pairs,
+            samp_slice,
+            ref_feats_full,
+            iterations,
+            task_seed,
+            voices_mode,
+            multispeed,
+            brightness,
+            &renderer,
+            search_opts,
+        )
+    }
+}
+
 // ============================================================================

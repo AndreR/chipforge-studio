@@ -177,23 +177,8 @@ public partial class Mp4ExportWindow : Window
         }
     }
 
-    private async void OnExportClick(object? sender, RoutedEventArgs e)
+    internal VideoExportOptions BuildExportOptions()
     {
-        if (_isExporting) return;
-
-        try
-        {
-        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-        {
-            Title = Loc.Instance["DlgExportMp4"],
-            SuggestedFileName = _vm.Preview.SuggestedExportName("mp4"),
-            DefaultExtension = "mp4",
-            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "export", _vm.Session.InputPath),
-        });
-        var path = file?.TryGetLocalPath();
-        if (string.IsNullOrWhiteSpace(path)) return;
-        PickerFolderHelper.Remember("export", path);
-
         var (w, h) = GetSelectedResolution();
         int fps = GetSelectedFps();
         int crf = GetSelectedCrf();
@@ -213,7 +198,7 @@ public partial class Mp4ExportWindow : Window
                 HideHeader: true)
             : (ScopeStageView.OfflineStageConfig?)null;
 
-        var opts = new VideoExportOptions(
+        return new VideoExportOptions(
             Mode: mode,
             Width: w,
             Height: h,
@@ -221,6 +206,26 @@ public partial class Mp4ExportWindow : Window
             UseCudaNvenc: CudaNvencCheck.IsChecked == true,
             QualityCrf: crf,
             StageConfig: stageCfg);
+    }
+
+    private async void OnExportClick(object? sender, RoutedEventArgs e)
+    {
+        if (_isExporting) return;
+
+        try
+        {
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = Loc.Instance["DlgExportMp4"],
+            SuggestedFileName = _vm.Preview.SuggestedExportName("mp4"),
+            DefaultExtension = "mp4",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "export", _vm.Session.InputPath),
+        });
+        var path = file?.TryGetLocalPath();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        PickerFolderHelper.Remember("export", path);
+
+        var opts = BuildExportOptions();
 
         _isExporting = true;
         _exportCts = new CancellationTokenSource();

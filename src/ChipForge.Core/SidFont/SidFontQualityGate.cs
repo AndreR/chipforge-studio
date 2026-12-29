@@ -15,6 +15,9 @@ public static class SidFontQualityGate
     public const float ErbWindowRegressTol = 0.25f; // +3.0 dB mean ERB regression inside any single phase window
     public const float CrossEvalP90AbsTol = 0.25f;
     public const float CrossEvalP90RelTol = 0.15f;
+    public const float CatastrophicLossFloor = 5.0f;
+    public const float CatastrophicScoreFloor = 5.5f;
+    public const float CatastrophicRatioThreshold = 2.5f;
 
     /// <summary>
     /// Evaluates a single mono candidate/reference WAV pair via native <c>chipforge_eval_quality_profile</c>.
@@ -251,8 +254,32 @@ public static class SidFontQualityGate
         || p.DcDriftExcess >= 0.25f;
 
     /// <summary>
+    /// True when <paramref name="tier"/> is catastrophically worse than a baseline
+    /// (<paramref name="baselineLoss"/> / <paramref name="baselineScore"/>) in both absolute terms
+    /// and relative ratio, so severely broken patches (e.g. +7..+19st pitch errors with loss 10..133)
+    /// never lock out dramatically cleaner candidates.
+    /// </summary>
+    public static bool IsCatastrophicRelativeTo(SidFontTier tier, float baselineLoss, float baselineScore)
+    {
+        ArgumentNullException.ThrowIfNull(tier);
+        if (!float.IsFinite(tier.Loss) || tier.Loss <= 0f)
+            return true;
+        float score = ComputeCompositeScore(tier);
+        if (!float.IsFinite(score))
+            return true;
+
+        bool lossCatastrophic = float.IsFinite(baselineLoss) && baselineLoss > 0f
+            && tier.Loss > MathF.Max(CatastrophicLossFloor, CatastrophicRatioThreshold * baselineLoss);
+        bool scoreCatastrophic = float.IsFinite(baselineScore) && baselineScore > 0f
+            && score > MathF.Max(CatastrophicScoreFloor, CatastrophicRatioThreshold * baselineScore);
+        return lossCatastrophic || scoreCatastrophic;
+    }
+
+    /// <summary>
     /// Non-regression + Pareto replacement rule: rejects <paramref name="candidate"/> if any critical
-    /// quality axis regresses beyond tolerance, even when its scalar loss is lower.
+    /// quality axis regresses beyond tolerance, even when its scalar loss is lower, unless
+    /// <paramref name="existing"/> itself is catastrophically broken and <paramref name="candidate"/>
+    /// delivers a dramatic multi-fold recovery across both loss and composite score.
     /// </summary>
     public static bool ShouldReplaceTier(SidFontTier? existing, SidFontTier candidate)
     {
@@ -267,10 +294,13 @@ public static class SidFontQualityGate
         if (existing.QualityProfile is not null && candidate.QualityProfile is null)
             return false;
         if (existing.QualityProfile is null && candidate.QualityProfile is { } caNew)
-            return IsProfileAxesFinite(caNew)
-                && (caNew.CrossEvalP90 is not { } pNew || float.IsFinite(pNew))
-                && !HasCriticalDefect(caNew)
-                && candidate.Loss < existing.Loss - 1e-4f;
+        {
+            if (!IsProfileAxesFinite(caNew) || (caNew.CrossEvalP90 is { } pNew && !float.IsFinite(pNew)))
+                return false;
+            if (!HasCriticalDefect(caNew))
+                return candidate.Loss < existing.Loss - 1e-4f;
+            return IsCatastrophicRecovery(existing, candidate, ComputeCompositeScore(existing), ComputeCompositeScore(candidate));
+        }
 
         SidFontQualityProfile exProf = existing.QualityProfile!;
         SidFontQualityProfile caP = candidate.QualityProfile!;
@@ -281,6 +311,18 @@ public static class SidFontQualityGate
             return true;
         if (caP.CrossEvalP90 is { } caP90Check && !float.IsFinite(caP90Check))
             return false;
+
+        if (exProf.CrossEvalP90 is { } exP90 && caP.CrossEvalP90 is { } caP90
+            && float.IsFinite(exP90) && exP90 > 0f && float.IsFinite(caP90)
+            && caP90 > exP90 + MathF.Max(CrossEvalP90AbsTol, exP90 * CrossEvalP90RelTol))
+        {
+            return false;
+        }
+
+        float exScore = ComputeCompositeScore(existing);
+        float caScore = ComputeCompositeScore(candidate);
+        if (IsCatastrophicRecovery(existing, candidate, exScore, caScore))
+            return true;
 
         if (caP.AttackSlopeErr > exProf.AttackSlopeErr + AttackSlopeRegressTol)
             return false;
@@ -298,15 +340,7 @@ public static class SidFontQualityGate
             return false;
         if (caP.ErbRelease > exProf.ErbRelease + ErbWindowRegressTol)
             return false;
-        if (exProf.CrossEvalP90 is { } exP90 && caP.CrossEvalP90 is { } caP90
-            && float.IsFinite(exP90) && float.IsFinite(caP90)
-            && caP90 > exP90 + MathF.Max(CrossEvalP90AbsTol, exP90 * CrossEvalP90RelTol))
-        {
-            return false;
-        }
 
-        float exScore = ComputeCompositeScore(existing);
-        float caScore = ComputeCompositeScore(candidate);
         if (caScore < exScore - 1e-4f)
             return true;
 
@@ -332,23 +366,25 @@ public static class SidFontQualityGate
         ArgumentNullException.ThrowIfNull(prev);
         ArgumentNullException.ThrowIfNull(cand);
 
-        // A cheaper tier with a critical temporal/perceptual defect or non-finite profile axes must never prune a clean tier,
-        // and an unprofiled cheaper tier must never silently prune a clean profiled tier.
+        float prevScore = ComputeCompositeScore(prev);
+        float candScore = ComputeCompositeScore(cand);
+
+        // A cheaper tier with a critical temporal/perceptual defect or non-finite profile axes must never prune a clean,
+        // non-catastrophic tier, and an unprofiled cheaper tier must never silently prune a clean profiled tier.
         bool prevInvalidOrDefective = prev.QualityProfile is { } pPrev
             && (!IsProfileAxesFinite(pPrev)
                 || (pPrev.CrossEvalP90 is { } pPrev90 && !float.IsFinite(pPrev90))
                 || HasCriticalDefect(pPrev));
-        bool candValidAndClean = cand.QualityProfile is not { } pCand
-            || (IsProfileAxesFinite(pCand)
-                && (pCand.CrossEvalP90 is not { } pCand90 || float.IsFinite(pCand90))
-                && !HasCriticalDefect(pCand));
+        bool candValidAndClean = !IsCatastrophicRelativeTo(cand, prev.Loss, prevScore)
+            && (cand.QualityProfile is not { } pCand
+                || (IsProfileAxesFinite(pCand)
+                    && (pCand.CrossEvalP90 is not { } pCand90 || float.IsFinite(pCand90))
+                    && !HasCriticalDefect(pCand)));
         if (prevInvalidOrDefective && candValidAndClean)
             return false;
         if (prev.QualityProfile is null && cand.QualityProfile is not null && candValidAndClean)
             return false;
 
-        float prevScore = ComputeCompositeScore(prev);
-        float candScore = ComputeCompositeScore(cand);
         const float eps = 1e-5f;
 
         if (minGain <= 0f)
@@ -357,6 +393,21 @@ public static class SidFontQualityGate
         float requiredGain = MathF.Min(minGain, MathF.Max(0.002f, prevScore * 0.025f));
         float improvement = prevScore - candScore;
         return improvement + eps < requiredGain;
+    }
+
+    private static bool IsCatastrophicRecovery(
+        SidFontTier existing,
+        SidFontTier candidate,
+        float exScore,
+        float caScore)
+    {
+        if (!IsCatastrophicRelativeTo(existing, candidate.Loss, caScore))
+            return false;
+
+        return float.IsFinite(exScore)
+            && float.IsFinite(caScore)
+            && exScore >= CatastrophicRatioThreshold * caScore
+            && candidate.Loss <= existing.Loss + 1e-4f;
     }
 
     private static bool IsProfileAxesFinite(SidFontQualityProfile p) =>

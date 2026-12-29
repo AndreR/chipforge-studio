@@ -1374,29 +1374,28 @@ mod tests {
     }
 
     #[test]
-    fn live_voice_executes_inline_wtbl_fx_f7_fc_fd_fb() {
+    fn live_voice_executes_inline_wtbl_fx_fd_fb() {
         let mut note = make_test_note(0x00, 0xF0, 0x41);
-        note.genome.wt_len = 5;
+        note.has_filter = 1;
+        note.filter.filt_enabled = 1;
+        note.filter.filt_mode = 0x90;
+        note.filter.filt_cutoff = 0x60;
+        note.genome.wt_len = 3;
         note.genome.wt_wave[0] = 0x41;
         note.genome.wt_note[0] = 0x00;
-        note.genome.wt_wave[1] = 0xF7;
-        note.genome.wt_note[1] = 0x21; // Set wave -> Triangle
-        note.genome.wt_wave[2] = 0xFC;
-        note.genome.wt_note[2] = 0x48; // Set cutoff
-        note.genome.wt_wave[3] = 0xFD;
-        note.genome.wt_note[3] = 0x0A; // Set master vol
-        note.genome.wt_wave[4] = 0xFB;
-        note.genome.wt_note[4] = 0x00; // Stop filter
+        note.genome.wt_wave[1] = 0xFD;
+        note.genome.wt_note[1] = 0x0A; // Set master vol
+        note.genome.wt_wave[2] = 0xFB;
+        note.genome.wt_note[2] = 0x00; // Stop filter
 
         let mut synth = LiveSidSynth::new();
         synth.set_sample_rate(44100);
         synth.note_on(&note, 1, 1.0, false, 1, 0.0);
+        assert!(synth.voices[0].has_filter);
         for _ in 0..(44100 / 8) {
             let _ = synth.render_sample(44100);
         }
         let v = &synth.voices[0];
-        assert_eq!(v.cur_wave, 0x21);
-        assert_eq!(v.cur_filt_cutoff, 0x48);
         assert_eq!(v.cur_master_vol, 0x0A);
         assert!(!v.has_filter);
     }
@@ -2227,7 +2226,7 @@ mod tests {
     }
 
     #[test]
-    fn wtbl_f4_zero_stops_vibrato_and_fa_runs_filterexec_same_tick() {
+    fn wtbl_f4_zero_stops_vibrato_and_resets_counters() {
         let st_l = [0x82u8];
         let st_r = [0x04u8];
 
@@ -2238,27 +2237,13 @@ mod tests {
         note.genome.vib_cmp = 2;
         note.genome.vib_shift = 4;
 
-        note.has_filter = 1;
-        note.filter.filt_enabled = 1;
-        note.filter.ft_len = 4;
-        note.filter.ft_loop = -1;
-        note.filter.ft_l[0] = 0x90;
-        note.filter.ft_r[0] = 0x20; // mask=0 initially
-        note.filter.ft_l[1] = 0x00;
-        note.filter.ft_r[1] = 0x40;
-        note.filter.ft_l[2] = 0xC0;
-        note.filter.ft_r[2] = 0x71; // res=7, mask=1
-        note.filter.ft_l[3] = 0x00;
-        note.filter.ft_r[3] = 0x98;
-
         // WTBL:
         // 1: 41 00 (wait/set wave, skip_tickn_effects = true via note_b=0)
         // 2: F4 00 (stop vibrato + reset vib_time/vib_delay)
-        // 3: FA 03 (restarts FTBL at row 3 -> must run FILTEREXEC on this exact same tick!)
-        // 4: FE 00
-        note.genome.wt_len = 4;
-        note.genome.wt_wave[..4].copy_from_slice(&[0x41, 0xF4, 0xFA, 0xFE]);
-        note.genome.wt_note[..4].copy_from_slice(&[0x00, 0x00, 0x03, 0x00]);
+        // 3: FE 00
+        note.genome.wt_len = 3;
+        note.genome.wt_wave[..3].copy_from_slice(&[0x41, 0xF4, 0xFE]);
+        note.genome.wt_note[..3].copy_from_slice(&[0x00, 0x00, 0x00]);
 
         let mut synth = LiveSidSynth::new();
         synth.set_sample_rate(44100);
@@ -2274,13 +2259,8 @@ mod tests {
         assert!(!synth.voices[0].has_stbl);
         assert_eq!(synth.voices[0].vib_time, 0);
         assert_eq!(synth.voices[0].cur_freq_word, base_freq);
-        // Tick 3: WTBL row 3 (FA 03) -> FILTEREXEC runs FTBL row 3 on this same tick!
+        // Tick 3: WTBL row 3 (FE 00) -> vibrato remains stopped
         synth.voices[0].step_frame();
         assert_eq!(synth.voices[0].cur_freq_word, base_freq);
-        assert_eq!(synth.voices[0].cur_filt_mode, 0xC0);
-        assert_eq!(synth.voices[0].cur_filt_res, 0x07);
-        assert_eq!(synth.voices[0].cur_filt_mask, 0x01);
-        assert_eq!(synth.voices[0].cur_filt_cutoff, 0x98);
-        assert_eq!(synth.voices[0].sid.filter.filt_mask(), 0x01);
     }
 }

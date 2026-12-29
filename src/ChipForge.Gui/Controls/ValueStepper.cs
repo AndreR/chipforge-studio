@@ -161,16 +161,29 @@ public partial class ValueStepper : WidgetBase
         }
         _pressZone = z;
         Change(z);
-        _repeat?.Stop();
-        _repeat = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(420) };
-        _repeat.Tick += (_, _) =>
-        {
-            if (_repeat is null) return;
-            _repeat.Interval = TimeSpan.FromMilliseconds(90);
-            Change(_pressZone);
-        };
-        _repeat.Start();
+        var repeat = _repeat ??= CreateRepeatTimer();
+        repeat.Stop();
+        repeat.Interval = TimeSpan.FromMilliseconds(420);
+        repeat.Start();
         InvalidateVisual();
+    }
+
+    private DispatcherTimer CreateRepeatTimer()
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(420) };
+        timer.Tick += OnRepeatTick;
+        return timer;
+    }
+
+    private void OnRepeatTick(object? sender, EventArgs e)
+    {
+        if (_repeat is null || _pressZone == 0 || !IsEnabled)
+        {
+            _repeat?.Stop();
+            return;
+        }
+        _repeat.Interval = TimeSpan.FromMilliseconds(90);
+        Change(_pressZone);
     }
 
     /// <inheritdoc />
@@ -187,10 +200,16 @@ public partial class ValueStepper : WidgetBase
         StopRepeat();
     }
 
+    /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        StopRepeat();
+        base.OnDetachedFromVisualTree(e);
+    }
+
     private void StopRepeat()
     {
         _repeat?.Stop();
-        _repeat = null;
         if (_pressZone != 0) { _pressZone = 0; InvalidateVisual(); }
     }
 

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using ChipForge.Core;
+using ChipForge.Core.SidFont;
 using ChipForge.Tools.Common;
 
 namespace ChipForge.Tools.Commands;
@@ -52,7 +53,7 @@ public static class BenchP2Command
 
         var build = SidTables.BuildTablesAndInstruments(new List<List<int>>(), modelNorm, 1);
         var bestStaticMap = seedMode == "best"
-            ? CoverageMatrix.LoadBestStaticPerProgram(coveragePath, GmPrograms.BaseInstCount)
+            ? SidFontBuilderService.LoadBestStaticPerProgram(coveragePath, GmPrograms.BaseInstCount)
             : null;
 
         return mode switch
@@ -101,48 +102,21 @@ public static class BenchP2Command
                     continue;
                 var refs = new float[ProbePitches.Length][];
                 for (int k = 0; k < ProbePitches.Length; k++)
-                    refs[k] = Sf2Probe.Render(sf2Path, progsArr, ProbePitches[k], GateSec, TotalSec, rate, isPerc: false);
+                    refs[k] = NativeDsp.RenderSf2Probe(sf2Path, progsArr, ProbePitches[k], GateSec, TotalSec, rate, isPerc: false);
                 cache[(prog, rate)] = refs;
             }
         }
         return cache;
     }
 
-    private static unsafe float EvalLossAtRate(
+    private static float EvalLossAtRate(
         float[][] refs,
         NativeNoteSample[] samples,
         NativeSidGenome genome,
         NativeFilterSpec filter,
         uint sampleRate,
-        bool is6581)
-    {
-        int n = refs.Length;
-        var handles = new GCHandle[n];
-        var ptrs = new float*[n];
-        var lens = new nuint[n];
-        try
-        {
-            for (int i = 0; i < n; i++)
-            {
-                handles[i] = GCHandle.Alloc(refs[i], GCHandleType.Pinned);
-                ptrs[i] = (float*)handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)refs[i].Length;
-            }
-            fixed (float** pp = ptrs)
-            fixed (nuint* pl = lens)
-            fixed (NativeNoteSample* ps = samples)
-            {
-                return NativeDsp.chipforge_eval_loss(
-                    pp, pl, ps, (nuint)n, in genome, in filter,
-                    sampleRate, is6581 ? (byte)1 : (byte)0, 1, 1, 0f);
-            }
-        }
-        finally
-        {
-            for (int i = 0; i < n; i++)
-                if (handles[i].IsAllocated) handles[i].Free();
-        }
-    }
+        bool is6581) =>
+        EvalLossExAtRate(refs, samples, genome, filter, sampleRate, is6581, false, false);
 
     private static unsafe float EvalLossExAtRate(
         float[][] refs,
@@ -269,7 +243,7 @@ public static class BenchP2Command
 
                 var dto = GenomeCodec.ToDto(bestG);
                 var rec = new ExpARecord(
-                    item.Prog, item.Group, GmProgramNames.GetName(item.Prog),
+                    item.Prog, item.Group, SidFontGmCatalog.GetMelodicName(item.Prog),
                     item.Name, item.UseOldFfi, (int)item.Cfg.Iterations, item.Cfg.SampleRateHint,
                     item.SeedInstId, initL, bestL, loss22k,
                     sw.Elapsed.TotalSeconds, cpuSec, cpuCores, dto);
@@ -324,17 +298,17 @@ public static class BenchP2Command
         int p60Idx = Array.IndexOf(ProbePitches, 60);
         foreach (var (prog, relImpr) in topDiffProgs)
         {
-            string stem = $"prog_{prog:D3}_{SanitizeFileName(GmProgramNames.GetName(prog))}";
+            string stem = $"prog_{prog:D3}_{ToolHelpers.SanitizeFileName(SidFontGmCatalog.GetMelodicName(prog))}";
             float[] sf2Wav = refsCache[(prog, 22050)][p60Idx];
-            Wav.Write16(Path.Combine(wavDir, $"{stem}_sf2_ref_p60.wav"), sf2Wav, 22050);
+            WavCodec.WriteMonoPcm16(Path.Combine(wavDir, $"{stem}_sf2_ref_p60.wav"), 22050, sf2Wav);
             wavFiles.Add($"{stem}_sf2_ref_p60.wav");
 
             var gBase = byProgCfg[(prog, "baseline_1200")].BestG;
             var gExh = byProgCfg[(prog, "exhaustive")].BestG;
             float[] wBase = Synth.Render(gBase, sectionFilter, 60, GateSec, VelocityDyn, 22050, is6581, 1, 1, true);
             float[] wExh = Synth.Render(gExh, sectionFilter, 60, GateSec, VelocityDyn, 22050, is6581, 1, 1, true);
-            Wav.Write16(Path.Combine(wavDir, $"{stem}_baseline1200_p60.wav"), wBase, 22050);
-            Wav.Write16(Path.Combine(wavDir, $"{stem}_exhaustive_p60.wav"), wExh, 22050);
+            WavCodec.WriteMonoPcm16(Path.Combine(wavDir, $"{stem}_baseline1200_p60.wav"), 22050, wBase);
+            WavCodec.WriteMonoPcm16(Path.Combine(wavDir, $"{stem}_exhaustive_p60.wav"), 22050, wExh);
             wavFiles.Add($"{stem}_baseline1200_p60.wav");
             wavFiles.Add($"{stem}_exhaustive_p60.wav");
         }
@@ -382,16 +356,16 @@ public static class BenchP2Command
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
                 "**Summary ({0}):** vs `baseline_1200` (evaluated at 22050 Hz) -> Normal: mean {1:+0.00;-0.00;0.00}% (median {2:+0.00;-0.00;0.00}%) | Thorough: mean {3:+0.00;-0.00;0.00}% (median {4:+0.00;-0.00;0.00}%) | Exhaustive: mean {5:+0.00;-0.00;0.00}% (median {6:+0.00;-0.00;0.00}%) [native rate mean {7:+0.00;-0.00;0.00}%].",
                 grpLabel,
-                imprListN.Average(), Median(imprListN),
-                imprListT.Average(), Median(imprListT),
-                imprListE.Average(), Median(imprListE),
+                imprListN.Average(), ToolHelpers.Median(imprListN),
+                imprListT.Average(), ToolHelpers.Median(imprListT),
+                imprListE.Average(), ToolHelpers.Median(imprListE),
                 imprListE_native.Average()));
             sb.AppendLine();
         }
 
         sb.AppendLine("## A/B WAVs (Top 3 Exhaustive vs Baseline@1200 Delta)");
         foreach (var (p, rel) in topDiffProgs)
-            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "- Prog {0} ({1}): {2:+0.0;-0.0;0.0}%", p, GmProgramNames.GetName(p), rel));
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "- Prog {0} ({1}): {2:+0.0;-0.0;0.0}%", p, SidFontGmCatalog.GetMelodicName(p), rel));
         foreach (var wf in wavFiles)
             sb.AppendLine($"- `wav/{wf}`");
 
@@ -542,7 +516,7 @@ public static class BenchP2Command
         var ordered = records.OrderBy(r => r.ArmIdx).ThenBy(r => r.ProgIdx).ToList();
         Csv.Write(Path.Combine(outDir, "ablation.csv"),
             ["arm", "program", "group", "program_name", "best_loss", "wall_sec", "wt_len", "wt_loop", "wt_rows"],
-            ordered.Select(r => (IReadOnlyList<object?>)[r.ArmName, r.Prog, r.Group, GmProgramNames.GetName(r.Prog), Math.Round(r.Loss, 6), Math.Round(r.WallSec, 4), r.WtLen, r.WtLoop, r.WtRows]));
+            ordered.Select(r => (IReadOnlyList<object?>)[r.ArmName, r.Prog, r.Group, SidFontGmCatalog.GetMelodicName(r.Prog), Math.Round(r.Loss, 6), Math.Round(r.WallSec, 4), r.WtLen, r.WtLoop, r.WtRows]));
 
         var byArm = ordered.GroupBy(r => r.ArmName).ToDictionary(g => g.Key, g => g.ToList());
         double meanNormP16 = byArm["01_normal_p16"].Average(r => r.Loss);
@@ -742,7 +716,7 @@ public static class BenchP2Command
             {
                 var tr = trimMsByProg[r.Prog];
                 return (IReadOnlyList<object?>)[
-                    r.ArmName, r.Prog, r.Group, GmProgramNames.GetName(r.Prog),
+                    r.ArmName, r.Prog, r.Group, SidFontGmCatalog.GetMelodicName(r.Prog),
                     Math.Round(r.InitLoss, 6), Math.Round(r.OptLoss, 6), Math.Round(r.Unaligned22kLoss, 6),
                     Math.Round(tr[0], 3), Math.Round(tr[1], 3), Math.Round(tr[2], 3), Math.Round(tr.Average(), 3),
                     Math.Round(r.WallSec, 4), r.Dto.Ad, r.Dto.Sr, r.Dto.WtLen, r.Dto.WtLoop,
@@ -751,7 +725,7 @@ public static class BenchP2Command
             }));
 
         // Save Arm 3 and Arm 4 banks for roundtrip parity verification
-        var (sf2Size, sf2Sha1Mb) = Sf2Probe.ComputeFingerprint(sf2Path);
+        var (sf2Size, sf2Sha1Mb) = SidFontBuilderService.ComputeSf2Fingerprint(sf2Path);
         uint dspVersion = NativeDsp.chipforge_dsp_version();
         foreach (string bankArm in new[] { "arm3_seeds_plus_coord", "arm4_all_p3" })
         {
@@ -759,7 +733,7 @@ public static class BenchP2Command
                 .Where(r => r.ArmName == bankArm)
                 .Select(r => new GmBankCommand.GmBankCell(
                     Program: r.Prog,
-                    ProgramName: GmProgramNames.GetName(r.Prog),
+                    ProgramName: SidFontGmCatalog.GetMelodicName(r.Prog),
                     Reg: "mid",
                     Dur: "long",
                     Pitches: ProbePitches,
@@ -804,7 +778,7 @@ public static class BenchP2Command
             var list = byArm[name];
             var uList = list.Select(r => (double)r.Unaligned22kLoss).ToList();
             double mAll = uList.Average();
-            double medAll = Median(uList);
+            double medAll = ToolHelpers.Median(uList);
             double mNorm = list.Where(r => r.Group == "normal").Average(r => (double)r.Unaligned22kLoss);
             double mEx = list.Where(r => r.Group == "exotic").Average(r => (double)r.Unaligned22kLoss);
             double delta = mAll - baseMean;
@@ -818,7 +792,7 @@ public static class BenchP2Command
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
                     "| `arm4_all_p3 (aligned)` | Arm 4 evaluated on aligned ref | {0:F4} | {1:F4} | {2:F4} | {3:F4} | — | {4:F2} |",
                     aList.Average(),
-                    Median(aList),
+                    ToolHelpers.Median(aList),
                     list.Where(r => r.Group == "normal").Average(r => (double)r.OptLoss),
                     list.Where(r => r.Group == "exotic").Average(r => (double)r.OptLoss),
                     avgW));
@@ -835,9 +809,9 @@ public static class BenchP2Command
                 arm = a.Name,
                 desc = a.Desc,
                 mean_unaligned_all = Math.Round(byArm[a.Name].Average(r => (double)r.Unaligned22kLoss), 6),
-                median_unaligned_all = Math.Round(Median(byArm[a.Name].Select(r => (double)r.Unaligned22kLoss).ToList()), 6),
+                median_unaligned_all = Math.Round(ToolHelpers.Median(byArm[a.Name].Select(r => (double)r.Unaligned22kLoss).ToList()), 6),
                 mean_aligned_all = Math.Round(byArm[a.Name].Average(r => (double)r.OptLoss), 6),
-                median_aligned_all = Math.Round(Median(byArm[a.Name].Select(r => (double)r.OptLoss).ToList()), 6),
+                median_aligned_all = Math.Round(ToolHelpers.Median(byArm[a.Name].Select(r => (double)r.OptLoss).ToList()), 6),
                 mean_normal_unaligned = Math.Round(byArm[a.Name].Where(r => r.Group == "normal").Average(r => (double)r.Unaligned22kLoss), 6),
                 mean_exotic_unaligned = Math.Round(byArm[a.Name].Where(r => r.Group == "exotic").Average(r => (double)r.Unaligned22kLoss), 6),
                 avg_wall_sec = Math.Round(byArm[a.Name].Average(r => r.WallSec), 4),
@@ -845,7 +819,7 @@ public static class BenchP2Command
             programs = allProgs.Select(p => new
             {
                 program = p,
-                name = GmProgramNames.GetName(p),
+                name = SidFontGmCatalog.GetMelodicName(p),
                 trim_ms = trimMsByProg[p].Select(x => Math.Round(x, 3)).ToArray(),
                 trim_mean_ms = Math.Round(trimMsByProg[p].Average(), 3),
                 arm0 = Math.Round(byArm["arm0_p2_thorough"].First(r => r.Prog == p).OptLoss, 6),
@@ -974,7 +948,7 @@ public static class BenchP2Command
                 "wall_sec", "ad", "sr", "pt_init", "wt_len", "wt_loop", "wt_rows", "genome_hex"
             ],
             ordered.Select(r => (IReadOnlyList<object?>)[
-                r.ArmName, r.OptRate, r.Prog, r.Group, GmProgramNames.GetName(r.Prog),
+                r.ArmName, r.OptRate, r.Prog, r.Group, SidFontGmCatalog.GetMelodicName(r.Prog),
                 Math.Round(r.InitLossNative, 6), Math.Round(r.OptLossNative, 6),
                 Math.Round(r.Common48kAaAligned, 6), Math.Round(r.Common48kAaUnaligned, 6),
                 Math.Round(r.WallSec, 4), r.Dto.Ad, r.Dto.Sr, r.Dto.PtInit, r.Dto.WtLen, r.Dto.WtLoop,
@@ -982,13 +956,13 @@ public static class BenchP2Command
             ]));
 
         // Save arm2_48k_2stage bank for roundtrip parity verification
-        var (sf2Size, sf2Sha1Mb) = Sf2Probe.ComputeFingerprint(sf2Path);
+        var (sf2Size, sf2Sha1Mb) = SidFontBuilderService.ComputeSf2Fingerprint(sf2Path);
         uint dspVersion = NativeDsp.chipforge_dsp_version();
         var arm2Cells = ordered
             .Where(r => r.ArmName == "arm2_48k_2stage")
             .Select(r => new GmBankCommand.GmBankCell(
                 Program: r.Prog,
-                ProgramName: GmProgramNames.GetName(r.Prog),
+                ProgramName: SidFontGmCatalog.GetMelodicName(r.Prog),
                 Reg: "mid",
                 Dur: "long",
                 Pitches: ProbePitches,
@@ -1034,7 +1008,7 @@ public static class BenchP2Command
             var alList = list.Select(r => (double)r.Common48kAaAligned).ToList();
             var unList = list.Select(r => (double)r.Common48kAaUnaligned).ToList();
             double mAl = alList.Average();
-            double medAl = Median(alList);
+            double medAl = ToolHelpers.Median(alList);
             double mNorm = list.Where(r => r.Group == "normal").Average(r => (double)r.Common48kAaAligned);
             double mEx = list.Where(r => r.Group == "exotic").Average(r => (double)r.Common48kAaAligned);
             double delta = mAl - baseMeanAl;
@@ -1058,7 +1032,7 @@ public static class BenchP2Command
                 desc = a.Desc,
                 rate = a.Rate,
                 mean_48k_aa_aligned = Math.Round(byArm[a.Name].Average(r => (double)r.Common48kAaAligned), 6),
-                median_48k_aa_aligned = Math.Round(Median(byArm[a.Name].Select(r => (double)r.Common48kAaAligned).ToList()), 6),
+                median_48k_aa_aligned = Math.Round(ToolHelpers.Median(byArm[a.Name].Select(r => (double)r.Common48kAaAligned).ToList()), 6),
                 mean_48k_aa_unaligned = Math.Round(byArm[a.Name].Average(r => (double)r.Common48kAaUnaligned), 6),
                 mean_normal_48k_aa_aligned = Math.Round(byArm[a.Name].Where(r => r.Group == "normal").Average(r => (double)r.Common48kAaAligned), 6),
                 mean_exotic_48k_aa_aligned = Math.Round(byArm[a.Name].Where(r => r.Group == "exotic").Average(r => (double)r.Common48kAaAligned), 6),
@@ -1067,7 +1041,7 @@ public static class BenchP2Command
             programs = allProgs.Select(p => new
             {
                 program = p,
-                name = GmProgramNames.GetName(p),
+                name = SidFontGmCatalog.GetMelodicName(p),
                 arm0_48k_aa_aligned = Math.Round(byArm["arm0_p3a_22k_boxcar"].First(r => r.Prog == p).Common48kAaAligned, 6),
                 arm1_48k_aa_aligned = Math.Round(byArm["arm1_22k_aa"].First(r => r.Prog == p).Common48kAaAligned, 6),
                 arm2_48k_aa_aligned = Math.Round(byArm["arm2_48k_2stage"].First(r => r.Prog == p).Common48kAaAligned, 6),
@@ -1162,7 +1136,7 @@ public static class BenchP2Command
                 int hits = sub.Count(r => r.Loss < 0.30f);
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
                     "| {0} | `{1}` | {2:F4} | {3:F4} | {4:F4} | {5:F4} | {6}/8 | {7:F2} |",
-                    prog, cName, ls.Min(), Median(ls), ls.Average(), ls.Max(), hits, sub.Average(r => r.WallSec)));
+                    prog, cName, ls.Min(), ToolHelpers.Median(ls), ls.Average(), ls.Max(), hits, sub.Average(r => r.WallSec)));
             }
         }
         File.WriteAllText(Path.Combine(outDir, "multistart_report.md"), sb.ToString());
@@ -1220,22 +1194,5 @@ public static class BenchP2Command
 
         File.WriteAllText(Path.Combine(outDir, "scaling_report.md"), sb.ToString());
         return 0;
-    }
-
-    private static double Median(List<double> values)
-    {
-        if (values.Count == 0) return 0.0;
-        var sorted = values.OrderBy(x => x).ToList();
-        int mid = sorted.Count / 2;
-        return sorted.Count % 2 == 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
-    }
-
-    private static string SanitizeFileName(string name)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var sb = new StringBuilder(name.Length);
-        foreach (char c in name)
-            sb.Append(invalid.Contains(c) || c == ' ' ? '_' : c);
-        return sb.ToString();
     }
 }

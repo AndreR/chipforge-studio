@@ -30,14 +30,7 @@ public sealed class MidiPreviewControllerTests
         Ev(0x78, 0x89, 0x26, 0x00);                           // tick 600: snare off
         Ev(0x00, 0xFF, 0x2F, 0x00);
 
-        var file = new List<byte>();
-        file.AddRange("MThd"u8.ToArray());
-        file.AddRange([0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0]);   // format 0, 1 track, 480 ticks/quarter
-        file.AddRange("MTrk"u8.ToArray());
-        int len = trk.Count;
-        file.AddRange([(byte)(len >> 24), (byte)(len >> 16), (byte)(len >> 8), (byte)len]);
-        file.AddRange(trk);
-        return [.. file];
+        return TestMidiBuilder.BuildSingleTrackSmf([.. trk], division: 480);
     }
 
     private static ParsedMidi Parse()

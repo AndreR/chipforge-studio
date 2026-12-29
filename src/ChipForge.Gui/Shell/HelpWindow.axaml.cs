@@ -117,9 +117,7 @@ public partial class HelpWindow : Window
     }
 
     private IBrush ThemeBrush(string key, string fallbackHex) =>
-        this.TryFindResource(key, ActualThemeVariant, out var obj) && obj is IBrush b
-            ? b
-            : SolidColorBrush.Parse(fallbackHex);
+        ThemeHelper.ResolveBrush(key, fallbackHex, this, ActualThemeVariant);
 
     private void RebuildNavigation()
     {

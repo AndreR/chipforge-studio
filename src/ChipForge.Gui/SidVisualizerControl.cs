@@ -5,6 +5,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using ChipForge.Core;
+using ChipForge.Gui.Controls;
+using ChipForge.Gui.ViewModels;
 
 namespace ChipForge.Gui;
 
@@ -14,24 +16,6 @@ namespace ChipForge.Gui;
 /// </summary>
 public sealed class SidVisualizerControl : Control
 {
-    private static readonly Color[] VoiceColors =
-    [
-        Color.Parse("#38BDF8"), // V1 Cyan
-        Color.Parse("#FBBF24"), // V2 Amber
-        Color.Parse("#E879F9"), // V3 Magenta
-        Color.Parse("#34D399"), // V4 Emerald
-        Color.Parse("#A78BFA"), // V5 Violet
-        Color.Parse("#FB7185"), // V6 Rose
-        Color.Parse("#60A5FA"), // V7 Blue
-        Color.Parse("#F97316"), // V8 Orange
-        Color.Parse("#2DD4BF"), // V9 Teal
-    ];
-
-    private static readonly string[] NoteNames =
-    [
-        "C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-"
-    ];
-
     private readonly float[] _scope = new float[128];
     private readonly float[] _bins = new float[32];
     private readonly float[] _smoothBins = new float[32];
@@ -104,10 +88,10 @@ public sealed class SidVisualizerControl : Control
 
         for (int v = 0; v < n; v++)
         {
-            var col = VoiceColors[v % VoiceColors.Length];
+            var col = Catalog.TraceColor(v);
             var ev = activeByVoice[v];
             string label = ev is not null
-                ? $"V{v + 1}: {FormatMidiNote(ev.Pitch)} [{FormatWave(ev.WaveMask)}]"
+                ? $"V{v + 1}: {WidgetBase.FormatTrackerNote(ev.Pitch)} [{WidgetBase.FormatWave(ev.WaveMask)}]"
                 : $"V{v + 1}: ---";
 
             var rect = new RoundedRect(new Rect(pad + v * cellW + 2, 4, Math.Max(20, cellW - 4), hudH - 4), 5);
@@ -171,7 +155,7 @@ public sealed class SidVisualizerControl : Control
             double normPitch = Math.Clamp((ev.Pitch - 24) / 72.0, 0.0, 1.0);
             double y = r.Bottom - 6 - normPitch * (r.Height - 12);
 
-            var col = VoiceColors[Math.Abs(ev.VoiceIdx) % VoiceColors.Length];
+            var col = Catalog.TraceColor(Math.Abs(ev.VoiceIdx));
             bool isPlaying = ev.StartSec <= _currentSec && _currentSec <= ev.EndSec;
             byte alpha = isPlaying ? (byte)255 : (byte)155;
             var barBrush = new SolidColorBrush(Color.FromArgb(alpha, col.R, col.G, col.B));
@@ -202,22 +186,4 @@ public sealed class SidVisualizerControl : Control
             ctx.DrawRectangle(brush, null, new RoundedRect(new Rect(x, y, barW, bh), 2));
         }
     }
-
-    private static string FormatMidiNote(int pitch)
-    {
-        int p = Math.Clamp(pitch, 0, 127);
-        return $"{NoteNames[p % 12]}{(p / 12) - 1}";
-    }
-
-    private static string FormatWave(byte wave) => (wave & 0xF0) switch
-    {
-        0x80 => "NOI",
-        0x40 => "PUL",
-        0x20 => "SAW",
-        0x10 => "TRI",
-        0x30 => "T+S",
-        0x50 => "T+P",
-        0x60 => "S+P",
-        _ => "SID"
-    };
 }

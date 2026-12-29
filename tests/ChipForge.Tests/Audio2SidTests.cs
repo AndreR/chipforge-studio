@@ -382,8 +382,8 @@ public sealed class Audio2SidTests : IDisposable
 
     private static byte[] BuildSyntheticPianoMidi()
     {
-        var t0 = new List<byte>
-        {
+        byte[] t0 =
+        [
             0x00, 0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08, // 4/4
             0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,       // 120 BPM
             0x00, 0xC0, 0x00,                                // Program 0 (Acoustic Grand Piano)
@@ -400,18 +400,8 @@ public sealed class Audio2SidTests : IDisposable
             0x00, 0x90, 72, 108,
             0x83, 0x60, 0x80, 72, 64,
             0x00, 0xFF, 0x2F, 0x00,
-        };
+        ];
 
-        var midi = new List<byte>();
-        midi.AddRange("MThd"u8);
-        midi.AddRange([0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x01, 0xE0]);
-        midi.AddRange("MTrk"u8);
-        int len = t0.Count;
-        midi.Add((byte)((len >> 24) & 0xFF));
-        midi.Add((byte)((len >> 16) & 0xFF));
-        midi.Add((byte)((len >> 8) & 0xFF));
-        midi.Add((byte)(len & 0xFF));
-        midi.AddRange(t0);
-        return midi.ToArray();
+        return TestMidiBuilder.BuildSingleTrackSmf(t0, division: 480);
     }
 }

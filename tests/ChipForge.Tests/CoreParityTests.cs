@@ -34,53 +34,6 @@ public class CoreParityTests
     }
 
     [Fact]
-    public unsafe void NativeDsp_SynthesizesAndOptimizesFromCSharp()
-    {
-        Assert.True(NativeDsp.IsAvailable(), "chipforge_dsp.dll should load cleanly via P/Invoke");
-        Assert.Equal(1u, NativeDsp.chipforge_dsp_version());
-
-        var genome = new NativeSidGenome
-        {
-            Ad = 0x09,
-            Sr = 0xA6,
-            GateTimer = 0x02,
-            FirstWave = 0x09,
-            WtLen = 1,
-            WtLoop = -1,
-            PtInit = 0x0800,
-            PtLfoTicks = 28,
-            PtLfoSpeed = 10,
-            VibCmp = 4,
-            VibShift = 4,
-            RingModRatio = 1.498f,
-            MaxGateSec = 0.5f,
-            DurRows = 8,
-        };
-        genome.WtWave[0] = 0x41;
-        genome.WtNote[0] = 0x00;
-
-        var filter = new NativeFilterSpec
-        {
-            FiltEnabled = 1,
-            FiltMode = 0x90,
-            FiltCutoff = 0x60,
-            FiltRes = 2,
-            FiltVoiceMask = 0x03,
-        };
-
-        float[] buf = new float[22050];
-        fixed (float* pBuf = buf)
-        {
-            nuint written = NativeDsp.chipforge_synth_genome(
-                in genome, in filter, 60, 0.4f, 1.0f, 1, 22050, 0, 1, 1, pBuf, (nuint)buf.Length, out float peak);
-            Assert.True(written > 1000);
-            Assert.True(peak > 0.1f);
-            float maxAmp = buf.Take((int)written).Max(x => Math.Abs(x));
-            Assert.True(maxAmp > 0.05f);
-        }
-    }
-
-    [Fact]
     public void Pipeline_ConvertsSyntheticMidi_WithArpeggioAndMedievalStyles()
     {
         string tmpDir = Path.Combine(Path.GetTempPath(), "chipforge_test_" + Guid.NewGuid().ToString("N")[..8]);
@@ -88,9 +41,16 @@ public class CoreParityTests
         try
         {
             string midPath = Path.Combine(tmpDir, "test_melody.mid");
-            File.WriteAllBytes(midPath, BuildSimpleTestMidi());
+            byte[] melodyMidi = TestMidiBuilder.BuildSimpleMelody(
+                [60, 62, 64, 65, 67, 65, 64, 62, 60],
+                program: 73,
+                velocity: 96,
+                noteDurTicks: 480,
+                noteOffVelocity: 64);
+            File.WriteAllBytes(midPath, melodyMidi);
 
             var pipeline = new ConversionPipeline();
+            int? noneNoteCount = null;
             foreach (string style in new[] { "none", "bordun", "discantus", "estampie", "organum", "arpeggio" })
             {
                 string sngOut = Path.Combine(tmpDir, $"out_{style}.sng");
@@ -104,10 +64,30 @@ public class CoreParityTests
                 }, ct: TestContext.Current.CancellationToken);
 
                 Assert.True(File.Exists(res.SngPath));
+                Assert.Equal(style, res.ResolvedAccompanyStyle);
                 byte[] bytes = File.ReadAllBytes(res.SngPath);
-                Assert.True(bytes.Length > 100);
                 Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(bytes, 0, 4));
                 Assert.NotNull(res.FidelityReport);
+
+                ParsedSngSong parsed = SngReader.ReadBytes(bytes);
+                Assert.Equal(1, parsed.NumSids);
+                Assert.Equal(3, parsed.ExpandedRows.Length);
+                Assert.True(parsed.TotalRows > 0);
+                int activeVoices = parsed.ExpandedRows.Count(col =>
+                    col.Any(r => r.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax));
+                int noteCount = parsed.ExpandedRows.Sum(col =>
+                    col.Count(r => r.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax));
+                if (style == "none")
+                {
+                    noneNoteCount = noteCount;
+                    Assert.True(activeVoices >= 1);
+                }
+                else
+                {
+                    Assert.True(activeVoices > 1, $"Expected accompaniment style '{style}' to emit notes on >1 voice, got {activeVoices}.");
+                    Assert.True(noteCount > noneNoteCount!.Value,
+                        $"Expected accompaniment style '{style}' to emit more notes than 'none' ({noteCount} vs {noneNoteCount.Value}).");
+                }
             }
 
             // Also verify 2-SID (6-voice) and 3-SID (9-voice) conversion
@@ -124,49 +104,22 @@ public class CoreParityTests
                     AccompanyStyle = "discantus",
                 }, ct: TestContext.Current.CancellationToken);
                 Assert.True(File.Exists(resM.SngPath));
-                Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(resM.SngPath), 0, 4));
+                Assert.Equal("discantus", resM.ResolvedAccompanyStyle);
+                byte[] multiBytes = File.ReadAllBytes(resM.SngPath);
+                Assert.Equal("GTS5", System.Text.Encoding.ASCII.GetString(multiBytes, 0, 4));
+
+                ParsedSngSong parsedM = SngReader.ReadBytes(multiBytes);
+                Assert.Equal(numSids, parsedM.NumSids);
+                Assert.Equal(numSids * 3, parsedM.ExpandedRows.Length);
+                int activeMultiVoices = parsedM.ExpandedRows.Count(col =>
+                    col.Any(r => r.Note is >= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax));
+                Assert.True(activeMultiVoices > 1, $"Expected {numSids}-SID conversion with discantus to populate >1 voice, got {activeMultiVoices}.");
             }
         }
         finally
         {
             try { Directory.Delete(tmpDir, recursive: true); } catch { }
         }
-    }
-
-    private static byte[] BuildSimpleTestMidi()
-    {
-        var trk = new List<byte>();
-        void AddVarLen(int v)
-        {
-            var stack = new Stack<byte>();
-            stack.Push((byte)(v & 0x7F));
-            while ((v >>= 7) > 0) stack.Push((byte)((v & 0x7F) | 0x80));
-            while (stack.Count > 0) trk.Add(stack.Pop());
-        }
-
-        // Tempo 120 BPM (500000 us)
-        trk.AddRange([0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]);
-        // Program 73 (Flute) on Ch 0
-        trk.AddRange([0x00, 0xC0, 73]);
-        int[] notes = [60, 62, 64, 65, 67, 65, 64, 62, 60];
-        foreach (int n in notes)
-        {
-            AddVarLen(0); trk.AddRange([0x90, (byte)n, 96]);
-            AddVarLen(480); trk.AddRange([0x80, (byte)n, 64]);
-        }
-        trk.AddRange([0x00, 0xFF, 0x2F, 0x00]);
-
-        var midi = new List<byte>();
-        midi.AddRange("MThd"u8);
-        midi.AddRange([0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x01, 0xE0]); // div 480
-        midi.AddRange("MTrk"u8);
-        int len = trk.Count;
-        midi.Add((byte)((len >> 24) & 0xFF));
-        midi.Add((byte)((len >> 16) & 0xFF));
-        midi.Add((byte)((len >> 8) & 0xFF));
-        midi.Add((byte)(len & 0xFF));
-        midi.AddRange(trk);
-        return midi.ToArray();
     }
 
     [Fact]
@@ -177,7 +130,12 @@ public class CoreParityTests
         try
         {
             string midPath = Path.Combine(tmpDir, "test_melody.mid");
-            File.WriteAllBytes(midPath, BuildSimpleTestMidi()); // 9 melodic notes
+            File.WriteAllBytes(midPath, TestMidiBuilder.BuildSimpleMelody(
+                [60, 62, 64, 65, 67, 65, 64, 62, 60],
+                program: 73,
+                velocity: 96,
+                noteDurTicks: 480,
+                noteOffVelocity: 64)); // 9 melodic notes
 
             var pipeline = new ConversionPipeline();
 

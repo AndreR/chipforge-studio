@@ -21,7 +21,6 @@ public sealed record AccompanimentStyleOption(string Id, string DisplayName, str
 /// Single source of truth for the whole project: conversion options, hardware setup, metadata,
 /// MIDI track overrides and the strophe/accompaniment plan. Every view binds to this object,
 /// so edits take effect immediately (no "apply" step between windows anymore).
-/// Combo-backed options are stored as indices to stay compatible with the persisted settings format.
 /// </summary>
 public sealed partial class ProjectSession : ObservableObject
 {
@@ -1891,7 +1890,7 @@ public sealed partial class ProjectSession : ObservableObject
             if (m.Hardware.SidModels.Count > 2)
                 Sid3ModelIndex = string.Equals(m.Hardware.SidModels[2], "6581", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             // GTUltra's gt2reloc CLI only assembles SID2BASE=$D420; clamp any legacy address on load.
-            Sid2Address = "$D420";
+            Sid2Address = $"${DualSid.DefaultSid2Address:X4}";
             VideoStandardIndex = m.Hardware.VideoStandard == VideoStandard.Ntsc ? 1 : 0;
             Multispeed = Math.Clamp(m.Hardware.Multispeed, 0, 16);
             ViceStereoModeIndex = Math.Clamp(m.Hardware.ViceStereoPreviewMode, 0, 2);
@@ -2379,53 +2378,8 @@ public sealed partial class ProjectSession : ObservableObject
         return opts;
     }
 
-    public static ConversionOptions CloneOptions(ConversionOptions src, string midiPath, string? sngPath) => new()
-    {
-        MidiPath = midiPath,
-        SngPath = sngPath,
-        SongTitle = src.SongTitle,
-        Author = src.Author,
-        Copyright = src.Copyright,
-        SidModel = src.SidModel,
-        SidModels = src.SidModels,
-        NumSids = src.NumSids,
-        Sid2Address = src.Sid2Address,
-        StereoStage = src.StereoStage,
-        ViceStereoPreviewMode = src.ViceStereoPreviewMode,
-        Multispeed = src.Multispeed,
-        TrackerTempo = src.TrackerTempo,
-        PatternLen = src.PatternLen,
-        ChannelPatternLens = src.ChannelPatternLens?.ToArray(),
-        VoiceAlloc = src.VoiceAlloc,
-        Reverb = src.Reverb,
-        AudibilityMode = src.AudibilityMode,
-        Accompany = src.Accompany,
-        AccompanyStyle = src.AccompanyStyle,
-        Autotune = src.Autotune,
-        AutotuneAlways = src.AutotuneAlways,
-        SidFontStack = src.SidFontStack,
-        SidFontPath = src.SidFontPath,
-        AudioRefMap = src.AudioRefMap,
-        AudioRefMapPath = src.AudioRefMapPath,
-        SoundFontPath = src.SoundFontPath,
-        Brightness = src.Brightness,
-        FilterRouting = src.FilterRouting,
-        Layering = src.Layering,
-        MaxRamBytes = src.MaxRamBytes,
-        NoMasterVol = src.NoMasterVol,
-        FidelityReport = src.FidelityReport,
-        Gt2RelocPath = src.Gt2RelocPath,
-        Zx02Path = src.Zx02Path,
-        Strophes = src.Strophes,
-        VideoStandard = src.VideoStandard,
-        TrackOverrides = src.TrackOverrides,
-        StrophePlan = src.StrophePlan,
-        TrackerOverrides = src.TrackerOverrides,
-        Subtunes = src.Subtunes?.Select(s => s.Clone()).ToList(),
-        StandaloneSong = src.StandaloneSong?.Clone(),
-        MutableArrangement = src.MutableArrangement?.Clone(),
-        CustomInstruments = src.CustomInstruments,
-    };
+    public static ConversionOptions CloneOptions(ConversionOptions src, string midiPath, string? sngPath) =>
+        src.DeepClone() with { MidiPath = midiPath, SngPath = sngPath };
 
     // ───────────────────────────── CLI preview ─────────────────────────────
 

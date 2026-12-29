@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using ChipForge.Core;
+using ChipForge.Core.SidFont;
 using ChipForge.Tools.Common;
 
 namespace ChipForge.Tools.Commands;
@@ -97,11 +98,11 @@ public static class AuditStaticCommand
         foreach (int id in new[] { 1, 3, 20, 35 })
         {
             float[] w = Synth.Render(genomes[id - 1], filters[id - 1], 60, 0.70f, 0.8f, sampleRate, is6581, 1);
-            var (rms, peak) = Wav.ComputeStats(w);
+            var (rms, peak) = WavCodec.ComputeStats(w);
             spotChecks.Add((id, baseInsts[id - 1].Name, rms, peak));
             if (writeWavPairs)
             {
-                Wav.Write16(Path.Combine(outDir, "wav", $"spot_{id:D2}_{SanitizeFileName(baseInsts[id - 1].Name)}.wav"), w, (int)sampleRate);
+                WavCodec.WriteMonoPcm16(Path.Combine(outDir, "wav", $"spot_{id:D2}_{ToolHelpers.SanitizeFileName(baseInsts[id - 1].Name)}.wav"), sampleRate, w);
             }
         }
 
@@ -202,8 +203,8 @@ public static class AuditStaticCommand
                 var p = normPairs[r];
                 float[] wA = Synth.Render(genomes[p.A], filters[p.A], 60, 0.70f, 0.8f, sampleRate, is6581, 1);
                 float[] wB = Synth.Render(genomes[p.B], filters[p.B], 60, 0.70f, 0.8f, sampleRate, is6581, 1);
-                Wav.Write16(Path.Combine(wavDir, $"pair_{r + 1:D2}_{p.A + 1:D2}_vs_{p.B + 1:D2}_A_{SanitizeFileName(baseInsts[p.A].Name)}.wav"), wA, (int)sampleRate);
-                Wav.Write16(Path.Combine(wavDir, $"pair_{r + 1:D2}_{p.A + 1:D2}_vs_{p.B + 1:D2}_B_{SanitizeFileName(baseInsts[p.B].Name)}.wav"), wB, (int)sampleRate);
+                WavCodec.WriteMonoPcm16(Path.Combine(wavDir, $"pair_{r + 1:D2}_{p.A + 1:D2}_vs_{p.B + 1:D2}_A_{ToolHelpers.SanitizeFileName(baseInsts[p.A].Name)}.wav"), sampleRate, wA);
+                WavCodec.WriteMonoPcm16(Path.Combine(wavDir, $"pair_{r + 1:D2}_{p.A + 1:D2}_vs_{p.B + 1:D2}_B_{ToolHelpers.SanitizeFileName(baseInsts[p.B].Name)}.wav"), sampleRate, wB);
             }
         }
 
@@ -211,7 +212,7 @@ public static class AuditStaticCommand
         var swCov = Stopwatch.StartNew();
         Console.WriteLine("[2/4] Rendering 128 GM melodic SF2 probes and evaluating 128x71 coverage matrix...");
         // Warm up SF2_CACHE once before parallel calls
-        _ = Sf2Probe.Render(sf2Path, [0], samples[0].MidiPitch, samples[0].GateSec, samples[0].GateSec + 0.25f, sampleRate, isPerc: false);
+        _ = NativeDsp.RenderSf2Probe(sf2Path, [0], samples[0].MidiPitch, samples[0].GateSec, samples[0].GateSec + 0.25f, sampleRate, isPerc: false);
 
         const int gmCount = 128;
         var covMatrix = new float[gmCount, instCount];
@@ -221,7 +222,7 @@ public static class AuditStaticCommand
             int[] progs = [p];
             for (int k = 0; k < samples.Length; k++)
             {
-                refsP[k] = Sf2Probe.Render(
+                refsP[k] = NativeDsp.RenderSf2Probe(
                     sf2Path, progs,
                     samples[k].MidiPitch, samples[k].GateSec, samples[k].GateSec + 0.25f,
                     sampleRate, isPerc: false);
@@ -261,7 +262,7 @@ public static class AuditStaticCommand
 
             coverageRows.Add(new CoverageRow(
                 p,
-                GmProgramNames.GetName(p),
+                SidFontGmCatalog.GetMelodicName(p),
                 bestIdx + 1,
                 baseInsts[bestIdx].Name,
                 bestLoss,
@@ -679,7 +680,7 @@ public static class AuditStaticCommand
         var rows = new List<IReadOnlyList<object?>>(128);
         for (int p = 0; p < 128; p++)
         {
-            var row = new List<object?>(insts.Length + 2) { p, GmProgramNames.GetName(p) };
+            var row = new List<object?>(insts.Length + 2) { p, SidFontGmCatalog.GetMelodicName(p) };
             for (int i = 0; i < insts.Length; i++)
                 row.Add(Math.Round(covMatrix[p, i], 6));
             rows.Add(row);
@@ -754,7 +755,7 @@ public static class AuditStaticCommand
         {
             string midiPath = subset[idx];
             string fname = Path.GetFileName(midiPath);
-            string safeStem = $"{idx:D3}_{SanitizeFileName(Path.GetFileNameWithoutExtension(fname))}";
+            string safeStem = $"{idx:D3}_{ToolHelpers.SanitizeFileName(Path.GetFileNameWithoutExtension(fname))}";
             if (safeStem.Length > 40)
                 safeStem = safeStem[..40];
             string sngTarget = Path.Combine(tmpDir, safeStem + ".sng");
@@ -1091,14 +1092,5 @@ public static class AuditStaticCommand
         sb.AppendLine("5. **Kanal-/Rollenkontext:** `MapProgsAndRoleToInst` wird im echten Konverter oft mit Programm-Kombinationen (`progs.Count >= 2`), Velocity-Schwellen und Rollenflags (`isTutti`, `homogeneousEnsemble`) aufgerufen; der Einzelprogramm-Test bildet nur isolierte Programme ab.");
 
         File.WriteAllText(path, sb.ToString());
-    }
-
-    private static string SanitizeFileName(string name)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var sb = new StringBuilder(name.Length);
-        foreach (char c in name)
-            sb.Append(invalid.Contains(c) || c == ' ' ? '_' : c);
-        return sb.ToString();
     }
 }

@@ -220,20 +220,7 @@ fn test_v23_diff_spec_compass_steering_and_blue_island() {
         comp_bi.blue_island.t_start_frac
     );
 
-    // 4. Cutoff & GT2 note conversion helpers
-    let n_440 = hz_to_gt2_note_and_cents(440.0).0;
-    assert_eq!(n_440, 0x80 | 57);
-    let (n_bi, c_bi) = hz_to_gt2_note_and_cents(440.0 * 2.0f32.powf(0.35 / 12.0));
-    assert_eq!(n_bi, 0x80 | 57);
-    assert!((c_bi - 35.0).abs() < 0.25);
-    let c_2200 = hz_to_gt2_cutoff_byte(2200.0, false);
-    let rt_hz = crate::sid_model::gt2_cutoff_byte_to_hz(c_2200 as f64, false);
-    assert!(
-        (rt_hz / 2200.0 - 1.0).abs() < 0.08,
-        "hz_to_gt2_cutoff_byte roundtrip off: 2200 vs {rt_hz}"
-    );
-
-    // 5. Mid/High crest factor distinguishes broadband noise vs discrete RingMod spikes
+    // 4. Mid/High crest factor distinguishes broadband noise vs discrete RingMod spikes
     let mut g_noise = SidGenome::default();
     g_noise.ad = 0x06;
     g_noise.sr = 0x05;
@@ -503,6 +490,12 @@ fn test_drum_gpu_vs_cpu_snare_parity() {
     assert!(
         arch_max_diff < 2e-2,
         "Stage1 arch GPU vs CPU mismatch exceeded 2e-2: {arch_max_diff:.6}"
+    );
+    let probe_rel_diff = probe_max_diff / probe_cpu[worst_idx].abs().max(1.0);
+    assert!(
+        probe_max_diff < 0.35 && probe_rel_diff < 0.02 && big_diffs.len() <= 4,
+        "Stage1 RM/Sync probe GPU vs CPU mismatch too large: probe_max_diff={probe_max_diff:.6} (rel={probe_rel_diff:.4}), big_diffs={}",
+        big_diffs.len()
     );
 
     // Check Multi-Dry Filter Grid (`screen_filter_grid_for_bases`: 4 bases x 16 filters = 64 GPU jobs)
@@ -1264,12 +1257,12 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
 
         // a) perc51_filt over 1.25 s (250 5ms frames)
         assert_gpu_batch_parity(
-            cuda, &renderer, &cands, Some(&perc51_filt), eff_pitch, gate_long, n_target, &f_clean,
+            cuda.eng, &renderer, &cands, Some(&perc51_filt), eff_pitch, gate_long, n_target, &f_clean,
             "sr22050_perc51_filt_1.25s",
         );
         // b) unfiltered kick (hf5_chatter == 0.0)
         assert_gpu_batch_parity(
-            cuda, &renderer, &[g_kick], None, 36, gate_long, (1.0 * sr as f64) as usize, &f_kick,
+            cuda.eng, &renderer, &[g_kick], None, 36, gate_long, (1.0 * sr as f64) as usize, &f_kick,
             "sr22050_kick_unfilt",
         );
         // c) short edge case (n_frames <= 7)
@@ -1278,7 +1271,7 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         assert_eq!(f_short.hf5_chatter, 0.0);
         assert_eq!(f_short.short_flat_p20, 0.0);
         assert_gpu_batch_parity(
-            cuda, &renderer, &[g_clean, g_loop100], Some(&bphp_filt), eff_pitch, gate_long, n_short, &f_short,
+            cuda.eng, &renderer, &[g_clean, g_loop100], Some(&bphp_filt), eff_pitch, gate_long, n_short, &f_short,
             "sr22050_short_edge",
         );
         // d) second sample rate (48 kHz, hop5 = 240)
@@ -1291,7 +1284,7 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         w_clean48.truncate(n_48);
         let f_clean48 = compute_drum_audio_features(&w_clean48, sr48);
         assert_gpu_batch_parity(
-            cuda, &renderer48, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, gate_long, n_48, &f_clean48,
+            cuda.eng, &renderer48, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, gate_long, n_48, &f_clean48,
             "sr48000_perc51_filt",
         );
         // e) long tail exceeding DRUM_MAX_HF5_FRAMES (1.80 s = 360 raw 5ms frames, capped at 320)
@@ -1302,7 +1295,7 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         w_clean_cap.truncate(n_cap);
         let f_clean_cap = compute_drum_audio_features(&w_clean_cap, sr);
         assert_gpu_batch_parity(
-            cuda, &renderer, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, 1.70, n_cap, &f_clean_cap,
+            cuda.eng, &renderer, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, 1.70, n_cap, &f_clean_cap,
             "sr22050_hf5_cap_320",
         );
         // f) 96 kHz sample rate (hop5 = 480, hf5_win = 512)
@@ -1315,7 +1308,7 @@ fn test_stage7_drum_hf5_chatter_short_flat_and_gpu_parity() {
         w_clean96.truncate(n_96);
         let f_clean96 = compute_drum_audio_features(&w_clean96, sr96);
         assert_gpu_batch_parity(
-            cuda, &renderer96, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, 0.16, n_96, &f_clean96,
+            cuda.eng, &renderer96, &[g_clean, g_loop100], Some(&perc51_filt), eff_pitch, 0.16, n_96, &f_clean96,
             "sr96000_perc51_filt",
         );
     }

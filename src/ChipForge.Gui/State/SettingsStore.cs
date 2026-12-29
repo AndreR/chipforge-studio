@@ -3,10 +3,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using ChipForge.Core;
 
 namespace ChipForge.Gui.State;
 
-/// <summary>Persisted GUI settings (format kept backwards compatible with the pre-redesign settings.json).</summary>
+/// <summary>Persisted GUI settings.</summary>
 internal sealed class GuiToolSettings
 {
     public string? Gt2RelocPath { get; set; }
@@ -17,30 +18,29 @@ internal sealed class GuiToolSettings
     public string? Language { get; set; }
     public string? Theme { get; set; }
     public string? SoundFontPath { get; set; }
-    public int? SidModelIndex { get; set; }
-    public int? NumSidsIndex { get; set; }
-    public int? Sid2ModelIndex { get; set; }
-    public int? Sid3ModelIndex { get; set; }
-    public string? Sid2Address { get; set; }
+    public string? SidModel { get; set; }
+    public int? NumSids { get; set; }
+    public string? Sid2Model { get; set; }
+    public string? Sid3Model { get; set; }
     public int? Multispeed { get; set; }
-    public int? VideoStandardIndex { get; set; }
+    public string? VideoStandard { get; set; }
     public bool? Autotune { get; set; }
     public double? Brightness { get; set; }
-    public int? FilterRoutingIndex { get; set; }
-    public int? AccompanyModeIndex { get; set; }
+    public string? FilterRouting { get; set; }
+    public string? AccompanyMode { get; set; }
     public string? AccompanyStyleId { get; set; }
-    public int? VoiceAllocIndex { get; set; }
-    public int? StereoStageIndex { get; set; }
-    public int? ViceStereoModeIndex { get; set; }
-    public int? ReverbIndex { get; set; }
-    public int? AudibilityIndex { get; set; }
+    public string? VoiceAlloc { get; set; }
+    public string? StereoStage { get; set; }
+    public string? ViceStereoMode { get; set; }
+    public string? Reverb { get; set; }
+    public string? Audibility { get; set; }
     public bool? Layering { get; set; }
     public bool? NoMasterVol { get; set; }
     public bool? FidelityReport { get; set; }
     public string? ActivePreset { get; set; }
 
-    // UI layout state (new in the workstation redesign)
-    public int? Workspace { get; set; }
+    // UI layout state
+    public string? Workspace { get; set; }
     public bool? ConsoleOpen { get; set; }
     public double? ConsoleHeight { get; set; }
     public bool? MonitorOpen { get; set; }
@@ -70,14 +70,14 @@ internal sealed class ForgeToolSettings
 {
     public string? Sf2Path { get; set; }
     public string? OutputPath { get; set; }
-    public int? EffortIndex { get; set; }
+    public string? Effort { get; set; }
     public int? Restarts { get; set; }
     public int? MaxRestarts { get; set; }
     public int? Workers { get; set; }
     public string? SelectedWorkerChoice { get; set; }
     public bool? DetectMelodicGhostHits { get; set; }
-    public int? ChipIndex { get; set; }
-    public int? MultispeedIndex { get; set; }
+    public string? Chip { get; set; }
+    public int? Multispeed { get; set; }
     public bool? CrossSid { get; set; }
     public bool? SameChipMultiVoice { get; set; }
     public bool? Compact { get; set; }
@@ -158,23 +158,35 @@ internal static class SettingsStore
             p.Gt2ExePath = s.Gt2ExePath ?? "";
             p.Ultimate64Host = s.Ultimate64Host ?? "";
             p.SoundFontPath = s.SoundFontPath ?? "";
-            if (s.SidModelIndex is >= 0 and <= 1) p.Sid1ModelIndex = s.SidModelIndex.Value;
-            if (s.NumSidsIndex is >= 0 and <= 2) p.NumSidsIndex = s.NumSidsIndex.Value;
-            if (s.Sid2ModelIndex is >= 0 and <= 1) p.Sid2ModelIndex = s.Sid2ModelIndex.Value;
-            if (s.Sid3ModelIndex is >= 0 and <= 1) p.Sid3ModelIndex = s.Sid3ModelIndex.Value;
-            if (s.Sid2Address is not null) p.Sid2Address = Controls.VoiceScopeStrip.FormatSidAddress(s.Sid2Address, "$D420");
+            if (!string.IsNullOrWhiteSpace(s.SidModel)) p.Sid1ModelIndex = ChipModelToIndex(s.SidModel);
+            if (s.NumSids is >= 1 and <= 3) p.NumSidsIndex = s.NumSids.Value - 1;
+            if (!string.IsNullOrWhiteSpace(s.Sid2Model)) p.Sid2ModelIndex = ChipModelToIndex(s.Sid2Model);
+            if (!string.IsNullOrWhiteSpace(s.Sid3Model)) p.Sid3ModelIndex = ChipModelToIndex(s.Sid3Model);
             if (s.Multispeed is int ms) p.Multispeed = Math.Clamp(ms, 0, 16);
-            if (s.VideoStandardIndex is >= 0 and <= 1) p.VideoStandardIndex = s.VideoStandardIndex.Value;
+            if (!string.IsNullOrWhiteSpace(s.VideoStandard))
+                p.VideoStandardIndex = string.Equals(s.VideoStandard.Trim(), "ntsc", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             if (s.Autotune is bool at) p.Autotune = at;
             if (s.Brightness is double br) p.Brightness = Math.Clamp(br, -1.0, 1.0);
-            if (s.FilterRoutingIndex is >= 0 and <= 2) p.FilterRoutingIndex = s.FilterRoutingIndex.Value;
-            if (s.AccompanyModeIndex is >= 0 and <= 2) p.AccompanyModeIndex = s.AccompanyModeIndex.Value;
+            if (!string.IsNullOrWhiteSpace(s.FilterRouting))
+                p.FilterRoutingIndex = (int)OptionEnumExtensions.ParseFilterRoutingMode(s.FilterRouting);
+            if (!string.IsNullOrWhiteSpace(s.AccompanyMode))
+                p.AccompanyModeIndex = s.AccompanyMode.Trim().ToLowerInvariant() switch { "on" => 1, "off" => 2, _ => 0 };
             p.SelectAccompanyStyleById(s.AccompanyStyleId);
-            if (s.VoiceAllocIndex is >= 0 and <= 2) p.VoiceAllocIndex = s.VoiceAllocIndex.Value;
-            if (s.StereoStageIndex is >= 0 and <= 1) p.StereoStageIndex = s.StereoStageIndex.Value;
-            if (s.ViceStereoModeIndex is >= 0 and <= 2) p.ViceStereoModeIndex = s.ViceStereoModeIndex.Value;
-            if (s.ReverbIndex is >= 0 and <= 2) p.ReverbIndex = s.ReverbIndex.Value;
-            if (s.AudibilityIndex is >= 0 and <= 1) p.AudibilityIndex = s.AudibilityIndex.Value;
+            if (!string.IsNullOrWhiteSpace(s.VoiceAlloc))
+                p.VoiceAllocIndex = OptionEnumExtensions.ParseVoiceAllocationMode(s.VoiceAlloc) switch
+                {
+                    VoiceAllocationMode.Fixed => 1,
+                    VoiceAllocationMode.Poly => 2,
+                    _ => 0,
+                };
+            if (!string.IsNullOrWhiteSpace(s.StereoStage))
+                p.StereoStageIndex = OptionEnumExtensions.ParseStereoStageMode(s.StereoStage) == StereoStageMode.Spectral ? 1 : 0;
+            if (!string.IsNullOrWhiteSpace(s.ViceStereoMode))
+                p.ViceStereoModeIndex = s.ViceStereoMode.Trim().ToLowerInvariant() switch { "stereo" => 1, "headphone" => 2, _ => 0 };
+            if (!string.IsNullOrWhiteSpace(s.Reverb))
+                p.ReverbIndex = s.Reverb.Trim().ToLowerInvariant() switch { "on" => 1, "off" => 2, _ => 0 };
+            if (!string.IsNullOrWhiteSpace(s.Audibility))
+                p.AudibilityIndex = OptionEnumExtensions.ParseAudibilityMode(s.Audibility) == AudibilityMode.Relaxed ? 1 : 0;
             if (s.Layering is bool l) p.Layering = l;
             if (s.NoMasterVol is bool nmv) p.NoMasterVol = nmv;
             if (s.FidelityReport is bool fr) p.FidelityReport = fr;
@@ -192,23 +204,27 @@ internal static class SettingsStore
         s.Ultimate64Host = ProjectSession.NullIfBlank(p.Ultimate64Host);
         s.Language = Loc.Instance.CurrentLanguage;
         s.SoundFontPath = ProjectSession.NullIfBlank(p.SoundFontPath);
-        s.SidModelIndex = p.Sid1ModelIndex;
-        s.NumSidsIndex = p.NumSidsIndex;
-        s.Sid2ModelIndex = p.Sid2ModelIndex;
-        s.Sid3ModelIndex = p.Sid3ModelIndex;
-        s.Sid2Address = ProjectSession.NullIfBlank(p.Sid2Address);
+        s.SidModel = ChipModelFromIndex(p.Sid1ModelIndex);
+        s.NumSids = p.NumSids;
+        s.Sid2Model = ChipModelFromIndex(p.Sid2ModelIndex);
+        s.Sid3Model = ChipModelFromIndex(p.Sid3ModelIndex);
         s.Multispeed = p.Multispeed;
-        s.VideoStandardIndex = p.VideoStandardIndex;
+        s.VideoStandard = p.VideoStandardIndex == 1 ? "ntsc" : "pal";
         s.Autotune = p.Autotune;
         s.Brightness = Math.Round(p.Brightness, 2);
-        s.FilterRoutingIndex = p.FilterRoutingIndex;
-        s.AccompanyModeIndex = p.AccompanyModeIndex;
+        s.FilterRouting = ((FilterRoutingMode)Math.Clamp(p.FilterRoutingIndex, 0, 2)).ToCliString();
+        s.AccompanyMode = p.AccompanyModeIndex switch { 1 => "on", 2 => "off", _ => "auto" };
         s.AccompanyStyleId = p.AccompanyStyleId;
-        s.VoiceAllocIndex = p.VoiceAllocIndex;
-        s.StereoStageIndex = p.StereoStageIndex;
-        s.ViceStereoModeIndex = p.ViceStereoModeIndex;
-        s.ReverbIndex = p.ReverbIndex;
-        s.AudibilityIndex = p.AudibilityIndex;
+        s.VoiceAlloc = (p.VoiceAllocIndex switch
+        {
+            1 => VoiceAllocationMode.Fixed,
+            2 => VoiceAllocationMode.Poly,
+            _ => VoiceAllocationMode.Auto,
+        }).ToCliString();
+        s.StereoStage = (p.StereoStageIndex == 1 ? StereoStageMode.Spectral : StereoStageMode.Orchestral).ToCliString();
+        s.ViceStereoMode = p.ViceStereoModeIndex switch { 1 => "stereo", 2 => "headphone", _ => "mono" };
+        s.Reverb = p.ReverbIndex switch { 1 => "on", 2 => "off", _ => "auto" };
+        s.Audibility = (p.AudibilityIndex == 1 ? AudibilityMode.Relaxed : AudibilityMode.Conservative).ToCliString();
         s.Layering = p.Layering;
         s.NoMasterVol = p.NoMasterVol;
         s.FidelityReport = p.FidelityReport;
@@ -225,7 +241,14 @@ internal static class SettingsStore
             vm.OutputPath = f.OutputPath;
             vm.MarkOutputPathAuto(f.OutputPath);
         }
-        if (f.EffortIndex is >= 0 and <= 3) vm.EffortIndex = f.EffortIndex.Value;
+        if (!string.IsNullOrWhiteSpace(f.Effort))
+            vm.EffortIndex = f.Effort.Trim().ToLowerInvariant() switch
+            {
+                "draft" => 0,
+                "normal" => 1,
+                "master" => 3,
+                _ => 2,
+            };
         if (f.Restarts is int rpr and >= 1 and <= 128) vm.Restarts = rpr;
         if (f.MaxRestarts is int mr and >= 0 and <= 256) vm.MaxRestarts = mr;
         if (!string.IsNullOrWhiteSpace(f.SelectedWorkerChoice))
@@ -233,9 +256,9 @@ internal static class SettingsStore
         if (f.Workers is int w and >= 1 and <= 24)
             vm.Workers = w;
         if (f.DetectMelodicGhostHits is bool dmgh) vm.DetectMelodicGhostHits = dmgh;
-        if (f.ChipIndex is >= 0 and <= 1) vm.ChipIndex = f.ChipIndex.Value;
-        if (!vm.IsTargetArchiveExisting && f.MultispeedIndex is >= 0 and <= 3)
-            vm.MultispeedIndex = Math.Min(f.MultispeedIndex.Value, 2);
+        if (!string.IsNullOrWhiteSpace(f.Chip)) vm.ChipIndex = ChipModelToIndex(f.Chip);
+        if (!vm.IsTargetArchiveExisting && f.Multispeed is int fms)
+            vm.MultispeedIndex = fms switch { 2 => 1, >= 4 => 2, _ => 0 };
         if (f.CrossSid is bool cs) vm.CrossSid = cs;
         if (f.SameChipMultiVoice is bool tv) vm.SameChipMultiVoice = tv;
         if (f.Compact is bool cmp) vm.Compact = cmp;
@@ -261,14 +284,20 @@ internal static class SettingsStore
     {
         Sf2Path = ProjectSession.NullIfBlank(vm.Sf2Path),
         OutputPath = ProjectSession.NullIfBlank(vm.OutputPath),
-        EffortIndex = vm.EffortIndex,
+        Effort = vm.EffortIndex switch
+        {
+            0 => "draft",
+            1 => "normal",
+            3 => "master",
+            _ => "studio",
+        },
         Restarts = vm.Restarts,
         MaxRestarts = vm.MaxRestarts,
         Workers = vm.Workers,
         SelectedWorkerChoice = vm.SelectedWorkerChoice,
         DetectMelodicGhostHits = vm.DetectMelodicGhostHits,
-        ChipIndex = vm.ChipIndex,
-        MultispeedIndex = vm.MultispeedIndex,
+        Chip = ChipModelFromIndex(vm.ChipIndex),
+        Multispeed = vm.MultispeedIndex switch { 1 => 2, >= 2 => 4, _ => 1 },
         CrossSid = vm.CrossSid,
         SameChipMultiVoice = vm.SameChipMultiVoice,
         Compact = vm.Compact,
@@ -289,4 +318,10 @@ internal static class SettingsStore
         TargetLossText = vm.TargetLossText,
         ProgramFilterText = vm.ProgramFilterText,
     };
+
+    private static int ChipModelToIndex(string? model) =>
+        OptionEnumExtensions.ParseSidChipModel(model) == SidChipModel.Mos6581 ? 1 : 0;
+
+    private static string ChipModelFromIndex(int index) =>
+        (index == 1 ? SidChipModel.Mos6581 : SidChipModel.Mos8580).ToCliString();
 }

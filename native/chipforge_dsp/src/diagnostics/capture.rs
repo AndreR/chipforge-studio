@@ -1,7 +1,7 @@
 use crate::audio_player::{
-    build_tracker_row_schedule, schedule_midi_events, vice_chip_gains, ChipChunkRenderState,
-    ChipPlayerState, MidiEvKind, MidiPreviewCtrl, MidiPreviewNote, NativeTrackerPreviewInst,
-    NativeTrackerPreviewRow, MIDI_PREVIEW_MAX_POLYPHONY,
+    build_tracker_row_schedule, render_midi_events_to_stereo, schedule_midi_events,
+    vice_chip_gains, ChipChunkRenderState, ChipPlayerState, MidiPreviewCtrl, MidiPreviewNote,
+    TrackerSongSlices, MIDI_PREVIEW_MAX_POLYPHONY,
 };
 use crate::diagnostics::lufs::{
     compute_signal_hygiene, normalize_bundle_to_lufs, SignalHygiene,
@@ -102,44 +102,32 @@ pub struct DiagCaptureBundle {
 
 /// Captures a stateless multi-tap SID tracker render reusing the exact GT2 engine from `audio_player`.
 /// Never mutates the global `PLAYER` singleton.
-#[allow(clippy::too_many_arguments)]
-pub fn capture_sng_bundle(
-    num_sids: u32,
-    chip_is_6581: &[bool],
-    multispeed: i32,
-    muted_voice_mask: u16,
-    total_rows: usize,
-    row_times: &[f64],
-    rows: &[NativeTrackerPreviewRow],
-    insts: &[NativeTrackerPreviewInst],
-    wt_l: &[u8],
-    wt_r: &[u8],
-    pt_l: &[u8],
-    pt_r: &[u8],
-    ft_l: &[u8],
-    ft_r: &[u8],
-    st_l: &[u8],
-    st_r: &[u8],
-    is_ntsc: bool,
+pub(crate) fn capture_sng_bundle(
+    song: &TrackerSongSlices<'_>,
     cfg: &DiagCaptureConfig,
 ) -> Result<DiagSidBundle, String> {
     let sr = cfg.sample_rate.clamp(8000, 192_000);
-    let n_sids = (num_sids as usize).clamp(1, 3);
+    let n_sids = (song.num_sids as usize).clamp(1, 3);
     let n_ch = n_sids * 3;
-    if total_rows == 0 {
+    if song.total_rows == 0 {
         return Err("total_rows must be > 0".to_string());
     }
-    if row_times.len() < total_rows + 1 {
+    if song.row_times.len() < song.total_rows + 1 {
         return Err("row_times length must be >= total_rows + 1".to_string());
     }
-    if rows.len() < n_ch * total_rows {
+    if song.rows.len() < n_ch * song.total_rows {
         return Err("rows length must be >= num_voices * total_rows".to_string());
     }
 
-    let (row_schedule, base_frames) =
-        build_tracker_row_schedule(row_times, total_rows, sr, multispeed, is_ntsc);
+    let (row_schedule, base_frames) = build_tracker_row_schedule(
+        song.row_times,
+        song.total_rows,
+        sr,
+        song.multispeed,
+        song.is_ntsc,
+    );
     let loop_active = cfg.loop_row >= 0
-        && (cfg.loop_row as usize) < total_rows
+        && (cfg.loop_row as usize) < song.total_rows
         && cfg.loop_wrap_ms > 0;
     let wrap_frames = if loop_active {
         ((cfg.loop_wrap_ms as f64 * sr as f64) / 1000.0).round() as usize
@@ -149,11 +137,8 @@ pub fn capture_sng_bundle(
     let total_frames = base_frames.saturating_add(wrap_frames);
     let preroll_samples = ((cfg.preroll_ms as f64 * sr as f64) / 1000.0).round() as usize;
 
-    let default_inst = if insts.is_empty() { 0 } else { 1 };
-    let mut chip_is_6581_arr = [false; 3];
-    for c in 0..n_sids {
-        chip_is_6581_arr[c] = chip_is_6581.get(c).copied().unwrap_or(false);
-    }
+    let default_inst = if song.insts.is_empty() { 0 } else { 1 };
+    let chip_is_6581_arr = song.chip_is_6581;
     let chips: Vec<ChipPlayerState> = (0..n_sids)
         .map(|c| {
             let is_6581 = chip_is_6581_arr[c];
@@ -161,7 +146,7 @@ pub fn capture_sng_bundle(
                 is_6581,
                 sr,
                 default_inst,
-                muted_voice_mask,
+                song.muted_voice_mask,
                 c,
                 true,
             );
@@ -180,17 +165,17 @@ pub fn capture_sng_bundle(
 
     let mut state = ChipChunkRenderState::new_offline(
         chips,
-        total_rows,
-        rows[..n_ch * total_rows].to_vec(),
-        insts.to_vec(),
-        wt_l.to_vec(),
-        wt_r.to_vec(),
-        pt_l.to_vec(),
-        pt_r.to_vec(),
-        ft_l.to_vec(),
-        ft_r.to_vec(),
-        st_l.to_vec(),
-        st_r.to_vec(),
+        song.total_rows,
+        song.rows[..n_ch * song.total_rows].to_vec(),
+        song.insts.to_vec(),
+        song.wt_l.to_vec(),
+        song.wt_r.to_vec(),
+        song.pt_l.to_vec(),
+        song.pt_r.to_vec(),
+        song.ft_l.to_vec(),
+        song.ft_r.to_vec(),
+        song.st_l.to_vec(),
+        song.st_r.to_vec(),
         row_schedule,
         sr,
         cfg.stereo_mode,
@@ -214,7 +199,7 @@ pub fn capture_sng_bundle(
     let mut sid_pre: Vec<Vec<f32>> = (0..n_ch).map(|_| vec![0.0_f32; total_frames]).collect();
     let mut sid_post_solo: Vec<Vec<f32>> =
         (0..n_ch).map(|_| vec![0.0_f32; total_frames]).collect();
-    let mut tick_snapshots: Vec<DiagTickSnapshot> = Vec::with_capacity(total_rows * 6);
+    let mut tick_snapshots: Vec<DiagTickSnapshot> = Vec::with_capacity(song.total_rows * 6);
 
     let mut cur_row = 0usize;
     let mut cur_tick = 0usize;
@@ -463,55 +448,13 @@ pub fn capture_dry_sf2_reference(
                 .map_err(|e| format!("Failed to create dry Synthesizer for ch {ch}: {e}"))?;
 
             let events = schedule_midi_events(&ch_notes, &ch_ctrls, sr, total_frames);
-            let mut last_prog = [-1_i32; 16];
             let mut left = vec![0.0_f32; total_frames];
             let mut right = vec![0.0_f32; total_frames];
-            let block_size = 512usize;
-            let mut ev_idx = 0usize;
-            let mut cur_frame = 0usize;
-
-            while cur_frame < total_frames {
-                while ev_idx < events.len() && events[ev_idx].sample_idx <= cur_frame {
-                    let ev = events[ev_idx];
-                    match ev.kind {
-                        MidiEvKind::NoteOn => {
-                            if ev.channel != 9 && last_prog[ev.channel as usize] != ev.prog {
-                                synth.process_midi_message(ev.channel, 0xC0, ev.prog, 0);
-                                last_prog[ev.channel as usize] = ev.prog;
-                            }
-                            synth.note_on(ev.channel, ev.pitch, ev.vel);
-                        }
-                        MidiEvKind::NoteOff => {
-                            synth.note_off(ev.channel, ev.pitch);
-                        }
-                        MidiEvKind::Control => {
-                            if ev.pitch == 0 || ev.pitch == 32 {
-                                last_prog[ev.channel as usize] = -1;
-                            }
-                            synth.process_midi_message(ev.channel, 0xB0, ev.pitch, ev.vel);
-                        }
-                        MidiEvKind::PitchBend => {
-                            synth.process_midi_message(
-                                ev.channel,
-                                0xE0,
-                                ev.vel & 0x7F,
-                                (ev.vel >> 7) & 0x7F,
-                            );
-                        }
-                    }
-                    ev_idx += 1;
-                }
-
-                let next_ev = if ev_idx < events.len() {
-                    events[ev_idx].sample_idx.min(total_frames)
-                } else {
-                    total_frames
-                };
-                let step = next_ev.saturating_sub(cur_frame).clamp(1, block_size);
-                let end = (cur_frame + step).min(total_frames);
-                synth.render(&mut left[cur_frame..end], &mut right[cur_frame..end]);
-                cur_frame = end;
-            }
+            render_midi_events_to_stereo(&mut synth, &events, total_frames, |start, l, r| {
+                let end = start + l.len();
+                left[start..end].copy_from_slice(l);
+                right[start..end].copy_from_slice(r);
+            });
 
             Ok((ch, left, right))
         })
@@ -568,50 +511,14 @@ pub fn capture_dry_sf2_reference(
 }
 
 /// Captures a lockstep A/B bundle combining multi-tap SID tracker render and dry SF2 reference render.
-#[allow(clippy::too_many_arguments)]
-pub fn capture_ab_bundle(
-    num_sids: u32,
-    chip_is_6581: &[bool],
-    multispeed: i32,
-    muted_voice_mask: u16,
-    total_rows: usize,
-    row_times: &[f64],
-    rows: &[NativeTrackerPreviewRow],
-    insts: &[NativeTrackerPreviewInst],
-    wt_l: &[u8],
-    wt_r: &[u8],
-    pt_l: &[u8],
-    pt_r: &[u8],
-    ft_l: &[u8],
-    ft_r: &[u8],
-    st_l: &[u8],
-    st_r: &[u8],
-    is_ntsc: bool,
+pub(crate) fn capture_ab_bundle(
+    song: &TrackerSongSlices<'_>,
     cfg: &DiagCaptureConfig,
     sf2_path: &str,
     notes: &[MidiPreviewNote],
     ctrls: &[MidiPreviewCtrl],
 ) -> Result<DiagCaptureBundle, String> {
-    let sid = capture_sng_bundle(
-        num_sids,
-        chip_is_6581,
-        multispeed,
-        muted_voice_mask,
-        total_rows,
-        row_times,
-        rows,
-        insts,
-        wt_l,
-        wt_r,
-        pt_l,
-        pt_r,
-        ft_l,
-        ft_r,
-        st_l,
-        st_r,
-        is_ntsc,
-        cfg,
-    )?;
+    let sid = capture_sng_bundle(song, cfg)?;
 
     let reference = if !sf2_path.trim().is_empty() && !notes.is_empty() {
         Some(capture_dry_sf2_reference(
@@ -633,6 +540,7 @@ pub fn capture_ab_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio_player::{NativeTrackerPreviewInst, NativeTrackerPreviewRow};
     use crate::sid_model::StatefulSidChip;
 
     #[test]
@@ -745,23 +653,15 @@ mod tests {
 
         // Case 1: Unfiltered 8580 voice -> pre and post RMS match within < 0.5 dB.
         let unfilt = capture_sng_bundle(
-            1,
-            &[false],
-            1,
-            0,
-            total_rows,
-            &row_times,
-            &rows,
-            &insts,
-            &wt_l,
-            &wt_r,
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            false,
+            &TrackerSongSlices {
+                total_rows,
+                row_times: &row_times,
+                rows: &rows,
+                insts: &insts,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ..Default::default()
+            },
             &cfg,
         )
         .expect("unfiltered capture should succeed");
@@ -782,23 +682,18 @@ mod tests {
             ..insts[0]
         }];
         let hp_6581 = capture_sng_bundle(
-            1,
-            &[true],
-            1,
-            0,
-            total_rows,
-            &row_times,
-            &rows,
-            &insts_hp,
-            &wt_l,
-            &wt_r,
-            &[],
-            &[],
-            &ft_l,
-            &ft_r,
-            &[],
-            &[],
-            false,
+            &TrackerSongSlices {
+                chip_is_6581: [true, false, false],
+                total_rows,
+                row_times: &row_times,
+                rows: &rows,
+                insts: &insts_hp,
+                wt_l: &wt_l,
+                wt_r: &wt_r,
+                ft_l: &ft_l,
+                ft_r: &ft_r,
+                ..Default::default()
+            },
             &cfg,
         )
         .expect("6581 HP capture should succeed");
@@ -856,15 +751,8 @@ mod tests {
 
     #[test]
     fn dry_sf2_parallel_channel_render_matches_sum_and_has_no_reverb_tail() {
-        let sf2_candidates = [
-            r"p:\GameDev\Dev\ChipForgeStudio-AudioJudge\assets\SoundFonts\FluidR3_GM.sf2",
-            r"p:\GameDev\Dev\ChipForgeStudio-AudioJudge\tests\assets\FluidR3_GM.sf2",
-            r"C:\SoundFonts\MuseScore_General.sf2",
-            r"C:\SoundFonts\FluidR3_GM.sf2",
-        ];
-        let Some(sf2_path) = sf2_candidates.iter().find(|p| std::path::Path::new(p).exists()) else {
-            return; // skip cleanly if no SF2 present on runner
-        };
+        let tmp_sf2 = crate::sf2_synth::TempSf2File::new("dry_capture");
+        let sf2_path = tmp_sf2.as_str();
 
         let sr = 48_000_u32;
         let total_frames = sr as usize * 3;

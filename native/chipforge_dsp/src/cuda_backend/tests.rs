@@ -3,7 +3,17 @@
 fn test_non_windows_cpu_fallback() {
     use super::*;
     assert!(global_cuda_engine().is_none());
-    assert_eq!(cuda_batch_threshold(), 384);
+    assert!(cuda_batch_threshold() >= 1);
+}
+
+#[test]
+fn test_parse_cuda_batch_threshold() {
+    use super::parse_cuda_batch_threshold;
+    assert_eq!(parse_cuda_batch_threshold(None), 384);
+    assert_eq!(parse_cuda_batch_threshold(Some("")), 384);
+    assert_eq!(parse_cuda_batch_threshold(Some("0")), 384);
+    assert_eq!(parse_cuda_batch_threshold(Some("not_a_number")), 384);
+    assert_eq!(parse_cuda_batch_threshold(Some(" 128 ")), 128);
 }
 
 #[cfg(windows)]
@@ -161,7 +171,7 @@ fn test_global_cuda_engine_detects_gpu() {
     };
     assert!(eng.sm_major() >= 7, "SM major {} < 7", eng.sm_major());
     assert!(!eng.device_name().is_empty());
-    assert_eq!(cuda_batch_threshold(), 384);
+    assert!(cuda_batch_threshold() >= 1);
     eprintln!(
         "CUDA engine ready: {} (SM {}.{}, {} SMs)",
         eng.device_name(),
@@ -561,9 +571,10 @@ fn test_apply_filter_grid_batch_parity_64_specs() {
 
 #[test]
 fn test_multithreaded_cuda_context_safety() {
-    let Some(eng) = require_cuda_engine_or_skip("test_multithreaded_cuda_context_safety") else {
+    let Some(eng_lease) = require_cuda_engine_or_skip("test_multithreaded_cuda_context_safety") else {
         return;
     };
+    let eng = eng_lease.eng;
     let f_lp = FilterSpec {
         filt_enabled: 1,
         filt_mode: 0x90,
@@ -693,8 +704,6 @@ fn test_stage2b_gpu_features_and_loss_parity() {
         .expect("render_fused_features_batch_ex failed");
 
     let ref_f = cpu_feats[1].clone();
-    let mut cpu_losses = Vec::new();
-    let mut gpu_losses = Vec::new();
     for i in 0..cases_8580.len() {
         let cf = &cpu_feats[i];
         let gf = &gpu_feats[i];
@@ -736,8 +745,6 @@ fn test_stage2b_gpu_features_and_loss_parity() {
             cases_8580[i].0, cl, gl, diff
         );
         assert!(diff <= 0.005, "Loss parity mismatch for {}: |{gl} - {cl}| = {diff}", cases_8580[i].0);
-        cpu_losses.push(cl);
-        gpu_losses.push(gl);
     }
 
     // Short-note (0.18s) release-tail vibrato GPU parity check
@@ -916,7 +923,172 @@ fn test_stage2b_gpu_features_and_loss_parity() {
 }
 
 #[test]
-fn test_stage2b_benchmark_1704_filter_grid_48khz_aa() {
+fn test_stage2b_filter_grid_multi_dry_parity_subset() {
+    use crate::autotune::{build_preferred_filter_grid, NoteSample};
+    use crate::loss::{compute_audio_features, compute_audio_features_with_peak, compute_patch_loss};
+    use rayon::prelude::*;
+
+    let Some(eng) = require_cuda_engine_or_skip("test_stage2b_filter_grid_multi_dry_parity_subset") else {
+        return;
+    };
+    let sr = 48_000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let full_grid = build_preferred_filter_grid();
+    let grid: Vec<FilterSpec> = full_grid.into_iter().step_by(15).take(12).collect();
+    let samples = [
+        NoteSample { midi_pitch: 52, gate_sec: 0.70, velocity_dyn: 0.9 },
+        NoteSample { midi_pitch: 67, gate_sec: 0.70, velocity_dyn: 0.85 },
+    ];
+    let mut bases = Vec::with_capacity(2);
+    for &w in &[0x21u8, 0x57] {
+        let mut g = SidGenome::default();
+        g.wt_len = 1;
+        g.wt_wave[0] = w;
+        g.ad = 0x09;
+        g.sr = 0x88;
+        bases.push(g);
+    }
+
+    let n_b = bases.len();
+    let n_f = grid.len();
+    let n_s = samples.len();
+    let total_jobs = n_b * n_f * n_s;
+
+    let ref_feats: Vec<AudioFeatures> = samples
+        .iter()
+        .map(|s| {
+            let (w, ep) = renderer.synthesize_genome_ex(
+                &bases[0], s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, Some(&grid[1]), true, true,
+            );
+            compute_audio_features(&w, sr, s.midi_pitch, Some(s.gate_sec as f64), ep)
+        })
+        .collect();
+    let dyns: Vec<f32> = samples.iter().map(|s| s.velocity_dyn).collect();
+
+    let mut jobs = Vec::with_capacity(total_jobs);
+    let mut pitches = Vec::with_capacity(total_jobs);
+    let mut gates = Vec::with_capacity(total_jobs);
+    let mut nf_common = 0usize;
+    for g in &bases {
+        for fs in &grid {
+            for s in &samples {
+                let vf = renderer.build_voice_frames(
+                    g, s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, None, 0.0,
+                );
+                nf_common = vf.n_frames;
+                let (cut, res, fmode) = if fs.filt_enabled != 0 {
+                    renderer.compute_filter_frames_raw(Some(fs), vf.n_frames, s.midi_pitch)
+                } else {
+                    (vec![0xFF; vf.n_frames], vec![0; vf.n_frames], vec![0x90; vf.n_frames])
+                };
+                jobs.push(GpuNoteJob {
+                    frame_ctrl: vf.frame_ctrl,
+                    frame_freq: vf.frame_freq,
+                    frame_pw: vf.frame_pw,
+                    frame_ad: vf.frame_ad,
+                    frame_sr: vf.frame_sr,
+                    frame_cut: cut,
+                    frame_res: res,
+                    frame_fmode: fmode,
+                    voice_is_filtered: fs.filt_enabled != 0 && (fs.filt_voice_mask & 1) != 0,
+                    trim_test_f0: vf.has_test_f0,
+                    ring_mod_ratio: g.ring_mod_ratio,
+                });
+                pitches.push(s.midi_pitch);
+                gates.push(Some(s.gate_sec as f64));
+            }
+        }
+    }
+    let n_out = nf_common * renderer.samples_per_frame;
+
+    let feats_2b = eng.render_fused_features_batch_ex(
+        &jobs, &pitches, &gates, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+    ).unwrap();
+    let losses_2b: Vec<f32> = (0..(n_b * n_f))
+        .into_par_iter()
+        .map(|p| {
+            let b_idx = p / n_f;
+            let base = p * n_s;
+            compute_patch_loss(&ref_feats, &feats_2b[base..base + n_s], &bases[b_idx], &dyns, 0.0)
+        })
+        .collect();
+
+    let dry_2b: Vec<(Vec<f32>, usize, bool, f32)> = (0..(n_b * n_s))
+        .into_par_iter()
+        .map(|idx| {
+            let bi = idx / n_s;
+            let si = idx % n_s;
+            let s = &samples[si];
+            renderer.synthesize_prefilter_dry_ex(
+                &bases[bi], s.midi_pitch, s.gate_sec as f64, s.velocity_dyn as f64, 1, true, true,
+            )
+        })
+        .collect();
+    let dry_refs: Vec<&[f32]> = dry_2b.iter().map(|d| d.0.as_slice()).collect();
+    let mut fg_frames = Vec::with_capacity(total_jobs);
+    let mut fg_dry_idx = Vec::with_capacity(total_jobs);
+    let mut fg_ep = Vec::with_capacity(total_jobs);
+    let mut fg_trim = Vec::with_capacity(total_jobs);
+    for bi in 0..n_b {
+        for fs in &grid {
+            for si in 0..n_s {
+                let d_idx = bi * n_s + si;
+                let is_filt = fs.filt_enabled != 0 && (fs.filt_voice_mask & 1) != 0;
+                let frames = if is_filt {
+                    let (cut, res, fmode) = renderer.compute_filter_frames_raw(Some(fs), nf_common, samples[si].midi_pitch);
+                    (cut, res, fmode, true)
+                } else {
+                    (vec![0xFF; nf_common], vec![0; nf_common], vec![0x90; nf_common], false)
+                };
+                fg_frames.push(frames);
+                fg_dry_idx.push(d_idx as i32);
+                fg_ep.push(dry_2b[d_idx].3);
+                fg_trim.push(dry_2b[d_idx].2);
+            }
+        }
+    }
+    let feats_fg = eng.apply_multi_dry_filter_grid_features_batch_ex(
+        &dry_refs, &fg_dry_idx, &fg_ep, &fg_trim, &pitches, &gates,
+        nf_common, renderer.samples_per_frame, &fg_frames, n_out, sr, false, true, true,
+    ).unwrap();
+    let losses_fg: Vec<f32> = (0..(n_b * n_f))
+        .into_par_iter()
+        .map(|p| {
+            let b_idx = p / n_f;
+            let base = p * n_s;
+            compute_patch_loss(&ref_feats, &feats_fg[base..base + n_s], &bases[b_idx], &dyns, 0.0)
+        })
+        .collect();
+
+    let (wavs_2a, eps_2a, rps_2a) = eng.render_fused_batch_with_peaks_ex(
+        &jobs, nf_common, renderer.samples_per_frame, n_out, sr, false, true, true,
+    ).unwrap();
+    let losses_2a: Vec<f32> = (0..(n_b * n_f))
+        .into_par_iter()
+        .map(|p| {
+            let b_idx = p / n_f;
+            let base = p * n_s;
+            let cf: Vec<AudioFeatures> = (0..n_s)
+                .map(|si| compute_audio_features_with_peak(
+                    &wavs_2a[base + si], sr, samples[si].midi_pitch, Some(samples[si].gate_sec as f64),
+                    eps_2a[base + si], Some(rps_2a[base + si]), RESID_PATCH_FLAG_IS_REF,
+                ))
+                .collect();
+            compute_patch_loss(&ref_feats, &cf, &bases[b_idx], &dyns, 0.0)
+        })
+        .collect();
+
+    let max_loss_diff = losses_2b.iter().zip(losses_2a.iter()).map(|(&a, &b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let max_fg_diff = losses_fg.iter().zip(losses_2a.iter()).map(|(&a, &b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let corr = pearson_corr(&losses_2a, &losses_2b);
+    assert!(max_loss_diff <= 0.005, "Stage 2b vs 2a max diff {max_loss_diff}");
+    assert!(max_fg_diff <= 0.005, "Stage 2b Multi-Dry FG vs 2a diff {max_fg_diff}");
+    assert!(corr > 0.9999, "Stage 2b parity corr {corr} <= 0.9999");
+}
+
+#[test]
+#[ignore = "CUDA throughput benchmark; run with -- --ignored --test-threads=1"]
+fn bench_stage2b_2052_filter_grid_48khz_aa() {
     use crate::autotune::{build_preferred_filter_grid, NoteSample};
     use crate::loss::{compute_audio_features, compute_audio_features_with_peak, compute_patch_loss};
     use rayon::prelude::*;
@@ -1160,9 +1332,10 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
     use std::sync::Barrier;
     use std::time::Instant;
 
-    let Some(eng) = require_cuda_engine_or_skip("test_microbatcher_multi_worker_gpu_throughput") else {
+    let Some(eng_lease) = require_cuda_engine_exclusive_or_skip("test_microbatcher_multi_worker_gpu_throughput") else {
         return;
     };
+    let eng = eng_lease.eng;
     assert!(eng.has_gpu_feature_extraction());
 
     let sr = 48_000u32;
@@ -1209,7 +1382,6 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
         .unwrap();
 
     let ref_rms: [f32; 4] = std::array::from_fn(|i| ref_feats[i].raw_rms);
-    let _mb_guard = MICROBATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (launches_before, jobs_before) = eng.microbatch_stats();
     let n_workers = 16usize;
     let iters_per_worker = 10usize;
@@ -1289,9 +1461,10 @@ fn test_microbatcher_multi_worker_gpu_throughput() {
 #[test]
 fn test_phase2_gpu_native_loss_parity() {
     use crate::loss::{compute_audio_features, compute_patch_loss_ms, eval_fine_am_ring_penalty};
-    let Some(eng) = require_cuda_engine_or_skip("test_phase2_gpu_native_loss_parity") else {
+    let Some(eng_lease) = require_cuda_engine_exclusive_or_skip("test_phase2_gpu_native_loss_parity") else {
         return;
     };
+    let eng = eng_lease.eng;
     assert!(eng.has_gpu_loss_eval(), "PTX must expose resid_fp_eval_loss_batch");
 
     let sr = 44100u32;
@@ -1442,7 +1615,6 @@ fn test_phase2_gpu_native_loss_parity() {
     }
 
     // Verify micro-batched loss submission across 4 concurrent workers
-    let _mb_guard = MICROBATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let meta = MicroBatchMeta {
         sample_rate: sr,
         is_6581: false,
@@ -1483,14 +1655,13 @@ fn test_phase2_gpu_native_loss_parity() {
     eprintln!("Phase 2 GPU-native scalar loss parity PASS (< 1e-4, single + 3-pitch + fine_am + microbatch)");
 }
 
-static MICROBATCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity() {
     use crate::loss::{compute_audio_features_with_peak, compute_patch_loss_ms, eval_fine_am_ring_penalty};
-    let Some(eng) = require_cuda_engine_or_skip("test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity") else {
+    let Some(eng_lease) = require_cuda_engine_exclusive_or_skip("test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity") else {
         return;
     };
+    let eng = eng_lease.eng;
     assert!(eng.has_gpu_loss_eval(), "PTX must expose resid_fp_eval_loss_batch");
 
     // Verify dynamic_microbatch_chunk respects VRAM budget including fixed feat_scratch (64 KB/job)
@@ -1613,7 +1784,6 @@ fn test_microbatcher_multi_ref_ptrs_heterogeneous_samples_parity() {
         }
     }
 
-    let _mb_guard = MICROBATCH_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _aw_guard = ActiveWorkersGuard(crate::cuda_backend::active_workers_hint());
     crate::cuda_backend::set_active_workers_hint(prepared.len());
     let prev_multi_ref = crate::cuda_backend::microbatch::MB_MULTI_REF_LAUNCHES
@@ -1882,7 +2052,6 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
     let (fg, f_job, nf) = build_simple_genome_and_job(
         0x41, 0xFF, 0x08, 0x98, 0x0580, pitch, gate_sec, 1.0, None, false, false,
     );
-    let _ = fg;
     let n_out = nf * spf;
     let (fixed_wav, fixed_ep, fixed_rp) =
         cpu_8580.synthesize_genome_with_len_exact_ex_with_peak(&fg, pitch, gate_sec, 1.0, 1, None, false, false, None, None);
@@ -2008,6 +2177,7 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
     let stft_r = pearson_of(&full_losses, &stft_losses);
     let stft_r_f1 = pearson_of(&full_losses_f1, &stft_losses);
     eprintln!("Phase 3B STFT corr: vs_full={stft_r:.6}, vs_fast_f1={stft_r_f1:.6}");
+    assert!(stft_r >= 0.95, "Phase 3B STFT mix loss vs_full correlation too low: full={stft_r:.6}");
     assert!(stft_r_f1 >= 0.98, "Phase 3B STFT mix loss correlation too low: full={stft_r:.6}, f1={stft_r_f1:.6}");
     eprintln!("Phase 3B Linear-STFT mix screening PASS (n={}, pearson_r={stft_r_f1:.6})", mixes.len());
 
@@ -2118,6 +2288,7 @@ fn test_phase3b_stft_mix_loss_and_analytic_filter_parity() {
     let an_r = pearson_of(&td_losses, &an_losses);
     let an_r_f1 = pearson_of(&td_losses_f1, &an_losses);
     eprintln!("Phase 3B Analytic 8580 corr: vs_full={an_r:.6}, vs_fast_f1={an_r_f1:.6}");
+    assert!(an_r >= 0.99, "Phase 3B Analytic 8580 vs_full correlation too low: full={an_r:.6}");
     assert!(an_r_f1 >= 0.98, "Phase 3B Analytic 8580 filter grid correlation too low: full={an_r:.6}, f1={an_r_f1:.6}");
     eprintln!("Phase 3B Analytic 8580 Filter Grid PASS (n={}, pearson_r={an_r_f1:.6})", filter_frames.len());
 }
@@ -2195,7 +2366,7 @@ fn test_phase5b_gpu_drum_loss_parity() {
     }
 
     let (gpu_wavs, _) = eng
-        .render_fused_batch_ex(&jobs, nf_common, spf, n_out, sr, false, true, false)
+        .render_fused_batch_ex(&jobs, nf_common, spf, n_out, sr, false, true, true)
         .unwrap();
     let gpu_losses = eng
         .render_fused_drum_losses_batch_ex(&jobs, &ref_h, &genomes, nf_common, spf, n_out, sr, false, true, false)
@@ -2205,13 +2376,18 @@ fn test_phase5b_gpu_drum_loss_parity() {
         let wav_err = max_abs_diff(&cpu_wavs[i], &gpu_wavs[i]);
         let gpu_w_cpu_loss = compute_drum_patch_loss(&ref_df, &compute_drum_audio_features(&gpu_wavs[i], sr), Some(&genomes[i]));
         let diff = (cl - gl).abs();
+        let gpu_wav_diff = (gpu_w_cpu_loss - gl).abs();
         eprintln!(
             "Phase 5B Drum Fused cand {i}: wav_err={wav_err:.2e}, cpu={cl:.6}, gpu_w_cpu={gpu_w_cpu_loss:.6}, gpu={gl:.6}, diff={diff:.2e}"
         );
-    }
-    for (i, (&cl, &gl)) in cpu_losses.iter().zip(gpu_losses.iter()).enumerate() {
-        let _ = gpu_wavs[i].len();
-        let diff = (cl - gl).abs();
+        assert!(
+            wav_err <= 5e-5,
+            "Phase 5B drum waveform parity mismatch (cand {i}): max_abs_err={wav_err:.3e}"
+        );
+        assert!(
+            gpu_wav_diff < 1e-3,
+            "Phase 5B drum GPU-wav CPU-loss vs GPU-loss mismatch (cand {i}): |{gpu_w_cpu_loss:.6} - {gl:.6}| = {gpu_wav_diff:.2e}"
+        );
         assert!(
             diff < 1e-3,
             "Phase 5B drum loss parity mismatch (cand {i}): cpu={cl:.6}, gpu={gl:.6}, diff={diff:.2e}"
@@ -2308,6 +2484,7 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
 
     for &sr in &[24000u32, 48000u32] {
         let cpu_8580 = FastGt2SidRenderer::new(sr, false, 1);
+        let cpu_6581 = FastGt2SidRenderer::new(sr, true, 1);
         let spf = cpu_8580.samples_per_frame;
         let cases: &[(&str, u8, u8, u16, i32, Option<&FilterSpec>)] = &[
             ("8580 1x Tri unfilt",    0x11, 0xFF, 0x0800, 60, None),
@@ -2327,12 +2504,17 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
         ];
         let gate_sec = 0.28;
         let mut jobs = Vec::new();
+        let mut jobs_6581 = Vec::new();
         let mut cpu_wavs = Vec::new();
+        let mut cpu_6581_wavs = Vec::new();
         let mut n_out = 0usize;
         let mut nf = 0usize;
         for &(name, w, fw, pw, pitch, fs) in cases {
             let (g, mut job, _) = build_simple_genome_and_job(
                 w, fw, 0x16, 0x94, pw, pitch, gate_sec, 1.0, fs, false, false,
+            );
+            let (_, mut job_6581, _) = build_simple_genome_and_job(
+                w, fw, 0x16, 0x94, pw, pitch, gate_sec, 1.0, fs, true, false,
             );
             if let Some(fspec) = fs {
                 if fspec.filt_env_ticks > 0 && fspec.filt_env_step != 0 {
@@ -2340,21 +2522,28 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
                     job.frame_cut = fc;
                     job.frame_res = fr;
                     job.frame_fmode = fm;
+                    let (fc6, fr6, fm6) = cpu_6581.compute_filter_frames_raw(Some(fspec), job_6581.frame_ctrl.len(), pitch);
+                    job_6581.frame_cut = fc6;
+                    job_6581.frame_res = fr6;
+                    job_6581.frame_fmode = fm6;
                 }
             }
             let (cw, _) = cpu_8580.synthesize_genome_ex(&g, pitch, gate_sec, 1.0, 1, fs, false, false);
+            let (cw6, _) = cpu_6581.synthesize_genome_ex(&g, pitch, gate_sec, 1.0, 1, fs, false, false);
             nf = nf.max(job.frame_ctrl.len());
             n_out = cw.len();
             cpu_wavs.push((name, cw));
+            cpu_6581_wavs.push((name, cw6));
             jobs.push(job);
+            jobs_6581.push(job_6581);
         }
         let (gpu_wavs, _) = eng
             .render_fused_batch_ex(&jobs, nf, spf, n_out, sr, false, false, true)
             .unwrap();
         let (gpu_wavs_aa_false_6581, _) = eng
-            .render_fused_batch_ex(&jobs, nf, spf, n_out, sr, true, false, true)
+            .render_fused_batch_ex(&jobs_6581, nf, spf, n_out, sr, true, false, true)
             .unwrap();
-        assert_eq!(gpu_wavs_aa_false_6581.len(), jobs.len());
+        assert_eq!(gpu_wavs_aa_false_6581.len(), jobs_6581.len());
 
         let mut worst = 0.0f32;
         for (i, (name, cw)) in cpu_wavs.iter().enumerate() {
@@ -2369,6 +2558,11 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
                 err <= tol,
                 "8580 1x sr={sr} {name} parity mismatch: max_abs_err={err:.3e} > tol={tol:.1e}"
             );
+            let err_6581 = max_abs_diff(&cpu_6581_wavs[i].1, &gpu_wavs_aa_false_6581[i]);
+            assert!(
+                err_6581 <= 5e-4,
+                "6581 1x aa=false sr={sr} {name} parity mismatch: max_abs_err={err_6581:.3e} > 5e-4"
+            );
         }
 
         // Also verify 1x apply_filter_grid (unfiltered clock_ramp_n)
@@ -2382,10 +2576,24 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
         let fg_err = max_abs_diff(&fg_cpu, &fg_gpu[0]);
         assert!(fg_err <= 2e-5, "8580 1x apply_filter unfilt mismatch: {fg_err:.3e}");
 
-        eprintln!("8580 1x parity sr={sr} PASS (worst_fused={worst:.2e}, apply_filter={fg_err:.2e})");
+        eprintln!("8580/6581 1x parity sr={sr} PASS (worst_fused={worst:.2e}, apply_filter={fg_err:.2e})");
     }
+}
 
-    // Quick 1024-note 24 kHz throughput probe (unfiltered + filtered)
+#[test]
+#[ignore = "CUDA throughput benchmark; run with -- --ignored --test-threads=1"]
+fn bench_8580_1x_24khz_1024_note_throughput() {
+    let Some(eng) = require_cuda_engine_or_skip("bench_8580_1x_24khz_1024_note_throughput") else {
+        return;
+    };
+    let lp_hq = FilterSpec {
+        filt_enabled: 1,
+        filt_mode: 0x90,
+        filt_cutoff: 0x38,
+        filt_res: 14,
+        filt_voice_mask: 0x01,
+        ..FilterSpec::default()
+    };
     let sr = 24000u32;
     let cpu_24k = FastGt2SidRenderer::new(sr, false, 1);
     let spf = cpu_24k.samples_per_frame;
@@ -2413,9 +2621,10 @@ fn test_speedup_8580_1x_and_extfilt_ramp_parity() {
 #[test]
 fn test_four_stream_concurrent_loss_and_wav_parity() {
     use crate::loss::compute_audio_features;
-    let Some(eng) = require_cuda_engine_or_skip("test_four_stream_concurrent_loss_and_wav_parity") else {
+    let Some(eng_lease) = require_cuda_engine_or_skip("test_four_stream_concurrent_loss_and_wav_parity") else {
         return;
     };
+    let eng = eng_lease.eng;
 
     let sr = 24000u32;
     let cpu_8580 = FastGt2SidRenderer::new(sr, false, 1);
@@ -2511,8 +2720,6 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
         return;
     };
     let sr = 48_000u32;
-    let renderer = FastGt2SidRenderer::new(sr, false, 1);
-    let spf = renderer.samples_per_frame;
     let gate_sec = 0.30;
 
     let mut g_ch0 = SidGenome::default();
@@ -2573,59 +2780,63 @@ fn test_ftbl_voice_mask_cpu_gpu_parity() {
         ("role_ch2_ftbl_voice_bit", &g_ch2, &fs_ch2),
     ];
 
-    for (name, g, fs) in cases {
-        let vf = renderer.build_voice_frames(g, 60, gate_sec, 1.0, 1, false, None, 0.0);
-        let voice_bit = 1u8 << (g.role_ch & 0x07);
-        let voice_is_filtered = crate::sid_model::filter_is_active_for_voice_bit(fs, voice_bit);
-        assert!(voice_is_filtered, "{name}: expected voice_is_filtered=true");
-        let (frame_cut, frame_res, mut frame_fmode) =
-            renderer.compute_filter_frames_raw(Some(fs), vf.n_frames, 60);
-        crate::sid_model::normalize_fmode_for_single_voice(&mut frame_fmode, voice_bit);
+    for is_6581 in [false, true] {
+        let renderer = FastGt2SidRenderer::new(sr, is_6581, 1);
+        let spf = renderer.samples_per_frame;
+        for (name, g, fs) in cases {
+            let vf = renderer.build_voice_frames(g, 60, gate_sec, 1.0, 1, false, None, 0.0);
+            let voice_bit = 1u8 << (g.role_ch & 0x07);
+            let voice_is_filtered = crate::sid_model::filter_is_active_for_voice_bit(fs, voice_bit);
+            assert!(voice_is_filtered, "{name} (6581={is_6581}): expected voice_is_filtered=true");
+            let (frame_cut, frame_res, mut frame_fmode) =
+                renderer.compute_filter_frames_raw(Some(fs), vf.n_frames, 60);
+            crate::sid_model::normalize_fmode_for_single_voice(&mut frame_fmode, voice_bit);
 
-        let nf = vf.n_frames;
-        let n_out = nf * spf;
-        let job = GpuNoteJob {
-            frame_ctrl: vf.frame_ctrl,
-            frame_freq: vf.frame_freq,
-            frame_pw: vf.frame_pw,
-            frame_ad: vf.frame_ad,
-            frame_sr: vf.frame_sr,
-            frame_cut: frame_cut.clone(),
-            frame_res: frame_res.clone(),
-            frame_fmode: frame_fmode.clone(),
-            voice_is_filtered,
-            trim_test_f0: false,
-            ring_mod_ratio: g.ring_mod_ratio,
-        };
-        let (cpu_wav, _) =
-            renderer.synthesize_genome_ex(g, 60, gate_sec, 1.0, 1, Some(fs), false, true);
-        let (gpu_wavs, _) = eng
-            .render_fused_batch_ex(&[job], nf, spf, n_out, sr, false, true, true)
-            .unwrap();
-        let fused_err = max_abs_diff(&cpu_wav, &gpu_wavs[0]);
-        assert!(
-            fused_err <= 5e-5,
-            "{name} fused CPU/GPU parity mismatch: max_abs_err={fused_err:.3e}"
-        );
+            let nf = vf.n_frames;
+            let n_out = nf * spf;
+            let job = GpuNoteJob {
+                frame_ctrl: vf.frame_ctrl,
+                frame_freq: vf.frame_freq,
+                frame_pw: vf.frame_pw,
+                frame_ad: vf.frame_ad,
+                frame_sr: vf.frame_sr,
+                frame_cut: frame_cut.clone(),
+                frame_res: frame_res.clone(),
+                frame_fmode: frame_fmode.clone(),
+                voice_is_filtered,
+                trim_test_f0: false,
+                ring_mod_ratio: g.ring_mod_ratio,
+            };
+            let (cpu_wav, _) =
+                renderer.synthesize_genome_ex(g, 60, gate_sec, 1.0, 1, Some(fs), false, true);
+            let (gpu_wavs, _) = eng
+                .render_fused_batch_ex(&[job], nf, spf, n_out, sr, is_6581, true, true)
+                .unwrap();
+            let fused_err = max_abs_diff(&cpu_wav, &gpu_wavs[0]);
+            assert!(
+                fused_err <= 5e-5,
+                "{name} (6581={is_6581}) fused CPU/GPU parity mismatch: max_abs_err={fused_err:.3e}"
+            );
 
-        let (dry, dry_nf, _, _) =
-            renderer.synthesize_prefilter_dry_ex(g, 60, gate_sec, 1.0, 1, false, true);
-        let grid_outs = eng
-            .apply_filter_grid_batch(
-                &dry,
-                dry_nf,
-                &[(frame_cut, frame_res, frame_fmode, voice_is_filtered)],
-                n_out,
-                sr,
-                false,
-                true,
-            )
-            .unwrap();
-        let grid_err = max_abs_diff(&cpu_wav, &grid_outs[0]);
-        assert!(
-            grid_err <= 5e-5,
-            "{name} apply_filter_grid CPU/GPU parity mismatch: max_abs_err={grid_err:.3e}"
-        );
+            let (dry, dry_nf, _, _) =
+                renderer.synthesize_prefilter_dry_ex(g, 60, gate_sec, 1.0, 1, false, true);
+            let grid_outs = eng
+                .apply_filter_grid_batch(
+                    &dry,
+                    dry_nf,
+                    &[(frame_cut, frame_res, frame_fmode, voice_is_filtered)],
+                    n_out,
+                    sr,
+                    is_6581,
+                    true,
+                )
+                .unwrap();
+            let grid_err = max_abs_diff(&cpu_wav, &grid_outs[0]);
+            assert!(
+                grid_err <= 5e-5,
+                "{name} (6581={is_6581}) apply_filter_grid CPU/GPU parity mismatch: max_abs_err={grid_err:.3e}"
+            );
+        }
     }
 }
 
@@ -2882,7 +3093,7 @@ fn test_stage2_dc_offset_and_wiener_khinchin_gpu_parity() {
     );
     for (idx, label) in [(0, "saw"), (1, "dc_pulse")] {
         let abs_diff = (an_losses[idx] - td_losses[idx]).abs();
-        let tol = 0.15 * td_losses[idx].max(1.0) + 0.5;
+        let tol = 0.12 * td_losses[idx].max(1.0) + 0.15;
         assert!(
             abs_diff <= tol,
             "Analytic STFT vs time-domain GPU loss diverged for {label}: analytic={:.4}, td={:.4} (diff={:.4} > tol={:.4})",
@@ -3196,9 +3407,6 @@ fn test_stage5b_unnorm_peak_headroom_and_drum_narrowband_gpu_parity() {
 #[test]
 fn test_sustained_tail_collapse_gpu_parity() {
     use crate::loss::{compute_audio_features_with_peak, compute_patch_loss};
-    let Some(eng) = require_cuda_engine_or_skip("test_sustained_tail_collapse_gpu_parity") else {
-        return;
-    };
     let sr = 48_000u32;
     let gate_sec = 0.85f64;
     let pitch = 65i32;
@@ -3223,7 +3431,6 @@ fn test_sustained_tail_collapse_gpu_parity() {
         &g_sust, pitch, gate_sec, 1.0, 1, None, true, true, None, None,
     );
     let f_ref = compute_audio_features_with_peak(&w_ref, sr, pitch, Some(gate_sec), ep_ref, Some(rp_ref), RESID_PATCH_FLAG_IS_REF);
-    let ref_h = eng.upload_ref_features(&[f_ref.clone()]).expect("upload_ref_features failed");
 
     let mut jobs = Vec::with_capacity(genomes.len());
     let mut cpu_losses = Vec::with_capacity(genomes.len());
@@ -3250,6 +3457,25 @@ fn test_sustained_tail_collapse_gpu_parity() {
             ring_mod_ratio: g.ring_mod_ratio,
         });
     }
+
+    // CPU sustained-tail-collapse penalty checks always run regardless of CUDA availability.
+    let (self_loss, near_loss, dead_loss, sil_loss) =
+        (cpu_losses[0], cpu_losses[1], cpu_losses[2], cpu_losses[3]);
+    assert!(self_loss.abs() < 1e-5, "self_loss must stay 0, got {self_loss}");
+    assert!(near_loss < 0.05, "minor S=7->S=6 sustain change must stay gentle, got {near_loss}");
+    assert!(
+        dead_loss > 1.00 && dead_loss > near_loss * 25.0,
+        "S=0 collapsing tail against 0.85s sustained ref must incur strong loss (got {dead_loss}, near {near_loss})"
+    );
+    assert!(
+        sil_loss > dead_loss + 1.0,
+        "early-silence D=6/S=0 patch must score far worse than D=10/S=0 (got {sil_loss}, dead {dead_loss})"
+    );
+
+    let Some(eng) = require_cuda_engine_or_skip("test_sustained_tail_collapse_gpu_parity") else {
+        return;
+    };
+    let ref_h = eng.upload_ref_features(&[f_ref]).expect("upload_ref_features failed");
     let n_out = nf_common * spf;
     let pitches = vec![pitch; genomes.len()];
     let gates = vec![Some(gate_sec); genomes.len()];
@@ -3528,10 +3754,45 @@ fn test_tri_rm_ring_mod_ratio_gpu_cpu_parity() {
 #[test]
 fn test_vram_ref_lru_eviction_and_idle_release() {
     use crate::loss::compute_audio_features_with_peak;
-    let Some(eng) = require_cuda_engine_or_skip("test_vram_ref_lru_eviction_and_idle_release") else {
+    let Some(eng) = require_cuda_engine_exclusive_or_skip("test_vram_ref_lru_eviction_and_idle_release") else {
         return;
     };
 
+    // 1. Deterministic LRU eviction unit check on an isolated RefCaches instance (immune to global singletons)
+    {
+        let mut local = RefCaches::new();
+        let dummy_feats = std::sync::Arc::new(vec![crate::loss::compute_audio_features(&[], 24_000, 60, None, 1.0)]);
+        let make_slot = |hash: u64, seq: u64| RefSlotEntry {
+            hash,
+            buf: std::sync::Arc::new(eng.alloc.alloc_owned(64, None).expect("alloc_owned failed")),
+            len: 1,
+            last_used_seq: seq,
+            feats: std::sync::Arc::clone(&dummy_feats),
+        };
+        let slot0 = make_slot(1000, local.next_seq());
+        let held_buf = std::sync::Arc::clone(&slot0.buf);
+        let held_ptr = held_buf.ptr;
+        local.ref_slots.push(slot0);
+        for i in 1..=85u64 {
+            let seq = local.next_seq();
+            local.ref_slots.push(make_slot(1000 + i, seq));
+            local.evict_unreferenced_lru(64, 64);
+        }
+        assert!(
+            local.ref_slots.len() <= 65,
+            "Expected isolated LRU eviction to bound ref cache <= 65, got {}",
+            local.ref_slots.len()
+        );
+        assert!(
+            local.ref_slots.iter().any(|s| s.buf.ptr == held_ptr),
+            "Held ref #0 must not be evicted while Arc strong_count > 1"
+        );
+        drop(held_buf);
+        local.evict_unreferenced_lru(0, 0);
+        assert_eq!(local.ref_slots.len(), 0, "Expected evict_unreferenced_lru(0, 0) to clear all entries");
+    }
+
+    // 2. Live GLOBAL_CUDA_ENGINE smoke test for upload_ref_features, VramDryBuffer/VramStftBank, and release_idle_vram
     let sr = 24_000u32;
     let renderer = FastGt2SidRenderer::new(sr, false, 1);
     let spf = renderer.samples_per_frame;
@@ -3554,22 +3815,40 @@ fn test_vram_ref_lru_eviction_and_idle_release() {
     let mem_before = eng.alloc.query_mem_info();
 
     // Hold ref #0 alive while inserting 85 distinct refs (well beyond the 64-entry soft LRU set).
+    // Track Weak<OwnedGpuBuf> identities (not raw CUdeviceptr addresses, which CUDA can reuse after free).
     let mut f0 = base_feat.clone();
     f0.rms[0] = 0.01;
+    f0.rms[1] = 98_765.43;
     let h0 = eng.upload_ref_features(&[f0]).expect("upload h0 failed");
     let h0_ptr = h0.d_ptr;
+    let mut our_weak_bufs: Vec<std::sync::Weak<OwnedGpuBuf>> = Vec::with_capacity(86);
+    {
+        let rc = eng.refs.lock().unwrap();
+        if let Some(s) = rc.ref_slots.iter().find(|s| s.buf.ptr == h0_ptr) {
+            our_weak_bufs.push(std::sync::Arc::downgrade(&s.buf));
+        }
+    }
 
     for i in 1..=85u32 {
         let mut fi = base_feat.clone();
         fi.rms[0] = 0.01 + i as f32 * 0.001;
-        let _hi = eng.upload_ref_features(&[fi]).expect("upload hi failed");
+        fi.rms[1] = 98_765.43;
+        let hi = eng.upload_ref_features(&[fi]).expect("upload hi failed");
+        let hi_ptr = hi.d_ptr;
+        let rc = eng.refs.lock().unwrap();
+        if let Some(s) = rc.ref_slots.iter().find(|s| s.buf.ptr == hi_ptr) {
+            our_weak_bufs.push(std::sync::Arc::downgrade(&s.buf));
+        }
     }
 
     // Cache must bound unreferenced entries instead of accumulating retired buffers.
-    let mid_cached = eng.refs.lock().unwrap().ref_slots.len();
+    let mid_our_unreferenced = our_weak_bufs
+        .iter()
+        .filter(|w| w.upgrade().is_some_and(|b| std::sync::Arc::strong_count(&b) == 2))
+        .count();
     assert!(
-        mid_cached <= 65,
-        "Expected LRU eviction to bound melodic ref cache <= 65, got {mid_cached}"
+        mid_our_unreferenced <= 64,
+        "Expected LRU eviction to bound unreferenced melodic refs <= 64, got {mid_our_unreferenced}"
     );
 
     // Handle #0 must remain alive and produce a valid finite GPU loss despite 85 subsequent uploads.
@@ -3607,13 +3886,19 @@ fn test_vram_ref_lru_eviction_and_idle_release() {
     drop(h0);
 
     eng.release_idle_vram();
-    let after_cached = eng.refs.lock().unwrap().ref_slots.len();
-    assert_eq!(after_cached, 0, "Expected release_idle_vram to evict all unreferenced refs, got {after_cached}");
+    let after_our_cached = our_weak_bufs
+        .iter()
+        .filter(|w| w.upgrade().is_some())
+        .count();
+    assert_eq!(
+        after_our_cached, 0,
+        "Expected release_idle_vram to evict all 86 test refs, got {after_our_cached}"
+    );
 
     if let (Some((free_before, _)), Some((free_after, _))) = (mem_before, eng.alloc.query_mem_info()) {
         let delta_mb = (free_before as i64 - free_after as i64) as f64 / (1024.0 * 1024.0);
         eprintln!(
-            "VRAM lifecycle test PASS: mid_cached={mid_cached}, after_cached={after_cached}, net_vram_delta={delta_mb:+.2} MiB (pool_supported={})",
+            "VRAM lifecycle test PASS: mid_our_unreferenced={mid_our_unreferenced}, after_our_cached={after_our_cached}, net_vram_delta={delta_mb:+.2} MiB (pool_supported={})",
             eng.alloc.supports_stream_pool()
         );
         assert!(

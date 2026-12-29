@@ -289,43 +289,6 @@ pub fn eval_quality_profile(
     })
 }
 
-/// C-ABI entry point evaluating `NativeQualityProfile` for one candidate/reference mono WAV pair.
-///
-/// # Safety
-/// `cand_ptr`, `ref_ptr`, and `out_profile` must be valid for `len` floats / 1 struct respectively.
-#[no_mangle]
-pub unsafe extern "C" fn chipforge_eval_quality_profile(
-    cand_ptr: *const f32,
-    ref_ptr: *const f32,
-    len: usize,
-    sample_rate: u32,
-    gate_sec: f32,
-    out_profile: *mut NativeQualityProfile,
-) -> i32 {
-    crate::ffi_guard(-99, std::panic::AssertUnwindSafe(|| {
-        if cand_ptr.is_null() || ref_ptr.is_null() || out_profile.is_null() {
-            return -1;
-        }
-        if len < 64 {
-            return -2;
-        }
-        let Some(cand) = crate::slice_from_raw_checked(cand_ptr, len) else {
-            return -1;
-        };
-        let Some(ref_w) = crate::slice_from_raw_checked(ref_ptr, len) else {
-            return -1;
-        };
-        let Some(out_slice) = crate::slice_from_raw_mut_checked(out_profile, 1) else {
-            return -1;
-        };
-        let Some(profile) = eval_quality_profile(cand, ref_w, sample_rate, gate_sec) else {
-            return -2;
-        };
-        out_slice[0] = profile;
-        0
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

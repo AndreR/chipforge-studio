@@ -240,7 +240,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          prev_tag=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq -rs --arg tag "$TAG" '
+          releases_json=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100")
+          existing_body=$(printf '%s' "$releases_json" | jq -rs --arg tag "$TAG" '
+            [.[][] | select(.tag_name == $tag)] | first | .body // ""
+          ')
+          if [ -n "$(printf '%s' "$existing_body" | tr -d '[:space:]')" ]; then
+            echo "Release $TAG already has non-empty release notes; skipping overwrite."
+            exit 0
+          fi
+
+          prev_tag=$(printf '%s' "$releases_json" | jq -rs --arg tag "$TAG" '
             [.[][] | select(.draft == false and (.tag_name | test("^v")) and (.tag_name | test("^sidfont-assets-") | not))] as $rels
             | ($rels | map(select(.tag_name == $tag)) | first | .published_at // .created_at // null) as $curr_ts
             | [ $rels[]

@@ -456,24 +456,6 @@ public sealed class StandaloneCustomInstrumentExportTests
         }
     }
 
-    private sealed class TestMixAutotuneHook(int mappedInstId, InstrumentDef? extraHookInst = null) : IAutotuneHook
-    {
-        public AutotuneResult AutotuneSongInstruments(AutotuneRequest request)
-        {
-            if (extraHookInst is not null && !request.Instruments.Any(i => i.Id == extraHookInst.Id))
-                request.Instruments.Add(extraHookInst.Clone());
-
-            return new AutotuneResult
-            {
-                InstMap = new Dictionary<(int? SecId, string ProgKey, int? Ch, int? DurBin, string? ShortOrLong), int>
-                {
-                    [(null, "0", null, null, null)] = mappedInstId,
-                },
-                Sections = [(0, request.ActiveCleanEvents.Count > 0 ? Math.Max(1, request.ActiveCleanEvents.Max(e => e.R1)) : 1)],
-            };
-        }
-    }
-
     [Fact]
     public void PipelineConvert_MidiWithAutotuneHookAndCustomInstruments_PreservesBoth()
     {
@@ -485,18 +467,9 @@ public sealed class StandaloneCustomInstrumentExportTests
 
         try
         {
-            var midi = new List<byte>();
-            midi.AddRange("MThd"u8);
-            midi.AddRange([0, 0, 0, 6, 0, 1, 0, 2, 0x01, 0xE0]);
-            midi.AddRange("MTrk"u8);
             byte[] t0 = [0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, 0x00, 0xFF, 0x2F, 0x00];
-            midi.AddRange([(byte)(t0.Length >> 24), (byte)(t0.Length >> 16), (byte)(t0.Length >> 8), (byte)t0.Length]);
-            midi.AddRange(t0);
-            midi.AddRange("MTrk"u8);
             byte[] t1 = [0x00, 0xC0, 0x00, 0x00, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 0x00, 0xFF, 0x2F, 0x00];
-            midi.AddRange([(byte)(t1.Length >> 24), (byte)(t1.Length >> 16), (byte)(t1.Length >> 8), (byte)t1.Length]);
-            midi.AddRange(t1);
-            File.WriteAllBytes(tmpMidi, [.. midi]);
+            File.WriteAllBytes(tmpMidi, TestMidiBuilder.BuildSmf(format: 1, division: 480, t0, t1));
 
             var hookCombo = new InstrumentDef
             {
@@ -544,7 +517,20 @@ public sealed class StandaloneCustomInstrumentExportTests
                 ],
             };
 
-            var pipeline = new ConversionPipeline(autotuneHook: new TestMixAutotuneHook(72, hookCombo));
+            var hook = new StubAutotuneHook(request =>
+            {
+                if (!request.Instruments.Any(i => i.Id == hookCombo.Id))
+                    request.Instruments.Add(hookCombo.Clone());
+                return new AutotuneResult
+                {
+                    InstMap = new Dictionary<(int? SecId, string ProgKey, int? Ch, int? DurBin, string? ShortOrLong), int>
+                    {
+                        [(null, "0", null, null, null)] = 72,
+                    },
+                    Sections = [(0, request.ActiveCleanEvents.Count > 0 ? Math.Max(1, request.ActiveCleanEvents.Max(e => e.R1)) : 1)],
+                };
+            });
+            var pipeline = new ConversionPipeline(autotuneHook: hook);
             var res = pipeline.Convert(opts, _ => { }, TestContext.Current.CancellationToken);
             Assert.True(File.Exists(res.SngPath));
 

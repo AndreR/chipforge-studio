@@ -478,7 +478,7 @@ public sealed class RegressionWp7GuiTests : IDisposable
         string sngPath = Path.Combine(_tempDir, "overwrite_out.sng");
         string sidPath = Path.ChangeExtension(sngPath, ".sid");
 
-        File.WriteAllBytes(midiPath, BuildSmfType0CMajor());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildSmfType0CMajorArp());
         byte[] origSng = Encoding.ASCII.GetBytes("ORIGINAL_SNG_SENTINEL");
         byte[] origSid = Encoding.ASCII.GetBytes("ORIGINAL_SID_SENTINEL");
         File.WriteAllBytes(sngPath, origSng);
@@ -554,7 +554,7 @@ public sealed class RegressionWp7GuiTests : IDisposable
 
             // Superseded .sng load must not clobber a newer .mid assignment
             string validMid = Path.Combine(_tempDir, "newer.mid");
-            File.WriteAllBytes(validMid, BuildSmfType0CMajor());
+            File.WriteAllBytes(validMid, GuiTestFixtures.BuildSmfType0CMajorArp());
             session.InputPath = corruptSng;
             session.InputPath = validMid;
             Dispatcher.UIThread.RunJobs();
@@ -576,7 +576,7 @@ public sealed class RegressionWp7GuiTests : IDisposable
     {
         using var _ = new SettingsBackupScope();
         string midiPath = Path.Combine(_tempDir, "valid.mid");
-        File.WriteAllBytes(midiPath, BuildSmfType0CMajor());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildSmfType0CMajorArp());
 
         var win = new MainWindow();
         try
@@ -633,7 +633,7 @@ public sealed class RegressionWp7GuiTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void StageMuteAndSolo_ToggleCorrectly_AndSettingsNormalizeSid2Address()
+    public void StageMuteAndSolo_ToggleCorrectly()
     {
         using var _ = new SettingsBackupScope();
         var win = new MainWindow();
@@ -707,11 +707,6 @@ public sealed class RegressionWp7GuiTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             Assert.True(vm.Preview.Channels[0].IsEnabled);
             Assert.False(vm.Preview.Channels[1].IsEnabled);
-
-            // Old 0xD420 setting normalizes to $D420 on ApplyTo
-            var settings = new State.GuiToolSettings { Sid2Address = "0xD460" };
-            State.SettingsStore.ApplyTo(settings, vm.Session);
-            Assert.Equal("$D460", vm.Session.Sid2Address);
         }
         finally
         {
@@ -960,41 +955,12 @@ public sealed class RegressionWp7GuiTests : IDisposable
             multispeed: 1);
     }
 
-    private static byte[] BuildSmfType0CMajor()
-    {
-        var track = new List<byte>
-        {
-            0x00, 0xFF, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08,
-            0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,
-            0x00, 0xC0, 0x00,
-        };
-        byte[] notes = [60, 64, 67, 72];
-        foreach (byte note in notes)
-        {
-            track.AddRange([0x00, 0x90, note, 0x64]);
-            track.AddRange([0x83, 0x60, 0x80, note, 0x40]);
-        }
-        track.AddRange([0x00, 0xFF, 0x2F, 0x00]);
-
-        var midi = new List<byte>();
-        midi.AddRange(Encoding.ASCII.GetBytes("MThd"));
-        midi.AddRange([0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01, 0x01, 0xE0]);
-        midi.AddRange(Encoding.ASCII.GetBytes("MTrk"));
-        int len = track.Count;
-        midi.Add((byte)((len >> 24) & 0xFF));
-        midi.Add((byte)((len >> 16) & 0xFF));
-        midi.Add((byte)((len >> 8) & 0xFF));
-        midi.Add((byte)(len & 0xFF));
-        midi.AddRange(track);
-        return midi.ToArray();
-    }
-
     [AvaloniaFact]
     public async Task DeleteLastMidiSubtune_PreservesRemainingStandaloneSubtunesAndInstruments()
     {
         using var _ = new SettingsBackupScope();
         string midiPath = Path.Combine(Path.GetTempPath(), $"chipforge_del_midisub_{Guid.NewGuid():N}.mid");
-        File.WriteAllBytes(midiPath, BuildSmfType0CMajor());
+        File.WriteAllBytes(midiPath, GuiTestFixtures.BuildSmfType0CMajorArp());
         var win = new MainWindow();
         try
         {

@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using ChipForge.Core;
 using ChipForge.Core.Diagnostics;
@@ -8,27 +7,6 @@ namespace ChipForge.Tests;
 
 public sealed class AudioJudgeStage2Tests
 {
-    private static void WriteFloatWav(string path, float[] samples, uint sr)
-    {
-        int dataBytes = samples.Length * 4;
-        var buf = new byte[44 + dataBytes];
-        buf[0] = (byte)'R'; buf[1] = (byte)'I'; buf[2] = (byte)'F'; buf[3] = (byte)'F';
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(4, 4), 36 + dataBytes);
-        buf[8] = (byte)'W'; buf[9] = (byte)'A'; buf[10] = (byte)'V'; buf[11] = (byte)'E';
-        buf[12] = (byte)'f'; buf[13] = (byte)'m'; buf[14] = (byte)'t'; buf[15] = (byte)' ';
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(16, 4), 16);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(20, 2), 3); // IEEE float
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(22, 2), 1); // mono
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(24, 4), sr);
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(28, 4), sr * 4);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(32, 2), 4);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(34, 2), 32);
-        buf[36] = (byte)'d'; buf[37] = (byte)'a'; buf[38] = (byte)'t'; buf[39] = (byte)'a';
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(40, 4), dataBytes);
-        for (int i = 0; i < samples.Length; i++)
-            BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(44 + i * 4, 4), samples[i]);
-        File.WriteAllBytes(path, buf);
-    }
 
     [Fact]
     public void Stage2FfiStructs_MatchRustLayoutSizesAndOffsets()
@@ -99,7 +77,7 @@ public sealed class AudioJudgeStage2Tests
                 clean[i] = (float)(0.45 * Math.Sin(p1));
             }
             string cleanWav = Path.Combine(tmpDir, "clean_vib.wav");
-            WriteFloatWav(cleanWav, clean, sr);
+            TestWavHelper.WriteFloatWav(cleanWav, clean, sr);
 
             var (rcClean, outClean, errClean) = TestToolsRunner.RunTools("audio-judge", "wav", cleanWav);
             Assert.True(rcClean == 0, $"Expected exit code 0 for clean vibrato WAV, got {rcClean}. stderr={errClean}\nstdout={outClean}");
@@ -117,7 +95,7 @@ public sealed class AudioJudgeStage2Tests
             }
             string harshWav = Path.Combine(tmpDir, "harsh_pulse.wav");
             string harshJson = Path.Combine(tmpDir, "harsh_report.json");
-            WriteFloatWav(harshWav, harsh, sr);
+            TestWavHelper.WriteFloatWav(harshWav, harsh, sr);
 
             var (rcHarsh, outHarsh, errHarsh) = TestToolsRunner.RunTools("audio-judge", "wav", harshWav, "--json", harshJson);
             Assert.True(rcHarsh == 2, $"Expected exit code 2 for harsh pulse WAV, got {rcHarsh}. stderr={errHarsh}\nstdout={outHarsh}");

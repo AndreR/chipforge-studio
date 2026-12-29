@@ -141,15 +141,23 @@ public partial class PianoKeyboard : WidgetBase
         _flashTimer?.Stop();
         if (autoClear)
         {
-            _flashTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
-            _flashTimer.Tick += (_, _) =>
-            {
-                _flashTimer?.Stop();
-                _activeMidi = null;
-                InvalidateVisual();
-            };
+            _flashTimer ??= CreateFlashTimer();
             _flashTimer.Start();
         }
+    }
+
+    private DispatcherTimer CreateFlashTimer()
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+        timer.Tick += OnFlashTimerTick;
+        return timer;
+    }
+
+    private void OnFlashTimerTick(object? sender, EventArgs e)
+    {
+        _flashTimer?.Stop();
+        _activeMidi = null;
+        InvalidateVisual();
     }
 
     /// <summary>Clears the active highlight (if <paramref name="midi"/> is null or matches).</summary>
@@ -210,6 +218,7 @@ public partial class PianoKeyboard : WidgetBase
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _flashTimer?.Stop();
         Loc.Instance.PropertyChanged -= OnLocaleChanged;
         base.OnDetachedFromVisualTree(e);
     }

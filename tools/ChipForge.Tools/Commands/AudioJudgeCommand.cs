@@ -190,7 +190,6 @@ public static class AudioJudgeCommand
                     };
                     break;
                 case "--style" when i + 1 < args.Length: style = args[++i]; break;
-                case "--mix-opt": break;
                 case "--json" when i + 1 < args.Length: jsonPath = args[++i]; break;
                 case "--save" when i + 1 < args.Length: savePath = args[++i]; break;
                 case "--annotations" when i + 1 < args.Length: annotationsPath = args[++i]; break;
@@ -208,8 +207,7 @@ public static class AudioJudgeCommand
             return 1;
         }
 
-        string? tmpDir = null;
-        try
+        return WithTempDir("cf_aj_ab_", tmpDir =>
         {
             AudioJudgeReport report;
             if (!string.IsNullOrWhiteSpace(sngPath))
@@ -229,24 +227,9 @@ public static class AudioJudgeCommand
             }
             else
             {
-                tmpDir = Path.Combine(Path.GetTempPath(), $"cf_aj_ab_{Guid.NewGuid():N}");
-                Directory.CreateDirectory(tmpDir);
-                string outSng = Path.Combine(tmpDir, "converted.sng");
-                var opts = new ConversionOptions
-                {
-                    MidiPath = midiPath,
-                    SngPath = outSng,
-                    SoundFontPath = sf2Path,
-                    SidFontPath = sidFontPath,
-                    NumSids = numSids,
-                    Multispeed = multispeed,
-                    SidModel = model,
-                    Accompany = accompany,
-                    AccompanyStyle = style ?? "auto",
-                };
-                var convRes = new ConversionPipeline().Convert(opts, _ => { });
-                var parsed = SngReader.ReadFile(convRes.SngPath, multispeed);
-                var attr = TickAttributionMap.FromConversion(opts, convRes, parsed);
+                var (parsed, attr) = ConvertMidiToParsedSong(
+                    tmpDir, "converted.sng", midiPath, sf2Path, sidFontPath,
+                    numSids, multispeed, model, accompany, style);
                 report = AudioJudgeAnalyzer.AnalyzeAb(parsed, midiPath, sf2Path, new DiagnosticCaptureOptions
                 {
                     ChipModels = [model],
@@ -261,14 +244,7 @@ public static class AudioJudgeCommand
             bool vitalityOk = report.AbMetrics is null
                 || (report.AbMetrics.BrightnessOk && report.AbMetrics.DutyOk && report.AbMetrics.CrestOk);
             return !vitalityOk ? 3 : report.ExitCode;
-        }
-        finally
-        {
-            if (tmpDir is not null)
-            {
-                try { Directory.Delete(tmpDir, recursive: true); } catch { }
-            }
-        }
+        });
     }
 
     private static int RunDiff(string[] args)
@@ -338,7 +314,6 @@ public static class AudioJudgeCommand
                     model = args[++i] == "6581" ? SidChipModel.Mos6581 : SidChipModel.Mos8580;
                     break;
                 case "--limit" when i + 1 < args.Length: limit = Math.Max(1, int.Parse(args[++i], CultureInfo.InvariantCulture)); break;
-                case "--mix-opt": break;
                 default:
                     Console.Error.WriteLine($"Error: Unknown option '{args[i]}'.");
                     return 1;
@@ -356,28 +331,15 @@ public static class AudioJudgeCommand
             .Take(limit)
             .ToList();
 
-        string tmpDir = Path.Combine(Path.GetTempPath(), $"cf_aj_corp_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tmpDir);
-        try
+        return WithTempDir("cf_aj_corp_", tmpDir =>
         {
             var reports = new List<AudioJudgeReport>(midis.Count);
             var pipeline = new ConversionPipeline();
             foreach (string mid in midis)
             {
-                string outSng = Path.Combine(tmpDir, $"{Guid.NewGuid():N}.sng");
-                var opts = new ConversionOptions
-                {
-                    MidiPath = mid,
-                    SngPath = outSng,
-                    SoundFontPath = sf2Path,
-                    SidFontPath = sidFontPath,
-                    NumSids = numSids,
-                    Multispeed = multispeed,
-                    SidModel = model,
-                };
-                var convRes = pipeline.Convert(opts, _ => { });
-                var parsed = SngReader.ReadFile(convRes.SngPath, multispeed);
-                var attr = TickAttributionMap.FromConversion(opts, convRes, parsed);
+                var (parsed, attr) = ConvertMidiToParsedSong(
+                    tmpDir, $"{Guid.NewGuid():N}.sng", mid, sf2Path, sidFontPath,
+                    numSids, multispeed, model, pipeline: pipeline);
                 var rep = AudioJudgeAnalyzer.AnalyzeAb(parsed, mid, sf2Path, new DiagnosticCaptureOptions
                 {
                     ChipModels = [model],
@@ -406,11 +368,7 @@ public static class AudioJudgeCommand
 
             Console.Write(AudioJudgeDiffer.FormatCorpusSummary(snap));
             return reports.Any(r => r.HasHighSeverity) ? 2 : 0;
-        }
-        finally
-        {
-            try { Directory.Delete(tmpDir, recursive: true); } catch { }
-        }
+        });
     }
 
     private static int RunSlice(string[] args)
@@ -534,8 +492,7 @@ public static class AudioJudgeCommand
                 return 1;
             }
 
-            string? tmpDir = null;
-            try
+            return WithTempDir("cf_aj_slc_", tmpDir =>
             {
                 ParsedSngSong sng;
                 TickAttributionMap attr;
@@ -552,22 +509,9 @@ public static class AudioJudgeCommand
                 }
                 else
                 {
-                    tmpDir = Path.Combine(Path.GetTempPath(), $"cf_aj_slc_{Guid.NewGuid():N}");
-                    Directory.CreateDirectory(tmpDir);
-                    string outSng = Path.Combine(tmpDir, "converted.sng");
-                    var opts = new ConversionOptions
-                    {
-                        MidiPath = inputPath,
-                        SngPath = outSng,
-                        SoundFontPath = sf2Path,
-                        SidFontPath = sidFontPath,
-                        NumSids = numSids,
-                        Multispeed = multispeed ?? 1,
-                        SidModel = model,
-                    };
-                    var convRes = new ConversionPipeline().Convert(opts, _ => { });
-                    sng = SngReader.ReadFile(convRes.SngPath, multispeed ?? 1);
-                    attr = TickAttributionMap.FromConversion(opts, convRes, sng);
+                    (sng, attr) = ConvertMidiToParsedSong(
+                        tmpDir, "converted.sng", inputPath, sf2Path, sidFontPath,
+                        numSids, multispeed ?? 1, model);
                 }
 
                 List<SomProbeMarker> markers = [];
@@ -586,14 +530,7 @@ public static class AudioJudgeCommand
                     momentumLines: momentumLines, markers: markers);
                 Console.Write(res.CcfSliceText);
                 return 0;
-            }
-            finally
-            {
-                if (tmpDir is not null)
-                {
-                    try { Directory.Delete(tmpDir, recursive: true); } catch { }
-                }
-            }
+            });
         }
 
         Console.Error.WriteLine($"Error: Unsupported file extension '{ext}' for slice (expected .wav, .sng, .mid).");
@@ -832,6 +769,51 @@ public static class AudioJudgeCommand
         var keys = report.Clusters.Select(c => AudioJudgeMomentumStore.BuildCanonicalKey(report.SourceName, c)).ToList();
         var mLines = AudioJudgeMomentumStore.FormatMomentumLines(momentumPath, report.SourceName, keys);
         Console.Write(Ccf1Formatter.Format(report, includeAll, mLines));
+    }
+
+    private static int WithTempDir(string prefix, Func<string, int> action)
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"{prefix}{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            return action(tmpDir);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    private static (ParsedSngSong Song, TickAttributionMap Attribution) ConvertMidiToParsedSong(
+        string tempDir,
+        string sngFileName,
+        string midiPath,
+        string sf2Path,
+        string? sidFontPath,
+        int numSids,
+        int multispeed,
+        SidChipModel model,
+        AccompanimentMode accompany = AccompanimentMode.Auto,
+        string? accompanyStyle = null,
+        ConversionPipeline? pipeline = null)
+    {
+        var opts = new ConversionOptions
+        {
+            MidiPath = midiPath,
+            SngPath = Path.Combine(tempDir, sngFileName),
+            SoundFontPath = sf2Path,
+            SidFontPath = sidFontPath,
+            NumSids = numSids,
+            Multispeed = multispeed,
+            SidModel = model,
+            Accompany = accompany,
+            AccompanyStyle = accompanyStyle ?? "auto",
+        };
+        var convRes = (pipeline ?? new ConversionPipeline()).Convert(opts, _ => { });
+        var parsed = SngReader.ReadFile(convRes.SngPath, multispeed);
+        var attr = TickAttributionMap.FromConversion(opts, convRes, parsed);
+        return (parsed, attr);
     }
 
     private static void PrintUsage()

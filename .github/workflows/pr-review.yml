@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      issues: read
       pull-requests: write
 
     steps:
@@ -48,6 +49,8 @@ jobs:
           fetch-depth: 0
 
       - name: Build PR manifest & suspect hunks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git fetch origin "${{ steps.pr.outputs.base_ref }}" --depth=50
           mkdir -p .review-artifacts/gates
@@ -58,6 +61,8 @@ jobs:
           }
           EOF
           python3 scripts/ci/build_review_context.py \
+            --repo "${{ github.repository }}" \
+            --pr "${{ steps.pr.outputs.number }}" \
             --base "origin/${{ steps.pr.outputs.base_ref }}" \
             --head "${{ steps.pr.outputs.head_sha }}" \
             --gates-dir .review-artifacts/gates \

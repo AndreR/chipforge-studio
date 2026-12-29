@@ -17,20 +17,10 @@ public sealed class AutomationLaneControl : WidgetBase
     public const double LeftGutterWidth = TimelinePlaylistControl.TrackHeaderWidth; // 178 px
     public const double LaneHeight = 76.0;
 
-    private static readonly IImmutableSolidColorBrush BgDark = new ImmutableSolidColorBrush(Color.Parse("#0C1017"));
-    private static readonly IImmutableSolidColorBrush GutterBg = new ImmutableSolidColorBrush(Color.Parse("#131720"));
-    private static readonly IImmutableSolidColorBrush GridWeak = new ImmutableSolidColorBrush(Color.Parse("#1B222E"));
-    private static readonly IImmutableSolidColorBrush GridGuide = new ImmutableSolidColorBrush(Color.Parse("#161D29"));
-    private static readonly IImmutableSolidColorBrush GridOctave = new ImmutableSolidColorBrush(Color.Parse("#2D3648"));
-    private static readonly IImmutableSolidColorBrush GridStrophe = new ImmutableSolidColorBrush(Color.Parse("#4B5568"));
-    private static readonly IImmutableSolidColorBrush PlayheadBrush = new ImmutableSolidColorBrush(Color.Parse("#FF9F2E"));
-
-    private static readonly Color AmberColor = Color.Parse("#FF9F2E");
-    private static readonly Color CyanColor = Color.Parse("#38BDF8");
-    private static readonly IImmutableSolidColorBrush AmberBrush = new ImmutableSolidColorBrush(AmberColor);
-    private static readonly IImmutableSolidColorBrush CyanBrush = new ImmutableSolidColorBrush(CyanColor);
-    private static readonly IBrush AmberFillBrush = CreateAreaFillBrush(AmberColor);
-    private static readonly IBrush CyanFillBrush = CreateAreaFillBrush(CyanColor);
+    private static readonly IBrush DkAmberFillBrush = CreateAreaFillBrush(CanvasThemePalette.Dark.AccentColor);
+    private static readonly IBrush DkCyanFillBrush = CreateAreaFillBrush(CanvasThemePalette.Dark.CyanColor);
+    private static readonly IBrush LtAmberFillBrush = CreateAreaFillBrush(CanvasThemePalette.Light.AccentColor);
+    private static readonly IBrush LtCyanFillBrush = CreateAreaFillBrush(CanvasThemePalette.Light.CyanColor);
 
     private readonly List<(double TimeSec, double Value)> _points = [];
     private readonly List<Point> _cachedPts = [];
@@ -223,7 +213,8 @@ public sealed class AutomationLaneControl : WidgetBase
         double height = Bounds.Height;
         if (width <= 0 || height <= 0) return;
 
-        ctx.FillRectangle(BgDark, new Rect(0, 0, width, height));
+        var pal = Palette;
+        ctx.FillRectangle(pal.Bg, new Rect(0, 0, width, height));
 
         int totalBars = TotalBars;
         double gridW = totalBars * _barWidth;
@@ -233,7 +224,7 @@ public sealed class AutomationLaneControl : WidgetBase
         for (int q = 1; q <= 3; q++)
         {
             double gy = MapValueToY(q * 0.25, height);
-            ctx.DrawLine(Pen(GridGuide, 1.0), new Point(LeftGutterWidth, gy), new Point(width, gy));
+            ctx.DrawLine(Pen(pal.GridGuide, 1.0), new Point(LeftGutterWidth, gy), new Point(width, gy));
         }
 
         // Vertical bar lines aligned with BarWidth
@@ -245,13 +236,15 @@ public sealed class AutomationLaneControl : WidgetBase
             int b = g % _barsPerStrophe;
             bool isStropheStart = b == 0 && g > 0;
             ctx.DrawLine(
-                Pen(isStropheStart ? GridStrophe : GridWeak, isStropheStart ? 1.5 : 1.0),
+                Pen(isStropheStart ? pal.GridStrophe : pal.GridWeak, isStropheStart ? 1.5 : 1.0),
                 new Point(bx, 0),
                 new Point(bx, height));
         }
 
-        var accentBrush = _mode == 0 ? AmberBrush : CyanBrush;
-        var fillBrush = _mode == 0 ? AmberFillBrush : CyanFillBrush;
+        var accentBrush = _mode == 0 ? pal.Accent : pal.Cyan;
+        var fillBrush = _mode == 0
+            ? (pal.IsLight ? LtAmberFillBrush : DkAmberFillBrush)
+            : (pal.IsLight ? LtCyanFillBrush : DkCyanFillBrush);
 
         // Curve + filled area + value dots (geometry cached until data/zoom/height changes)
         if (_points.Count > 0 && _totalSec > 0)
@@ -271,7 +264,7 @@ public sealed class AutomationLaneControl : WidgetBase
                 ctx.DrawGeometry(null, Pen(accentBrush, 1.8, PenLineCap.Round), _cachedLineGeo);
             }
 
-            var dotPen = Pen(BgDark, 1.0);
+            var dotPen = Pen(pal.Bg, 1.0);
             for (int i = 0; i < _cachedPts.Count; i++)
             {
                 var pt = _cachedPts[i];
@@ -281,7 +274,7 @@ public sealed class AutomationLaneControl : WidgetBase
         }
         else
         {
-            var hintFt = GetText(Loc.Instance["AutomationEmptyHint"], GridStrophe, 9.5, mono: true);
+            var hintFt = GetText(Loc.Instance["AutomationEmptyHint"], pal.GridStrophe, 9.5, mono: true);
             ctx.DrawText(hintFt, new Point(sxPin + LeftGutterWidth + 14, (height - hintFt.Height) * 0.5));
         }
 
@@ -290,13 +283,13 @@ public sealed class AutomationLaneControl : WidgetBase
         {
             double px = LeftGutterWidth + Math.Clamp(_playheadSec / _totalSec, 0.0, 1.0) * gridW;
             if (px >= sxPin + LeftGutterWidth)
-                ctx.DrawLine(Pen(PlayheadBrush, 1.8), new Point(px, 0), new Point(px, height));
+                ctx.DrawLine(Pen(pal.Accent, 1.8), new Point(px, 0), new Point(px, height));
         }
 
         // Sticky Left Gutter (178 px pinned at sxPin)
-        ctx.FillRectangle(GutterBg, new Rect(sxPin, 0, LeftGutterWidth, height));
+        ctx.FillRectangle(pal.SurfaceBg, new Rect(sxPin, 0, LeftGutterWidth, height));
 
-        var hdrFt = GetText("AUTOMATION", LabelFg, 9, mono: true, bold: true);
+        var hdrFt = GetText("AUTOMATION", pal.TextSecondary, 9, mono: true, bold: true);
         ctx.DrawText(hdrFt, new Point(sxPin + 10, 10));
 
         string modeLabel = _mode == 0 ? Loc.Instance["AutomationModeDynamics"] : Loc.Instance["AutomationModeFilter"];
@@ -305,17 +298,17 @@ public sealed class AutomationLaneControl : WidgetBase
 
         int chIdx = _focusedVoice >= 0 ? _focusedVoice : 0;
         string subLbl = Loc.Format("AutomationVoiceDrawFmt", chIdx + 1);
-        var subFt = GetText(subLbl, LabelFg, 8.5, mono: true);
+        var subFt = GetText(subLbl, pal.TextSecondary, 8.5, mono: true);
         ctx.DrawText(subFt, new Point(sxPin + 10, 46));
 
-        var maxFt = GetText(_mode == 0 ? "F" : "15", GridStrophe, 8, mono: true);
-        var minFt = GetText("0", GridStrophe, 8, mono: true);
+        var maxFt = GetText(_mode == 0 ? "F" : "15", pal.GridStrophe, 8, mono: true);
+        var minFt = GetText("0", pal.GridStrophe, 8, mono: true);
         ctx.DrawText(maxFt, new Point(sxPin + LeftGutterWidth - maxFt.Width - 6, 4));
         ctx.DrawText(minFt, new Point(sxPin + LeftGutterWidth - minFt.Width - 6, height - minFt.Height - 4));
 
         // Gutter & top border lines
-        ctx.DrawLine(Pen(GridOctave, 1), new Point(0, 0.5), new Point(width, 0.5));
-        ctx.DrawLine(Pen(GridStrophe, 1), new Point(sxPin + LeftGutterWidth, 0), new Point(sxPin + LeftGutterWidth, height));
+        ctx.DrawLine(Pen(pal.GridStrong, 1), new Point(0, 0.5), new Point(width, 0.5));
+        ctx.DrawLine(Pen(pal.GridStrophe, 1), new Point(sxPin + LeftGutterWidth, 0), new Point(sxPin + LeftGutterWidth, height));
     }
 
     private void RebuildCurveGeometry(double height, double gridW, int totalBars)

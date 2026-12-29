@@ -91,9 +91,11 @@ public sealed partial class SidFontBuilderService
         return new SidFontWorkerDetail(step, totalSteps, temp, losses);
     }
 
-    private static (long SizeBytes, string Sha256First1MbPlusSize) ComputeSf2Fingerprint(string sf2Path)
+    public static (long SizeBytes, string Sha256First1MbPlusSize) ComputeSf2Fingerprint(string sf2Path)
     {
         var fi = new FileInfo(sf2Path);
+        if (!fi.Exists)
+            throw new FileNotFoundException($"SoundFont file not found: '{sf2Path}'", sf2Path);
         const int OneMb = 1024 * 1024;
         int toRead = (int)Math.Min(OneMb, fi.Length);
         byte[] head = new byte[toRead];
@@ -150,7 +152,7 @@ public sealed partial class SidFontBuilderService
         };
     }
 
-    private static unsafe float[] RenderSf2Probe(
+    private static float[] RenderSf2Probe(
         string sf2,
         int[] progs,
         int pitch,
@@ -179,34 +181,7 @@ public sealed partial class SidFontBuilderService
         if (s_sf2ProbeCache.TryGetValue(cacheKey, out float[]? cached))
             return cached;
 
-        int[] safeProgs = progs.Length > 0 ? progs : [0];
-        nuint numProgs = (nuint)progs.Length;
-        byte percFlag = isPerc ? (byte)1 : (byte)0;
-
-        int estCap = Math.Max(256, (int)Math.Ceiling(Math.Max(totalSec, gateSec) * sampleRate) + 128);
-        var buf = new float[estCap];
-        float[] result;
-        fixed (int* pProgs = safeProgs)
-        {
-            nuint written;
-            fixed (float* pBuf = buf)
-            {
-                written = NativeDsp.chipforge_render_sf2_probe_vel(
-                    sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf, (nuint)buf.Length);
-            }
-            if (written > (nuint)buf.Length)
-            {
-                buf = new float[(int)written];
-                fixed (float* pBuf2 = buf)
-                {
-                    written = NativeDsp.chipforge_render_sf2_probe_vel(
-                        sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf2, (nuint)buf.Length);
-                }
-            }
-            int actual = Math.Clamp((int)written, 0, buf.Length);
-            result = actual == buf.Length ? buf : buf[..actual];
-        }
-
+        float[] result = NativeDsp.RenderSf2Probe(sf2, progs, pitch, gateSec, totalSec, sampleRate, isPerc, velClamped);
         if (s_sf2ProbeCache.Count < Sf2ProbeCacheMaxEntries)
             s_sf2ProbeCache.TryAdd(cacheKey, result);
         return result;

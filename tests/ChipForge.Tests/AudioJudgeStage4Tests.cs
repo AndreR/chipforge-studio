@@ -8,28 +8,6 @@ namespace ChipForge.Tests;
 
 public sealed class AudioJudgeStage4Tests
 {
-    private static void WriteFloatWav(string path, float[] samples, uint sr)
-    {
-        int dataBytes = samples.Length * 4;
-        var buf = new byte[44 + dataBytes];
-        "RIFF"u8.CopyTo(buf.AsSpan(0, 4));
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(4, 4), 36 + dataBytes);
-        "WAVE"u8.CopyTo(buf.AsSpan(8, 4));
-        "fmt "u8.CopyTo(buf.AsSpan(12, 4));
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(16, 4), 16);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(20, 2), 3);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(22, 2), 1);
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(24, 4), sr);
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(28, 4), sr * 4);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(32, 2), 4);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(34, 2), 32);
-        "data"u8.CopyTo(buf.AsSpan(36, 4));
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(40, 4), dataBytes);
-        for (int i = 0; i < samples.Length; i++)
-            BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(44 + i * 4, 4), samples[i]);
-        File.WriteAllBytes(path, buf);
-    }
-
     private static byte[] BuildMinimalPsidV2(ushort freqWord, byte ctrl, byte ad, byte sr, byte vol)
     {
         // Load at $1000:
@@ -146,7 +124,7 @@ public sealed class AudioJudgeStage4Tests
                 phase = (phase + f / sr) % 1.0;
                 samples[i] = 0.4f * (float)Math.Sin(2.0 * Math.PI * phase);
             }
-            WriteFloatWav(wavPath, samples, sr);
+            TestWavHelper.WriteFloatWav(wavPath, samples, sr);
 
             var (ec, stdout, stderr) = TestToolsRunner.RunTools(
                 "audio-judge", "slice", wavPath,
@@ -275,7 +253,7 @@ public sealed class AudioJudgeStage4Tests
                 else if (i >= samples.Length - fade) env = (samples.Length - 1 - i) / (float)fade;
                 samples[i] = env * 0.4f * (float)Math.Sin(2.0 * Math.PI * freq * i / sr);
             }
-            WriteFloatWav(wavPath, samples, sr);
+            TestWavHelper.WriteFloatWav(wavPath, samples, sr);
 
             var (ecBase, outBase, _) = TestToolsRunner.RunTools("audio-judge", "wav", wavPath);
             Assert.Equal(2, ecBase);
@@ -308,7 +286,7 @@ public sealed class AudioJudgeStage4Tests
             var sine = new float[sr * 2];
             for (int i = 0; i < sine.Length; i++)
                 sine[i] = 0.4f * (float)Math.Sin(2.0 * Math.PI * 440.0 * i / sr);
-            WriteFloatWav(cleanWav, sine, sr);
+            TestWavHelper.WriteFloatWav(cleanWav, sine, sr);
             new AudioJudgeAnnotationsFile
             {
                 Annotations =

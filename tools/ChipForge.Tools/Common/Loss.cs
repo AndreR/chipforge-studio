@@ -4,7 +4,7 @@ using ChipForge.Core;
 namespace ChipForge.Tools.Common;
 
 /// <summary>
-/// Psychoacoustic patch loss evaluation via <see cref="NativeDsp.chipforge_eval_loss"/>.
+/// Psychoacoustic patch loss evaluation via <see cref="NativeDsp.chipforge_eval_loss_ex"/>.
 /// </summary>
 public static class Loss
 {
@@ -39,7 +39,7 @@ public static class Loss
             fixed (nuint* pLens = lens)
             fixed (NativeNoteSample* pSamples = samples)
             {
-                return NativeDsp.chipforge_eval_loss(
+                return NativeDsp.chipforge_eval_loss_ex(
                     ppWavs,
                     pLens,
                     pSamples,
@@ -50,7 +50,9 @@ public static class Loss
                     is6581 ? (byte)1 : (byte)0,
                     multispeed,
                     voices,
-                    brightness);
+                    brightness,
+                    0,
+                    0);
             }
         }
         finally

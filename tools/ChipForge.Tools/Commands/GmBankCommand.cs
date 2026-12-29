@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text;
 using ChipForge.Core;
+using ChipForge.Core.SidFont;
 using ChipForge.Tools.Common;
 
 namespace ChipForge.Tools.Commands;
@@ -89,7 +90,7 @@ public static class GmBankCommand
         {
             if (string.IsNullOrWhiteSpace(coveragePath))
                 throw new ArgumentException("--coverage <coverage_matrix.csv> is required when --seed-mode is 'best' or 'both'.");
-            bestStaticMap = CoverageMatrix.LoadBestStaticPerProgram(coveragePath, GmPrograms.BaseInstCount);
+            bestStaticMap = SidFontBuilderService.LoadBestStaticPerProgram(coveragePath, GmPrograms.BaseInstCount);
         }
 
         bool resume = ap.HasFlag("resume");
@@ -98,11 +99,11 @@ public static class GmBankCommand
 
         Directory.CreateDirectory(outDir);
 
-        string sf2NameStem = SanitizeFileName(Path.GetFileNameWithoutExtension(sf2Path));
+        string sf2NameStem = ToolHelpers.SanitizeFileName(Path.GetFileNameWithoutExtension(sf2Path));
         string jsonPath = Path.Combine(outDir, $"gm_bank_{modelNorm}_{sf2NameStem}.json");
         string summaryPath = Path.Combine(outDir, "gm_bank_summary.md");
 
-        var (sf2Size, sf2Sha1Mb) = Sf2Probe.ComputeFingerprint(sf2Path);
+        var (sf2Size, sf2Sha1Mb) = SidFontBuilderService.ComputeSf2Fingerprint(sf2Path);
         uint dspVersion = NativeDsp.chipforge_dsp_version();
         string toolVersion = GetToolVersionString();
 
@@ -168,7 +169,7 @@ public static class GmBankCommand
         var pendingCells = new List<CellWorkItem>();
         foreach (int prog in programs)
         {
-            string progName = GmProgramNames.GetName(prog);
+            string progName = SidFontGmCatalog.GetMelodicName(prog);
             var seedCandidates = new List<SeedCandidate>(2);
 
             if (seedMode is "mapped" or "both")
@@ -208,12 +209,12 @@ public static class GmBankCommand
 
         byte maxInnerThreads = ResolveIntraThreads(intraMode, pendingCells.Count, workers, Environment.ProcessorCount);
         string intraDesc = intraMode == "auto" ? $"auto->{maxInnerThreads}" : intraMode;
-        Console.WriteLine($"[gm-bank] SF2={Path.GetFileName(sf2Path)} (size={sf2Size}, sha256_1mb={sf2Sha1Mb[..12]}...) | Model={modelNorm} | Rate={sampleRate} Hz | Effort={effortLabel ?? "legacy"} | Iters={iters} | Restarts={restarts} | Workers={workers} | Intra={intraDesc} | Seed={seedMode} | CrossSID={(crossSid ? "on" : "off")} | DSP=v{dspVersion} ({NativeDsp.ActiveSimdProfile})");
+        Console.WriteLine($"[gm-bank] SF2={Path.GetFileName(sf2Path)} (size={sf2Size}, sha256_1mb={sf2Sha1Mb[..12]}...) | Model={modelNorm} | Rate={sampleRate} Hz | Effort={effortLabel ?? "default"} | Iters={iters} | Restarts={restarts} | Workers={workers} | Intra={intraDesc} | Seed={seedMode} | CrossSID={(crossSid ? "on" : "off")} | DSP=v{dspVersion} ({NativeDsp.ActiveSimdProfile})");
 
         if (pendingCells.Count > 0)
         {
             // Warm up SF2_CACHE and reSID tables once on the main thread before parallel dispatch
-            _ = Sf2Probe.Render(sf2Path, [pendingCells[0].Program], pendingCells[0].Pitches[0], pendingCells[0].GateSec, pendingCells[0].GateSec + 0.25f, sampleRate, isPerc: false);
+            _ = NativeDsp.RenderSf2Probe(sf2Path, [pendingCells[0].Program], pendingCells[0].Pitches[0], pendingCells[0].GateSec, pendingCells[0].GateSec + 0.25f, sampleRate, isPerc: false);
         }
 
         var sync = new object();
@@ -240,7 +241,7 @@ public static class GmBankCommand
                         GateSec = item.GateSec,
                         VelocityDyn = VelocityDyn,
                     };
-                    refs[k] = Sf2Probe.Render(sf2Path, progsArr, item.Pitches[k], item.GateSec, totalSec, sampleRate, isPerc: false);
+                    refs[k] = NativeDsp.RenderSf2Probe(sf2Path, progsArr, item.Pitches[k], item.GateSec, totalSec, sampleRate, isPerc: false);
                 }
 
                 var swCell = Stopwatch.StartNew();
@@ -454,7 +455,7 @@ public static class GmBankCommand
 
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                         "  [{0}/{1}] prog={2,3} ({3,-20}) {4,-4} {5,-5} seed=#{6,2} init={7:F4} best={8:F4} ({9:+0.0;-0.0;0.0}%) runs={10} cell_t={11:F2}s{12}",
-                        skipped + newlyComputed, totalRequested, item.Program, Truncate(item.ProgramName, 20), item.Reg, item.Dur,
+                        skipped + newlyComputed, totalRequested, item.Program, ToolHelpers.Truncate(item.ProgramName, 20), item.Reg, item.Dur,
                         bestSeedInstId, bestInitLoss, bestRunLoss, -impr, runs.Count, swCell.Elapsed.TotalSeconds, varInfo));
                 }
             });
@@ -590,7 +591,7 @@ public static class GmBankCommand
         sb.AppendLine();
         sb.AppendLine($"- **Ausgabe-JSON:** `{Path.GetFileName(jsonPath)}`");
         sb.AppendLine($"- **SoundFont:** `{bank.Metadata.Sf2FileName}` ({bank.Metadata.Sf2SizeBytes} Bytes, SHA-256(1MB+Size) = `{bank.Metadata.Sf2Sha256First1MbPlusSize}`)");
-        sb.AppendLine($"- **Modell / Rate / Effort / Budget / Restarts / Workers / Seed:** MOS {bank.Metadata.Model} | {bank.Metadata.SampleRate} Hz | {bank.Metadata.Effort ?? "(legacy)"} | {bank.Metadata.Iterations} iters | {Math.Max(1, bank.Metadata.Restarts)} restarts | {Math.Max(1, bank.Metadata.Workers)} workers | `{bank.Metadata.SeedMode}`");
+        sb.AppendLine($"- **Modell / Rate / Effort / Budget / Restarts / Workers / Seed:** MOS {bank.Metadata.Model} | {bank.Metadata.SampleRate} Hz | {bank.Metadata.Effort ?? "(default)"} | {bank.Metadata.Iterations} iters | {Math.Max(1, bank.Metadata.Restarts)} restarts | {Math.Max(1, bank.Metadata.Workers)} workers | `{bank.Metadata.SeedMode}`");
         sb.AppendLine($"- **Native DSP / Tool:** v{bank.Metadata.NativeDspVersion} | {bank.Metadata.ToolVersion}");
         sb.AppendLine($"- **Zellen:** {cells.Count} in Bank (dieser Lauf: {newlyComputed} neu berechnet, {skipped} per `--resume` übersprungen, {totalRequested} angefordert{(stoppedByTimeLimit ? ", durch `--limit-minutes` gestoppt" : "")})");
         double cellsPerMin = elapsed.TotalMinutes > 0 && newlyComputed > 0 ? newlyComputed / elapsed.TotalMinutes : 0.0;
@@ -679,17 +680,5 @@ public static class GmBankCommand
             return $"ChipForge.Tools/{info}";
         var ver = asm.GetName().Version?.ToString() ?? "1.0.0";
         return $"ChipForge.Tools/{ver}";
-    }
-
-    private static string Truncate(string s, int max) =>
-        s.Length <= max ? s : s[..(max - 1)] + ".";
-
-    private static string SanitizeFileName(string name)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var sb = new StringBuilder(name.Length);
-        foreach (char c in name)
-            sb.Append(invalid.Contains(c) || c == ' ' ? '_' : c);
-        return sb.ToString();
     }
 }

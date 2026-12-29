@@ -1947,7 +1947,8 @@ public sealed partial class SidFontBuilderService : IDisposable
             if (float.IsFinite(t.Loss))
             {
                 if (t.Loss < oldBest) oldBest = t.Loss;
-                if (t.Loss > oldWorst) oldWorst = t.Loss;
+                float effectiveTierScore = MathF.Max(t.Loss, SidFontQualityGate.ComputeCompositeScore(t));
+                if (effectiveTierScore > oldWorst) oldWorst = effectiveTierScore;
             }
             if (t.IsInherited && t.SourceMultispeed != targetMultispeed)
                 hasInheritedTier = true;

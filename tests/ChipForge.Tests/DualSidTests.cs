@@ -262,8 +262,33 @@ public class DualSidTests
         Assert.DoesNotContain(res.SoundingEvents!, s => s.Pitch == 76 && s.Ch == 2);
     }
 
-    private sealed class StubAutotuneHook(AutotuneResult result) : IAutotuneHook
+    [Fact]
+    public void PolyMode_SameTrackOverlappingPitches_SpillToIdleVoicesBeforeStealing()
     {
-        public AutotuneResult AutotuneSongInstruments(AutotuneRequest request) => result;
+        var cache = new AutotuneResult
+        {
+            Sections = [(0, 20)],
+            ChipAffinityMap = new Dictionary<(int SecId, string ProgKey), int>
+            {
+                [(0, "46")] = 0, // Orchestral Harp pinned to chip 0 (voices 0..2); chip 1 (voices 3..5) is idle
+            },
+        };
+        var events = new List<QuantizedEvent>
+        {
+            new() { Id = 1, Trk = 0, R0 = 0, R1 = 16, Pitch = 60, Prog = 46, Progs = [46], PrefCh = 0, Prio = 8, Dyn = 1.0 },
+            new() { Id = 2, Trk = 0, R0 = 2, R1 = 16, Pitch = 64, Prog = 46, Progs = [46], PrefCh = 0, Prio = 8, Dyn = 1.0 },
+            new() { Id = 3, Trk = 0, R0 = 4, R1 = 16, Pitch = 67, Prog = 46, Progs = [46], PrefCh = 0, Prio = 8, Dyn = 1.0 },
+            new() { Id = 4, Trk = 0, R0 = 6, R1 = 16, Pitch = 72, Prog = 46, Progs = [46], PrefCh = 0, Prio = 8, Dyn = 1.0 },
+        };
+
+        var res = ChannelAllocator.AllocateChannels(
+            events, totalRows: 20, autotune: true, autotuneHook: new StubAutotuneHook(cache),
+            numSids: 2, voiceAlloc: "poly", layering: false, reverb: false, returnSounding: true);
+
+        var placed = res.SoundingEvents!.Where(s => s.Prog == 46).OrderBy(s => s.R0).ToList();
+        Assert.Equal(4, placed.Count);
+        Assert.Equal(4, placed.Select(s => s.Ch).Distinct().Count());
+        Assert.Contains(placed, s => s.Ch >= 3);
+        Assert.All(placed.Take(3), s => Assert.True(s.R1 >= 8, $"Expected note pitch {s.Pitch} not to be truncated before row 8 (actual R1={s.R1})."));
     }
 }

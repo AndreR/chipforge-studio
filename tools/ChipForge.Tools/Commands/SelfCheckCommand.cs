@@ -31,13 +31,13 @@ public static class SelfCheckCommand
             Console.WriteLine(InstrumentGenomes.FormatGenomeSummary(ins, g, f, approx, notes));
 
             float[] wav = Synth.Render(g, f, 60, 0.70f, 0.8f, sampleRate, is6581, multispeed: 1);
-            var (rms, peak) = Wav.ComputeStats(wav);
+            var (rms, peak) = WavCodec.ComputeStats(wav);
             Console.WriteLine($"     -> Synth(pitch=60, gate=0.70s, dyn=0.8): len={wav.Length}, rms={rms:F4}, peak={peak:F4}");
 
             if (!string.IsNullOrWhiteSpace(wavDir))
             {
                 string wavPath = Path.Combine(wavDir, $"inst_{id:D2}.wav");
-                Wav.Write16(wavPath, wav, (int)sampleRate);
+                WavCodec.WriteMonoPcm16(wavPath, sampleRate, wav);
             }
         }
 

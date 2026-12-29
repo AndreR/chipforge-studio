@@ -178,7 +178,8 @@ internal sealed class SingleInstanceCoordinator : IDisposable
         {
             if (_serverTask is not null || Volatile.Read(ref _disposed) != 0)
                 return;
-            _serverTask = Task.Run(() => RunServerLoopAsync(_cts.Token));
+            CancellationToken ct = _cts.Token;
+            _serverTask = Task.Run(() => RunServerLoopAsync(ct));
         }
     }
 
@@ -270,14 +271,29 @@ internal sealed class SingleInstanceCoordinator : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        _cts.Cancel();
-        try
+        Task? serverTask;
+        lock (_handlerLock)
         {
-            _serverTask?.Wait(millisecondsTimeout: 500);
+            _cts.Cancel();
+            serverTask = _serverTask;
         }
-        catch
+
+        if (serverTask is { IsCompleted: false })
         {
-            // Ignore shutdown faults from background listener.
+            _ = serverTask.ContinueWith(
+                static (t, state) =>
+                {
+                    _ = t.Exception;
+                    ((CancellationTokenSource)state!).Dispose();
+                },
+                _cts,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+        else
+        {
+            _cts.Dispose();
         }
 
         try
@@ -290,6 +306,5 @@ internal sealed class SingleInstanceCoordinator : IDisposable
         }
 
         _mutex.Dispose();
-        _cts.Dispose();
     }
 }

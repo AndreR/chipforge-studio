@@ -352,7 +352,7 @@ public sealed partial class MainViewModel : ObservableObject
         if (!AutoCreateBlankSongOnLaunch || Session.HasActiveSong || Session.IsBatch)
             return;
         await Tracker.CreateNewStandaloneSongAsync();
-        if (!_settings.Workspace.HasValue)
+        if (string.IsNullOrWhiteSpace(_settings.Workspace))
             ActiveWorkspace = Workspace.Tracker;
     }
 
@@ -735,7 +735,8 @@ public sealed partial class MainViewModel : ObservableObject
                 ApplyLanguageIndex();
                 SettingsStore.ApplyTo(s, Session);
                 if (!string.IsNullOrWhiteSpace(s.Theme)) ThemeMode = s.Theme!;
-                if (s.Workspace is >= 0 and <= 7) ActiveWorkspace = (Workspace)s.Workspace.Value;
+                if (Enum.TryParse<Workspace>(s.Workspace, ignoreCase: true, out var ws) && Enum.IsDefined(ws))
+                    ActiveWorkspace = ws;
                 if (s.ConsoleOpen is bool co) ConsoleOpen = co;
                 if (s.ConsoleHeight is double ch and >= 80 and <= 900) ConsoleHeight = ch;
                 if (s.MonitorOpen is bool mo) MonitorOpen = mo;
@@ -808,7 +809,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         SettingsStore.CaptureFrom(Session, _settings);
         _settings.Theme = ThemeMode;
-        _settings.Workspace = (int)ActiveWorkspace;
+        _settings.Workspace = ActiveWorkspace.ToString();
         _settings.ConsoleOpen = ConsoleOpen;
         _settings.ConsoleHeight = Math.Round(ConsoleHeight);
         _settings.MonitorOpen = MonitorOpen;

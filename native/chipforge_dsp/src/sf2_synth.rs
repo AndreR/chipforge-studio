@@ -1,13 +1,55 @@
 use once_cell::sync::Lazy;
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
-use std::collections::HashMap;
+use std::borrow::Borrow;
 use std::f32::consts::TAU;
 use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-static SF2_CACHE: Lazy<Mutex<HashMap<String, Arc<SoundFont>>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+const SF2_CACHE_CAPACITY: usize = 4;
+
+struct LruCache<K, V> {
+    entries: Vec<(K, V)>,
+    capacity: usize,
+}
+
+impl<K: Eq, V: Clone> LruCache<K, V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: Vec::with_capacity(capacity),
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn get<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Eq + ?Sized,
+    {
+        let idx = self.entries.iter().position(|(k, _)| k.borrow() == key)?;
+        if idx + 1 < self.entries.len() {
+            self.entries[idx..].rotate_left(1);
+        }
+        self.entries.last().map(|(_, v)| v.clone())
+    }
+
+    fn insert(&mut self, key: K, val: V) -> V {
+        if let Some(idx) = self.entries.iter().position(|(k, _)| k == &key) {
+            if idx + 1 < self.entries.len() {
+                self.entries[idx..].rotate_left(1);
+            }
+            return self.entries.last().map(|(_, v)| v.clone()).unwrap_or(val);
+        }
+        while self.entries.len() >= self.capacity {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, val.clone()));
+        val
+    }
+}
+
+static SF2_CACHE: Lazy<Mutex<LruCache<String, Arc<SoundFont>>>> =
+    Lazy::new(|| Mutex::new(LruCache::new(SF2_CACHE_CAPACITY)));
 
 const MAX_PROBE_SEC: f32 = 600.0;
 
@@ -27,7 +69,8 @@ pub(crate) fn sanitize_probe_durations(gate_sec: f32, total_sec: f32, sr: u32) -
     (total_samples, gate_samples)
 }
 
-/// Loads and caches a SoundFont2 file by canonical path so each `.sf2` is parsed only once.
+/// Loads and caches a SoundFont2 file by canonical path in a bounded LRU cache (`capacity = 4`)
+/// so active SoundFonts are reused without retaining arbitrary historical files forever.
 pub fn load_soundfont_cached(sf2_path: &str) -> Result<Arc<SoundFont>, String> {
     let trimmed = sf2_path.trim();
     if trimmed.is_empty() {
@@ -38,11 +81,11 @@ pub fn load_soundfont_cached(sf2_path: &str) -> Result<Arc<SoundFont>, String> {
         .unwrap_or_else(|_| trimmed.to_string());
 
     {
-        let cache = SF2_CACHE
+        let mut cache = SF2_CACHE
             .lock()
             .map_err(|_| "SF2 cache mutex poisoned".to_string())?;
-        if let Some(sf2) = cache.get(&canonical) {
-            return Ok(Arc::clone(sf2));
+        if let Some(sf2) = cache.get(canonical.as_str()) {
+            return Ok(sf2);
         }
     }
 
@@ -56,8 +99,7 @@ pub fn load_soundfont_cached(sf2_path: &str) -> Result<Arc<SoundFont>, String> {
     let mut cache = SF2_CACHE
         .lock()
         .map_err(|_| "SF2 cache mutex poisoned".to_string())?;
-    let entry = cache.entry(canonical).or_insert_with(|| Arc::clone(&sf2));
-    Ok(Arc::clone(entry))
+    Ok(cache.insert(canonical, sf2))
 }
 
 /// Inspects a bank-0 GM preset in `sf2_path` and returns its effective playable MIDI key range
@@ -282,28 +324,60 @@ pub fn get_sf2_drum_note_hash(
     Ok(if h == 0 { 1 } else { h })
 }
 
-/// Renders a single probe note (or layered programs) using `rustysynth` with default MIDI velocity
-/// (96 melodic / 100 percussion).
-pub fn render_sf2_probe(
-    sf2_path: &str,
-    progs: &[i32],
-    midi_pitch: i32,
-    gate_sec: f32,
-    total_sec: f32,
-    sample_rate: u32,
-    is_perc: bool,
-) -> Result<Vec<f32>, String> {
-    let default_vel = if is_perc { 100 } else { 96 };
-    render_sf2_probe_with_vel(
-        sf2_path,
-        progs,
-        midi_pitch,
-        gate_sec,
-        total_sec,
-        sample_rate,
-        is_perc,
-        default_vel,
-    )
+/// Configuration for rendering a single SF2 probe note (or layered GM programs).
+#[derive(Clone, Copy, Debug)]
+pub struct ProbeRenderRequest<'a> {
+    pub sf2_path: &'a str,
+    pub progs: &'a [i32],
+    pub midi_pitch: i32,
+    pub gate_sec: f32,
+    pub total_sec: f32,
+    pub sample_rate: u32,
+    pub is_perc: bool,
+    pub velocity: u8,
+    pub cc7: u8,
+    pub cc11: u8,
+    pub normalize_peak: bool,
+}
+
+impl<'a> ProbeRenderRequest<'a> {
+    /// Builds a peak-normalized (`0.85`) probe request with default GM velocity
+    /// (`96` melodic / `100` percussion), `CC7 = 100`, and `CC11 = 127`.
+    pub fn normalized(
+        sf2_path: &'a str,
+        progs: &'a [i32],
+        midi_pitch: i32,
+        gate_sec: f32,
+        total_sec: f32,
+        sample_rate: u32,
+        is_perc: bool,
+    ) -> Self {
+        Self {
+            sf2_path,
+            progs,
+            midi_pitch,
+            gate_sec,
+            total_sec,
+            sample_rate,
+            is_perc,
+            velocity: if is_perc { 100 } else { 96 },
+            cc7: 100,
+            cc11: 127,
+            normalize_peak: true,
+        }
+    }
+}
+
+/// Configuration for rendering a multi-layer SF2 combo probe (`Sf2MixLayer` stack).
+#[derive(Clone, Copy, Debug)]
+pub struct ComboProbeRenderRequest<'a> {
+    pub sf2_path: &'a str,
+    pub layers: &'a [Sf2MixLayer],
+    pub midi_pitch: i32,
+    pub gate_sec: f32,
+    pub total_sec: f32,
+    pub sample_rate: u32,
+    pub velocity: u8,
 }
 
 #[repr(C)]
@@ -343,36 +417,23 @@ fn peak_normalize_mono(mono: &mut [f32], target_peak: f32) {
     }
 }
 
-/// Internal SF2 single-note renderer with explicit MIDI velocity, CC7, CC11, and optional 0.85 peak normalization.
-#[allow(clippy::too_many_arguments)]
-fn render_sf2_probe_core(
-    sf2_path: &str,
-    progs: &[i32],
-    midi_pitch: i32,
-    gate_sec: f32,
-    total_sec: f32,
-    sample_rate: u32,
-    is_perc: bool,
-    velocity: u8,
-    cc7: u8,
-    cc11: u8,
-    normalize_peak: bool,
-) -> Result<Vec<f32>, String> {
-    let sf2 = load_soundfont_cached(sf2_path)?;
-    let sr = sample_rate.max(8000);
+/// Renders a single SF2 probe note (or layered GM programs) using `rustysynth` according to `req`.
+pub fn render_sf2_probe(req: &ProbeRenderRequest<'_>) -> Result<Vec<f32>, String> {
+    let sf2 = load_soundfont_cached(req.sf2_path)?;
+    let sr = req.sample_rate.max(8000);
     let mut settings = SynthesizerSettings::new(sr as i32);
     settings.enable_reverb_and_chorus = false;
 
     let mut synth = Synthesizer::new(&sf2, &settings)
         .map_err(|e| format!("Failed to create rustysynth Synthesizer: {}", e))?;
 
-    let (total_samples, gate_samples) = sanitize_probe_durations(gate_sec, total_sec, sr);
+    let (total_samples, gate_samples) = sanitize_probe_durations(req.gate_sec, req.total_sec, sr);
     let tail_samples = total_samples.saturating_sub(gate_samples);
 
-    let pitch = midi_pitch.clamp(0, 127);
-    let vel = velocity.clamp(1, 127) as i32;
-    let cc7_i32 = cc7.min(127) as i32;
-    let cc11_i32 = cc11.min(127) as i32;
+    let pitch = req.midi_pitch.clamp(0, 127);
+    let vel = req.velocity.clamp(1, 127) as i32;
+    let cc7_i32 = req.cc7.min(127) as i32;
+    let cc11_i32 = req.cc11.min(127) as i32;
     let mut active_channels: Vec<i32> = Vec::new();
 
     let apply_ccs = |s: &mut Synthesizer, ch: i32| {
@@ -384,8 +445,8 @@ fn render_sf2_probe_core(
         }
     };
 
-    if is_perc {
-        if let Some(&kit_prog) = progs.first() {
+    if req.is_perc {
+        if let Some(&kit_prog) = req.progs.first() {
             let p_clamped = kit_prog.clamp(0, 127);
             if p_clamped > 0 {
                 synth.process_midi_message(9, 0xC0, p_clamped, 0);
@@ -394,13 +455,13 @@ fn render_sf2_probe_core(
         apply_ccs(&mut synth, 9);
         synth.note_on(9, pitch, vel);
         active_channels.push(9);
-    } else if progs.is_empty() {
+    } else if req.progs.is_empty() {
         synth.process_midi_message(0, 0xC0, 0, 0);
         apply_ccs(&mut synth, 0);
         synth.note_on(0, pitch, vel);
         active_channels.push(0);
     } else {
-        for (idx, &prog) in progs.iter().enumerate() {
+        for (idx, &prog) in req.progs.iter().enumerate() {
             let ch = if idx >= 9 { idx + 1 } else { idx };
             if ch >= 16 {
                 break;
@@ -434,7 +495,7 @@ fn render_sf2_probe_core(
         mono[i] = 0.5 * (left[i] + right[i]);
     }
 
-    if normalize_peak {
+    if req.normalize_peak {
         // Peak-normalize non-silent SF2 probe renders (`peak > 1e-5`) to 0.85 so quiet presets
         // (e.g. MuseScore Piano ~ -51 dB) stay well above loss floors and match A/B WAV loudness.
         peak_normalize_mono(&mut mono, 0.85);
@@ -443,84 +504,39 @@ fn render_sf2_probe_core(
     Ok(mono)
 }
 
-/// Renders a single probe note (or layered programs) using `rustysynth` with explicit MIDI velocity (`1..=127`).
-#[allow(clippy::too_many_arguments)]
-pub fn render_sf2_probe_with_vel(
-    sf2_path: &str,
-    progs: &[i32],
-    midi_pitch: i32,
-    gate_sec: f32,
-    total_sec: f32,
-    sample_rate: u32,
-    is_perc: bool,
-    velocity: u8,
-) -> Result<Vec<f32>, String> {
-    render_sf2_probe_core(
-        sf2_path, progs, midi_pitch, gate_sec, total_sec, sample_rate, is_perc, velocity, 100, 127, true,
-    )
-}
-
-/// Renders an UNNORMALIZED single probe note with explicit MIDI velocity, CC7 (Channel Volume),
-/// and CC11 (Expression) to preserve true SoundFont preset loudness for song-mix calibration.
-#[allow(clippy::too_many_arguments)]
-pub fn render_sf2_probe_raw(
-    sf2_path: &str,
-    progs: &[i32],
-    midi_pitch: i32,
-    gate_sec: f32,
-    total_sec: f32,
-    sample_rate: u32,
-    is_perc: bool,
-    velocity: u8,
-    cc7: u8,
-    cc11: u8,
-) -> Result<Vec<f32>, String> {
-    render_sf2_probe_core(
-        sf2_path, progs, midi_pitch, gate_sec, total_sec, sample_rate, is_perc, velocity, cc7, cc11, false,
-    )
-}
-
 /// Renders a multi-layer SF2 combo probe by synthesizing each `Sf2MixLayer` on an isolated
 /// `Synthesizer` instance (avoiding channel/bank collisions across >16 layers or drum channel 9),
 /// scaling each mono mix by `layer.gain.max(0.0)`, summing, and peak-normalizing to `0.85`.
-#[allow(clippy::too_many_arguments)]
-pub fn render_sf2_combo_probe(
-    sf2_path: &str,
-    layers: &[Sf2MixLayer],
-    midi_pitch: i32,
-    gate_sec: f32,
-    total_sec: f32,
-    sample_rate: u32,
-    velocity: u8,
-) -> Result<Vec<f32>, String> {
-    let sf2 = load_soundfont_cached(sf2_path)?;
-    if layers.is_empty() {
-        return render_sf2_probe_with_vel(
-            sf2_path,
+pub fn render_sf2_combo_probe(req: &ComboProbeRenderRequest<'_>) -> Result<Vec<f32>, String> {
+    let sf2 = load_soundfont_cached(req.sf2_path)?;
+    if req.layers.is_empty() {
+        let mut fallback = ProbeRenderRequest::normalized(
+            req.sf2_path,
             &[0],
-            midi_pitch,
-            gate_sec,
-            total_sec,
-            sample_rate,
+            req.midi_pitch,
+            req.gate_sec,
+            req.total_sec,
+            req.sample_rate,
             false,
-            velocity,
         );
+        fallback.velocity = req.velocity;
+        return render_sf2_probe(&fallback);
     }
 
-    let sr = sample_rate.max(8000);
+    let sr = req.sample_rate.max(8000);
     let mut settings = SynthesizerSettings::new(sr as i32);
     settings.enable_reverb_and_chorus = false;
 
-    let (total_samples, gate_samples) = sanitize_probe_durations(gate_sec, total_sec, sr);
+    let (total_samples, gate_samples) = sanitize_probe_durations(req.gate_sec, req.total_sec, sr);
     let tail_samples = total_samples.saturating_sub(gate_samples);
-    let vel = velocity.clamp(1, 127) as i32;
+    let vel = req.velocity.clamp(1, 127) as i32;
 
     let mut mono = vec![0.0f32; total_samples];
     let mut left = vec![0.0f32; total_samples];
     let mut right = vec![0.0f32; total_samples];
 
-    for layer in layers {
-        let (bank, prog, gain, pitch) = sanitize_mix_layer(layer, midi_pitch);
+    for layer in req.layers {
+        let (bank, prog, gain, pitch) = sanitize_mix_layer(layer, req.midi_pitch);
         if gain <= 0.0 {
             continue;
         }
@@ -692,6 +708,176 @@ pub fn render_fallback_probe(
 }
 
 #[cfg(test)]
+pub(crate) struct TempSf2File {
+    pub(crate) path: std::path::PathBuf,
+}
+
+#[cfg(test)]
+impl TempSf2File {
+    pub(crate) fn new(tag: &str) -> Self {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "cf_test_{tag}_{}_{}.sf2",
+            std::process::id(),
+            id
+        ));
+        std::fs::write(&path, build_minimal_test_sf2_bytes()).expect("write minimal test SF2");
+        Self { path }
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        self.path.to_str().expect("temp SF2 path must be valid UTF-8")
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempSf2File {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn build_minimal_test_sf2_bytes() -> Vec<u8> {
+    fn push_chunk(dst: &mut Vec<u8>, id: &[u8; 4], payload: &[u8]) {
+        dst.extend_from_slice(id);
+        dst.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        dst.extend_from_slice(payload);
+        if payload.len() % 2 != 0 {
+            dst.push(0);
+        }
+    }
+    fn push_list(dst: &mut Vec<u8>, list_type: &[u8; 4], body: &[u8]) {
+        let mut payload = Vec::with_capacity(4 + body.len());
+        payload.extend_from_slice(list_type);
+        payload.extend_from_slice(body);
+        push_chunk(dst, b"LIST", &payload);
+    }
+    fn fixed_name(s: &str) -> [u8; 20] {
+        let mut out = [0u8; 20];
+        let b = s.as_bytes();
+        let n = b.len().min(19);
+        out[..n].copy_from_slice(&b[..n]);
+        out
+    }
+
+    // INFO list
+    let mut info = Vec::new();
+    push_chunk(&mut info, b"ifil", &[2, 0, 1, 0]);
+    push_chunk(&mut info, b"isng", b"EMU8000\0");
+    push_chunk(&mut info, b"INAM", b"TestSF2\0");
+
+    // sdta list: 200-sample 440 Hz sine wave at ~22050 Hz (50 samples/period -> 4 exact periods)
+    let n_samp = 200usize;
+    let mut smpl = Vec::with_capacity((n_samp + 46) * 2);
+    for i in 0..n_samp {
+        let v = ((i as f64 / 50.0) * std::f64::consts::TAU).sin();
+        let s16 = (v * 16000.0).round() as i16;
+        smpl.extend_from_slice(&s16.to_le_bytes());
+    }
+    for _ in 0..46 {
+        smpl.extend_from_slice(&0i16.to_le_bytes());
+    }
+    let mut sdta = Vec::new();
+    push_chunk(&mut sdta, b"smpl", &smpl);
+
+    // pdta list: bank 0 presets 0 (Piano, full range), 40 (Violin, 55..=96), 42 (Cello, 36..=76)
+    let mut phdr = Vec::new();
+    let push_phdr = |dst: &mut Vec<u8>, name: &str, preset: u16, bank: u16, bag: u16| {
+        dst.extend_from_slice(&fixed_name(name));
+        dst.extend_from_slice(&preset.to_le_bytes());
+        dst.extend_from_slice(&bank.to_le_bytes());
+        dst.extend_from_slice(&bag.to_le_bytes());
+        dst.extend_from_slice(&[0u8; 12]);
+    };
+    push_phdr(&mut phdr, "TestPiano", 0, 0, 0);
+    push_phdr(&mut phdr, "TestViolin", 40, 0, 1);
+    push_phdr(&mut phdr, "TestCello", 42, 0, 2);
+    push_phdr(&mut phdr, "EOP", 0, 0, 3);
+
+    let mut pbag = Vec::new();
+    for gen_idx in [0u16, 1, 3, 5] {
+        pbag.extend_from_slice(&gen_idx.to_le_bytes());
+        pbag.extend_from_slice(&0u16.to_le_bytes());
+    }
+
+    let pmod = [0u8; 10];
+
+    let mut pgen = Vec::new();
+    let push_gen = |dst: &mut Vec<u8>, oper: u16, amount: u16| {
+        dst.extend_from_slice(&oper.to_le_bytes());
+        dst.extend_from_slice(&amount.to_le_bytes());
+    };
+    // Preset 0: instrument 0
+    push_gen(&mut pgen, 41, 0);
+    // Preset 40: keyRange 55..=96 + instrument 0
+    push_gen(&mut pgen, 43, 55u16 | (96u16 << 8));
+    push_gen(&mut pgen, 41, 0);
+    // Preset 42: keyRange 36..=76 + instrument 0
+    push_gen(&mut pgen, 43, 36u16 | (76u16 << 8));
+    push_gen(&mut pgen, 41, 0);
+    // Terminal pgen
+    pgen.extend_from_slice(&[0u8; 4]);
+
+    let mut inst = Vec::new();
+    inst.extend_from_slice(&fixed_name("TestInst"));
+    inst.extend_from_slice(&0u16.to_le_bytes());
+    inst.extend_from_slice(&fixed_name("EOI"));
+    inst.extend_from_slice(&1u16.to_le_bytes());
+
+    let mut ibag = Vec::new();
+    ibag.extend_from_slice(&0u16.to_le_bytes());
+    ibag.extend_from_slice(&0u16.to_le_bytes());
+    ibag.extend_from_slice(&3u16.to_le_bytes());
+    ibag.extend_from_slice(&0u16.to_le_bytes());
+
+    let imod = [0u8; 10];
+
+    let mut igen = Vec::new();
+    push_gen(&mut igen, 54, 1); // sampleModes = loop continuously
+    push_gen(&mut igen, 58, 69); // overridingRootKey = 69
+    push_gen(&mut igen, 53, 0); // sampleID = 0
+    igen.extend_from_slice(&[0u8; 4]);
+
+    let mut shdr = Vec::new();
+    shdr.extend_from_slice(&fixed_name("Sine"));
+    shdr.extend_from_slice(&0u32.to_le_bytes()); // start
+    shdr.extend_from_slice(&(n_samp as u32).to_le_bytes()); // end
+    shdr.extend_from_slice(&0u32.to_le_bytes()); // startLoop
+    shdr.extend_from_slice(&(n_samp as u32).to_le_bytes()); // endLoop
+    shdr.extend_from_slice(&22050u32.to_le_bytes()); // sampleRate
+    shdr.push(69u8); // origPitch
+    shdr.push(0u8); // pitchCorrection
+    shdr.extend_from_slice(&0u16.to_le_bytes()); // sampleLink
+    shdr.extend_from_slice(&1u16.to_le_bytes()); // monoSample
+    shdr.extend_from_slice(&[0u8; 46]); // EOS
+
+    let mut pdta = Vec::new();
+    push_chunk(&mut pdta, b"phdr", &phdr);
+    push_chunk(&mut pdta, b"pbag", &pbag);
+    push_chunk(&mut pdta, b"pmod", &pmod);
+    push_chunk(&mut pdta, b"pgen", &pgen);
+    push_chunk(&mut pdta, b"inst", &inst);
+    push_chunk(&mut pdta, b"ibag", &ibag);
+    push_chunk(&mut pdta, b"imod", &imod);
+    push_chunk(&mut pdta, b"igen", &igen);
+    push_chunk(&mut pdta, b"shdr", &shdr);
+
+    let mut body = Vec::new();
+    body.extend_from_slice(b"sfbk");
+    push_list(&mut body, b"INFO", &info);
+    push_list(&mut body, b"sdta", &sdta);
+    push_list(&mut body, b"pdta", &pdta);
+
+    let mut riff = Vec::with_capacity(8 + body.len());
+    riff.extend_from_slice(b"RIFF");
+    riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    riff.extend_from_slice(&body);
+    riff
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -709,8 +895,34 @@ mod tests {
     }
 
     #[test]
+    fn sf2_lru_cache_bounds_capacity_and_evicts_lru() {
+        let mut cache = LruCache::new(3);
+        assert_eq!(cache.insert("a".to_string(), 1usize), 1);
+        assert_eq!(cache.insert("b".to_string(), 2usize), 2);
+        assert_eq!(cache.insert("c".to_string(), 3usize), 3);
+        // Accessing "a" promotes it to MRU, making "b" the LRU entry.
+        assert_eq!(cache.get("a"), Some(1));
+        // Inserting "d" must evict "b", keeping "a", "c", "d".
+        assert_eq!(cache.insert("d".to_string(), 4usize), 4);
+        assert_eq!(cache.get("b"), None);
+        assert_eq!(cache.get("a"), Some(1));
+        assert_eq!(cache.get("c"), Some(3));
+        assert_eq!(cache.get("d"), Some(4));
+        assert_eq!(SF2_CACHE_CAPACITY, 4);
+    }
+
+    #[test]
     fn missing_sf2_returns_err() {
-        let res = render_sf2_probe("nonexistent_font_12345.sf2", &[0], 60, 0.25, 0.40, 22050, false);
+        let req = ProbeRenderRequest::normalized(
+            "nonexistent_font_12345.sf2",
+            &[0],
+            60,
+            0.25,
+            0.40,
+            22050,
+            false,
+        );
+        let res = render_sf2_probe(&req);
         assert!(res.is_err());
     }
 
@@ -750,25 +962,32 @@ mod tests {
         );
         assert_eq!(valid, (1, 48, 0.6, 48));
 
-        // 2. Empty-layer fallback / missing SF2 error parity with render_sf2_probe_with_vel
-        let empty_err =
-            render_sf2_combo_probe("nonexistent_font_12345.sf2", &[], 60, 0.25, 0.40, 22050, 96);
+        // 2. Empty-layer fallback / missing SF2 error parity with ProbeRenderRequest
+        let empty_err = render_sf2_combo_probe(&ComboProbeRenderRequest {
+            sf2_path: "nonexistent_font_12345.sf2",
+            layers: &[],
+            midi_pitch: 60,
+            gate_sec: 0.25,
+            total_sec: 0.40,
+            sample_rate: 22050,
+            velocity: 96,
+        });
         assert!(empty_err.is_err());
 
-        let layered_err = render_sf2_combo_probe(
-            "nonexistent_font_12345.sf2",
-            &[Sf2MixLayer {
+        let layered_err = render_sf2_combo_probe(&ComboProbeRenderRequest {
+            sf2_path: "nonexistent_font_12345.sf2",
+            layers: &[Sf2MixLayer {
                 bank: 0,
                 prog: 0,
                 gain: 1.0,
                 transpose: 0,
             }],
-            60,
-            0.25,
-            0.40,
-            22050,
-            96,
-        );
+            midi_pitch: 60,
+            gate_sec: 0.25,
+            total_sec: 0.40,
+            sample_rate: 22050,
+            velocity: 96,
+        });
         assert!(layered_err.is_err());
 
         // 3. Peak-normalization to 0.85 for active signals, untouched below 1e-5 floor
@@ -787,20 +1006,20 @@ mod tests {
     fn get_sf2_program_keyrange_handles_missing_and_musescore_presets() {
         assert!(get_sf2_program_keyrange("nonexistent_font_12345.sf2", 40).is_err());
 
-        let ms_path = r"C:\C64\SoundFonts\MuseScore_General.sf2";
-        if Path::new(ms_path).exists() {
-            let (v_min, v_max) =
-                get_sf2_program_keyrange(ms_path, 40).expect("Violin GM 40 keyrange");
-            assert!(v_min >= 50, "Expected Violin min_key >= 50, got {}", v_min);
-            assert!(v_max >= v_min + 12 && v_max <= 103);
+        let tmp_sf2 = TempSf2File::new("keyrange");
+        let sf2_path = tmp_sf2.as_str();
 
-            let (c_min, c_max) =
-                get_sf2_program_keyrange(ms_path, 42).expect("Cello GM 42 keyrange");
-            assert!(c_min <= 42, "Expected Cello min_key <= 42, got {}", c_min);
-            assert!(c_max >= c_min + 12 && c_max <= 103);
+        let (v_min, v_max) =
+            get_sf2_program_keyrange(sf2_path, 40).expect("Violin GM 40 keyrange");
+        assert!(v_min >= 50, "Expected Violin min_key >= 50, got {}", v_min);
+        assert!(v_max >= v_min + 12 && v_max <= 103);
 
-            let fallback = get_sf2_program_keyrange(ms_path, 999).expect("Fallback keyrange");
-            assert_eq!(fallback, (36, 84));
-        }
+        let (c_min, c_max) =
+            get_sf2_program_keyrange(sf2_path, 42).expect("Cello GM 42 keyrange");
+        assert!(c_min <= 42, "Expected Cello min_key <= 42, got {}", c_min);
+        assert!(c_max >= c_min + 12 && c_max <= 103);
+
+        let fallback = get_sf2_program_keyrange(sf2_path, 999).expect("Fallback keyrange");
+        assert_eq!(fallback, (36, 84));
     }
 }

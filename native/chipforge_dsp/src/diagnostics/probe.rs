@@ -1,4 +1,4 @@
-use crate::audio_player::{MidiPreviewCtrl, MidiPreviewNote};
+use crate::audio_player::{MidiPreviewCtrl, MidiPreviewNote, TrackerSongSlices};
 use crate::diagnostics::ab_compare::{chroma_cosine, compute_chroma_75ms_at};
 use crate::diagnostics::capture::{
     capture_ab_bundle, capture_sng_bundle, DiagCaptureConfig, DiagRefBundle, DiagSidBundle,
@@ -711,102 +711,49 @@ pub fn compute_reg_frames_calibration_stats(
     Ok((pcts(&mut sharp), pcts(&mut prom), pcts(&mut rough)))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn run_sng_or_ab_slice_probe(
-    num_sids: u32,
-    chip_is_6581: &[bool],
-    multispeed: i32,
-    muted_voice_mask: u16,
-    total_rows: usize,
-    row_times: &[f64],
-    rows: &[crate::audio_player::NativeTrackerPreviewRow],
-    insts: &[crate::audio_player::NativeTrackerPreviewInst],
-    wt_l: &[u8],
-    wt_r: &[u8],
-    pt_l: &[u8],
-    pt_r: &[u8],
-    ft_l: &[u8],
-    ft_r: &[u8],
-    st_l: &[u8],
-    st_r: &[u8],
-    is_ntsc: bool,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SliceProbeWindow {
+    pub start_sec: f32,
+    pub end_sec: f32,
+    pub num_cols: usize,
+    pub target_voice: i8,
+    pub target_channel: i8,
+}
+
+pub(crate) fn run_sng_or_ab_slice_probe(
+    song: &TrackerSongSlices<'_>,
     cfg: &DiagCaptureConfig,
     attrs: &[NativeTickAttribution],
     sf2_path: &str,
     notes: &[MidiPreviewNote],
     ctrls: &[MidiPreviewCtrl],
-    start_sec: f32,
-    end_sec: f32,
-    num_cols: usize,
-    target_voice: i8,
-    target_channel: i8,
+    window: SliceProbeWindow,
 ) -> Result<SliceProbeResult, String> {
     if !sf2_path.trim().is_empty() && !notes.is_empty() {
-        let bundle = capture_ab_bundle(
-            num_sids,
-            chip_is_6581,
-            multispeed,
-            muted_voice_mask,
-            total_rows,
-            row_times,
-            rows,
-            insts,
-            wt_l,
-            wt_r,
-            pt_l,
-            pt_r,
-            ft_l,
-            ft_r,
-            st_l,
-            st_r,
-            is_ntsc,
-            cfg,
-            sf2_path,
-            notes,
-            ctrls,
-        )?;
+        let bundle = capture_ab_bundle(song, cfg, sf2_path, notes, ctrls)?;
         Ok(build_sid_or_ab_slice_probe(
             &bundle.sid,
             bundle.reference.as_ref(),
             attrs,
-            total_rows,
-            start_sec,
-            end_sec,
-            num_cols,
-            target_voice,
-            target_channel,
+            song.total_rows,
+            window.start_sec,
+            window.end_sec,
+            window.num_cols,
+            window.target_voice,
+            window.target_channel,
         ))
     } else {
-        let sid = capture_sng_bundle(
-            num_sids,
-            chip_is_6581,
-            multispeed,
-            muted_voice_mask,
-            total_rows,
-            row_times,
-            rows,
-            insts,
-            wt_l,
-            wt_r,
-            pt_l,
-            pt_r,
-            ft_l,
-            ft_r,
-            st_l,
-            st_r,
-            is_ntsc,
-            cfg,
-        )?;
+        let sid = capture_sng_bundle(song, cfg)?;
         Ok(build_sid_or_ab_slice_probe(
             &sid,
             None,
             attrs,
-            total_rows,
-            start_sec,
-            end_sec,
-            num_cols,
-            target_voice,
-            target_channel,
+            song.total_rows,
+            window.start_sec,
+            window.end_sec,
+            window.num_cols,
+            window.target_voice,
+            window.target_channel,
         ))
     }
 }

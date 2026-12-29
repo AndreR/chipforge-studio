@@ -55,7 +55,13 @@ public abstract partial class WidgetBase : Control
         AffectsMeasure<WidgetBase>(FontSizeProperty, FontFamilyProperty);
     }
 
+    protected WidgetBase()
+    {
+        ActualThemeVariantChanged += (_, _) => InvalidateVisual();
+    }
+
     // ----------------------------------------------------------------- resolved brushes
+    internal CanvasThemePalette Palette => CanvasThemePalette.For(ActualThemeVariant);
     internal IBrush Accent => AccentBrush ?? FallbackAccent;
     internal IBrush Track => TrackBrush ?? FallbackTrack;
     internal IBrush TextFg => TextBrush ?? FallbackText;

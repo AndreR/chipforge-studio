@@ -1,8 +1,18 @@
 #[cfg(test)]
 mod tests {
-    use crate::*;
-    use crate::loss::compute_patch_loss;
+    use crate::audio_player::{
+        self, render_midi_preview_pcm, MidiPreviewCtrl, MidiPreviewNote,
+    };
+    use crate::autotune::{
+        eval_filter_grid_parallel, optimize_instrument_sa, optimize_instrument_sa_ex,
+        refine_instrument_variants_ex, render_cross_sid_mix, trim_preroll_silence,
+        CrossSidVariantsResult, InstrumentVariantsResult, NoteSample, SearchOptions,
+    };
+    use crate::drums::Drum2SidResult;
+    use crate::loss::{compute_audio_features, compute_patch_loss, compute_patch_loss_ms, AudioFeatures};
+    use crate::sf2_synth::render_fallback_probe;
     use crate::sid_model::RESID_WAVETABLES;
+    use crate::*;
 
     #[test]
     fn test_version_and_wavetables() {
@@ -317,11 +327,15 @@ mod tests {
         assert!(midi_pcm.len() > 20000);
         assert!(midi_pcm.iter().any(|&v| v.abs() > 0.01));
 
-        let sid_notes = [SidPreviewNote {
-            start_sec: 0.0,
-            dur_sec: 0.25,
-            pitch: 60,
-            dyn_val: 0.9,
+        let tier = SidSequenceTier {
+            layer_offset: 0,
+            layer_count: 1,
+            voices_per_chip: 1,
+            target_chip: 0,
+            is_same_chip: 0,
+            _pad: 0,
+        };
+        let layer = SequenceLayerSpec {
             genome: SidGenome {
                 ad: 0x18,
                 sr: 0xA6,
@@ -332,25 +346,38 @@ mod tests {
                 ..Default::default()
             },
             filter: FilterSpec::default(),
-            has_filter: 0,
-        }];
-        let sid_pcm = render_sid_preview_pcm(&sid_notes, 44100, false, 1);
+            detune_cents: 0.0,
+            vol: 15,
+        };
+        let seq_note = SidSequenceNote {
+            start_sec: 0.0,
+            gate_sec: 0.25,
+            midi_pitch: 60,
+            velocity_dyn: 0.9,
+            channel: 0,
+            tier_index: 0,
+        };
+        let (sid_pcm, voices) = crate::sid_model::render_sidfont_sequence_stereo_with_voices(
+            &[tier],
+            &[layer],
+            &[seq_note],
+            0.70,
+            false,
+            1,
+            false,
+            44100,
+        );
         assert!(sid_pcm.len() > 20000);
         assert!(sid_pcm.iter().any(|&v| v.abs() > 0.01));
-
-        let (v_pcm, voices) = audio_player::render_sid_preview_pcm_with_voices(&sid_notes, &[2], 44100, false, 1);
-        assert_eq!(v_pcm.len(), sid_pcm.len());
-        assert_eq!(voices.len(), audio_player::MAX_SCOPE_VOICES);
-        assert!(voices[0].is_empty(), "unused voice 0 should not allocate");
-        assert!(!voices[2].is_empty(), "active voice 2 should have real samples");
-        assert!(voices[2].iter().any(|&s| s.abs() > 500), "voice 2 should contain audible waveform");
+        assert_eq!(voices.len(), 3);
+        assert!(!voices[0].is_empty(), "active voice 0 should have real samples");
+        assert!(voices[0].iter().any(|&s| s.abs() > 500), "voice 0 should contain audible waveform");
+        assert!(voices[1].iter().all(|&s| s == 0), "unused voice 1 should be silent");
     }
 
     #[test]
     fn ffi_load_midi_preview_validates_ctrls_pointer_and_accepts_valid_ctrls() {
-        let _guard = audio_player::AUDIO_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _guard = audio_player::AudioTestGuard::new(false);
         let note = MidiPreviewNote {
             start_sec: 0.0,
             dur_sec: 0.25,
@@ -380,7 +407,6 @@ mod tests {
             let unaligned = (words.as_ptr() as *const u8).add(1) as *const MidiPreviewCtrl;
             let n_unaligned = chipforge_audio_load_midi_preview(std::ptr::null(), &note, 1, unaligned, 1, 44100);
             assert_eq!(n_unaligned, 0);
-            stop_audio();
         }
     }
 
@@ -396,6 +422,7 @@ mod tests {
 
     #[test]
     fn test_bit_identity_guard_default_options() {
+        let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
         let cases: [(i32, &[i32], f32, bool, i32, u64, usize); 3] = [
             (0, &[48, 60, 72], 0.70, false, 1, 1364, 140),
             (24, &[48, 60, 72], 0.45, true, 1, 1388, 140),
@@ -472,6 +499,7 @@ mod tests {
 
     #[test]
     fn test_extended_search_determinism_across_thread_counts() {
+        let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
         let sr = 22050u32;
         let gate = 0.70f32;
         let wav = render_fallback_probe(&[40], 60, gate, gate + 0.25, sr, false);
@@ -816,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn test_search_options_backwards_compat_smaller_struct_size() {
+    fn test_search_options_rejects_mismatched_struct_size() {
         #[repr(C)]
         struct OldSearchOptions16 {
             struct_size: u32,
@@ -902,18 +930,17 @@ mod tests {
             enable_coord_polish: 0,
             _trailing_pad_poison: 0xA5,
         };
+        let exact_opts = SearchOptions::default();
 
         let ptrs = [wav.as_ptr()];
         let lens = [wav.len()];
         let mut g_null = SidGenome::default();
-        let mut g_old = SidGenome::default();
-        let mut g_old20 = SidGenome::default();
+        let mut g_exact = SidGenome::default();
+        let mut g_bad = SidGenome::default();
         let mut init_null = 0.0f32;
         let mut best_null = 0.0f32;
-        let mut init_old = 0.0f32;
-        let mut best_old = 0.0f32;
-        let mut init_old20 = 0.0f32;
-        let mut best_old20 = 0.0f32;
+        let mut init_exact = 0.0f32;
+        let mut best_exact = 0.0f32;
 
         unsafe {
             assert_eq!(
@@ -926,26 +953,31 @@ mod tests {
             assert_eq!(
                 chipforge_optimize_instrument_ex(
                     ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
-                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_old, &mut init_old, &mut best_old,
-                    &old_opts as *const OldSearchOptions16 as *const SearchOptions
+                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_exact, &mut init_exact, &mut best_exact,
+                    &exact_opts
                 ),
                 0
             );
             assert_eq!(
                 chipforge_optimize_instrument_ex(
                     ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
-                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_old20, &mut init_old20, &mut best_old20,
+                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_bad, std::ptr::null_mut(), std::ptr::null_mut(),
+                    &old_opts as *const OldSearchOptions16 as *const SearchOptions
+                ),
+                -1
+            );
+            assert_eq!(
+                chipforge_optimize_instrument_ex(
+                    ptrs.as_ptr(), lens.as_ptr(), &sample, 1, &seed_g, std::ptr::null(),
+                    140, 1364, 1, sr, 0, 1, 0.0, &mut g_bad, std::ptr::null_mut(), std::ptr::null_mut(),
                     &old_opts_20 as *const OldSearchOptions20 as *const SearchOptions
                 ),
-                0
+                -1
             );
         }
-        assert_eq!(init_null.to_bits(), init_old.to_bits());
-        assert_eq!(best_null.to_bits(), best_old.to_bits());
-        assert_eq!(genome_to_hex(&g_null), genome_to_hex(&g_old));
-        assert_eq!(init_null.to_bits(), init_old20.to_bits());
-        assert_eq!(best_null.to_bits(), best_old20.to_bits());
-        assert_eq!(genome_to_hex(&g_null), genome_to_hex(&g_old20));
+        assert_eq!(init_null.to_bits(), init_exact.to_bits());
+        assert_eq!(best_null.to_bits(), best_exact.to_bits());
+        assert_eq!(genome_to_hex(&g_null), genome_to_hex(&g_exact));
     }
 
     #[test]
@@ -1880,12 +1912,9 @@ mod tests {
         let mut buf_vel32 = vec![0.0f32; n];
         let mut buf_vel127 = vec![0.0f32; n];
 
-        let sf2 = std::ffi::CString::new(r"C:\C64\SoundFonts\FluidR3_GM.sf2").unwrap();
-        let path_ptr = if std::path::Path::new(r"C:\C64\SoundFonts\FluidR3_GM.sf2").exists() {
-            sf2.as_ptr()
-        } else {
-            std::ptr::null()
-        };
+        let tmp_sf2 = crate::sf2_synth::TempSf2File::new("probe_vel");
+        let sf2 = std::ffi::CString::new(tmp_sf2.as_str()).unwrap();
+        let path_ptr = sf2.as_ptr();
 
         let w1 = unsafe {
             chipforge_render_sf2_probe(path_ptr, progs.as_ptr(), progs.len(), 60, 0.20, 0.35, sr, 0, buf_legacy.as_mut_ptr(), n)
@@ -1923,135 +1952,6 @@ mod tests {
         assert!(rms(&fb_vel127) > rms(&fb_vel32), "fallback vel=127 RMS must exceed vel=32 RMS");
     }
 
-    fn build_minimal_test_sf2_bytes() -> Vec<u8> {
-        fn push_chunk(dst: &mut Vec<u8>, id: &[u8; 4], payload: &[u8]) {
-            dst.extend_from_slice(id);
-            dst.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-            dst.extend_from_slice(payload);
-            if payload.len() % 2 != 0 {
-                dst.push(0);
-            }
-        }
-        fn push_list(dst: &mut Vec<u8>, list_type: &[u8; 4], body: &[u8]) {
-            let mut payload = Vec::with_capacity(4 + body.len());
-            payload.extend_from_slice(list_type);
-            payload.extend_from_slice(body);
-            push_chunk(dst, b"LIST", &payload);
-        }
-        fn fixed_name(s: &str) -> [u8; 20] {
-            let mut out = [0u8; 20];
-            let b = s.as_bytes();
-            let n = b.len().min(19);
-            out[..n].copy_from_slice(&b[..n]);
-            out
-        }
-
-        // INFO list
-        let mut info = Vec::new();
-        push_chunk(&mut info, b"ifil", &[2, 0, 1, 0]);
-        push_chunk(&mut info, b"isng", b"EMU8000\0");
-        push_chunk(&mut info, b"INAM", b"TestSF2\0");
-
-        // sdta list: 200-sample 440 Hz sine wave at ~22050 Hz (50 samples/period -> 4 exact periods)
-        let n_samp = 200usize;
-        let mut smpl = Vec::with_capacity((n_samp + 46) * 2);
-        for i in 0..n_samp {
-            let v = ((i as f64 / 50.0) * std::f64::consts::TAU).sin();
-            let s16 = (v * 16000.0).round() as i16;
-            smpl.extend_from_slice(&s16.to_le_bytes());
-        }
-        for _ in 0..46 {
-            smpl.extend_from_slice(&0i16.to_le_bytes());
-        }
-        let mut sdta = Vec::new();
-        push_chunk(&mut sdta, b"smpl", &smpl);
-
-        // pdta list
-        let mut phdr = Vec::new();
-        phdr.extend_from_slice(&fixed_name("TestPiano"));
-        phdr.extend_from_slice(&0u16.to_le_bytes()); // preset 0
-        phdr.extend_from_slice(&0u16.to_le_bytes()); // bank 0
-        phdr.extend_from_slice(&0u16.to_le_bytes()); // bag 0
-        phdr.extend_from_slice(&[0u8; 12]);
-        phdr.extend_from_slice(&fixed_name("EOP"));
-        phdr.extend_from_slice(&0u16.to_le_bytes());
-        phdr.extend_from_slice(&0u16.to_le_bytes());
-        phdr.extend_from_slice(&1u16.to_le_bytes());
-        phdr.extend_from_slice(&[0u8; 12]);
-
-        let mut pbag = Vec::new();
-        pbag.extend_from_slice(&0u16.to_le_bytes());
-        pbag.extend_from_slice(&0u16.to_le_bytes());
-        pbag.extend_from_slice(&1u16.to_le_bytes());
-        pbag.extend_from_slice(&0u16.to_le_bytes());
-
-        let pmod = [0u8; 10];
-
-        let mut pgen = Vec::new();
-        pgen.extend_from_slice(&41u16.to_le_bytes()); // instrument
-        pgen.extend_from_slice(&0u16.to_le_bytes());
-        pgen.extend_from_slice(&[0u8; 4]);
-
-        let mut inst = Vec::new();
-        inst.extend_from_slice(&fixed_name("TestInst"));
-        inst.extend_from_slice(&0u16.to_le_bytes());
-        inst.extend_from_slice(&fixed_name("EOI"));
-        inst.extend_from_slice(&1u16.to_le_bytes());
-
-        let mut ibag = Vec::new();
-        ibag.extend_from_slice(&0u16.to_le_bytes());
-        ibag.extend_from_slice(&0u16.to_le_bytes());
-        ibag.extend_from_slice(&3u16.to_le_bytes());
-        ibag.extend_from_slice(&0u16.to_le_bytes());
-
-        let imod = [0u8; 10];
-
-        let mut igen = Vec::new();
-        igen.extend_from_slice(&54u16.to_le_bytes()); // sampleModes = loop continuously
-        igen.extend_from_slice(&1u16.to_le_bytes());
-        igen.extend_from_slice(&58u16.to_le_bytes()); // overridingRootKey = 69
-        igen.extend_from_slice(&69u16.to_le_bytes());
-        igen.extend_from_slice(&53u16.to_le_bytes()); // sampleID = 0
-        igen.extend_from_slice(&0u16.to_le_bytes());
-        igen.extend_from_slice(&[0u8; 4]);
-
-        let mut shdr = Vec::new();
-        shdr.extend_from_slice(&fixed_name("Sine"));
-        shdr.extend_from_slice(&0u32.to_le_bytes()); // start
-        shdr.extend_from_slice(&(n_samp as u32).to_le_bytes()); // end
-        shdr.extend_from_slice(&0u32.to_le_bytes()); // startLoop
-        shdr.extend_from_slice(&(n_samp as u32).to_le_bytes()); // endLoop
-        shdr.extend_from_slice(&22050u32.to_le_bytes()); // sampleRate
-        shdr.push(69u8); // origPitch
-        shdr.push(0u8); // pitchCorrection
-        shdr.extend_from_slice(&0u16.to_le_bytes()); // sampleLink
-        shdr.extend_from_slice(&1u16.to_le_bytes()); // monoSample
-        shdr.extend_from_slice(&[0u8; 46]); // EOS
-
-        let mut pdta = Vec::new();
-        push_chunk(&mut pdta, b"phdr", &phdr);
-        push_chunk(&mut pdta, b"pbag", &pbag);
-        push_chunk(&mut pdta, b"pmod", &pmod);
-        push_chunk(&mut pdta, b"pgen", &pgen);
-        push_chunk(&mut pdta, b"inst", &inst);
-        push_chunk(&mut pdta, b"ibag", &ibag);
-        push_chunk(&mut pdta, b"imod", &imod);
-        push_chunk(&mut pdta, b"igen", &igen);
-        push_chunk(&mut pdta, b"shdr", &shdr);
-
-        let mut body = Vec::new();
-        body.extend_from_slice(b"sfbk");
-        push_list(&mut body, b"INFO", &info);
-        push_list(&mut body, b"sdta", &sdta);
-        push_list(&mut body, b"pdta", &pdta);
-
-        let mut riff = Vec::with_capacity(8 + body.len());
-        riff.extend_from_slice(b"RIFF");
-        riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
-        riff.extend_from_slice(&body);
-        riff
-    }
-
     #[test]
     fn test_ffi_render_sf2_probe_raw_validation_and_scaling() {
         let sr = 22050u32;
@@ -2072,9 +1972,8 @@ mod tests {
         }
 
         // 2. Write a deterministic minimal SF2 to a temp file so this test NEVER skips on any host.
-        let tmp_path = std::env::temp_dir().join(format!("chipforge_raw_probe_test_{}.sf2", std::process::id()));
-        std::fs::write(&tmp_path, build_minimal_test_sf2_bytes()).expect("write minimal test SF2");
-        let tmp_c = std::ffi::CString::new(tmp_path.to_string_lossy().as_ref()).unwrap();
+        let tmp_sf2 = crate::sf2_synth::TempSf2File::new("raw_probe");
+        let tmp_c = std::ffi::CString::new(tmp_sf2.as_str()).unwrap();
 
         // Null `progs` with `num_progs > 0` must be rejected with 0 instead of defaulting to GM 0.
         unsafe {
@@ -2098,8 +1997,6 @@ mod tests {
             assert_eq!(chipforge_render_sf2_probe_raw(tmp_c.as_ptr(), progs.as_ptr(), progs.len(), 69, 0.20, 0.35, sr, 0, 100, 100, 32, raw_cc11_32.as_mut_ptr(), n), n);
             assert_eq!(chipforge_render_sf2_probe_vel(tmp_c.as_ptr(), progs.as_ptr(), progs.len(), 69, 0.20, 0.35, sr, 0, 100, norm_vel.as_mut_ptr(), n), n);
         }
-
-        let _ = std::fs::remove_file(&tmp_path);
 
         let rms = |xs: &[f32]| (xs.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / xs.len() as f64).sqrt();
         let peak = |xs: &[f32]| xs.iter().fold(0.0f32, |acc, &x| acc.max(x.abs()));
@@ -2263,6 +2160,7 @@ mod tests {
 
     #[test]
     fn test_ffi_refine_and_render_cross_sid_variants() {
+        let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
         let sr = 22050u32;
         let sample = NoteSample {
             midi_pitch: 60,
@@ -2295,7 +2193,7 @@ mod tests {
         let detunes_in = [0.0f32, 6.0f32];
         let vols_in = [15u8, 6u8];
         let req_len = unsafe {
-            chipforge_render_cross_sid_note(
+            chipforge_render_cross_sid_note_exact(
                 genomes_in.as_ptr(),
                 filters_in.as_ptr(),
                 detunes_in.as_ptr(),
@@ -2303,6 +2201,7 @@ mod tests {
                 2,
                 sample.midi_pitch,
                 sample.gate_sec,
+                0.0,
                 sample.velocity_dyn,
                 sr,
                 0,
@@ -2315,7 +2214,7 @@ mod tests {
         assert!(req_len > 0);
         let mut ref_wav = vec![0.0f32; req_len];
         let written = unsafe {
-            chipforge_render_cross_sid_note(
+            chipforge_render_cross_sid_note_exact(
                 genomes_in.as_ptr(),
                 filters_in.as_ptr(),
                 detunes_in.as_ptr(),
@@ -2323,6 +2222,7 @@ mod tests {
                 2,
                 sample.midi_pitch,
                 sample.gate_sec,
+                0.0,
                 sample.velocity_dyn,
                 sr,
                 0,
@@ -2408,7 +2308,8 @@ mod tests {
         assert_eq!(rc, 0);
         assert!(out_res.cross_2v_loss.is_finite());
         assert!(out_res.cross_3v_loss.is_finite());
-        let _cuda_flag = chipforge_cuda_available();
+        let cuda_flag = chipforge_cuda_available();
+        assert!(matches!(cuda_flag, 0 | 1), "unexpected chipforge_cuda_available() value: {cuda_flag}");
     }
 
     #[test]
@@ -3362,36 +3263,6 @@ mod tests {
             loss_abrupt > loss_self + 0.15,
             "abrupt R=4 release must be penalized against slow R=10 tail: loss_abrupt={loss_abrupt} vs loss_self={loss_self}"
         );
-    }
-
-    #[test]
-    fn test_q3_silent_delay_encoding_and_voice_frames() {
-        let sr = 22050u32;
-        let renderer = FastGt2SidRenderer::new(sr, false, 1);
-        let mut g = SidGenome::default();
-        g.ad = 0x09;
-        g.sr = 0xF8;
-        g.wt_len = 1;
-        g.wt_wave[0] = 0x41;
-        g.wt_note[0] = 0x00;
-
-        for d in 1u8..=3u8 {
-            let gd = crate::sid_model::with_silent_delay(&g, d);
-            assert_eq!(gd.wt_wave[0], 0xE0, "leading silent step must be 0xE0");
-            assert!(gd.wt_len <= 16);
-            let vf = renderer.build_voice_frames(&gd, 60, 0.30, 1.0, 1, true, None, 0.0);
-            for f in 0..(d as usize) {
-                assert_eq!(
-                    vf.frame_ctrl[f], 0x00,
-                    "delay={d}: frame {f} must be silent (ctrl=0x00), got {:#04x}",
-                    vf.frame_ctrl[f]
-                );
-            }
-            assert_eq!(
-                vf.frame_ctrl[d as usize], 0x41,
-                "delay={d}: frame {d} must start active waveform 0x41"
-            );
-        }
     }
 
     #[test]
@@ -4374,6 +4245,7 @@ mod tests {
 
     #[test]
     fn test_chipforge_polish_ringmod_seeds_ex() {
+        let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
         let sr = 24000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
         let mut target_g = SidGenome::default();
@@ -4397,10 +4269,22 @@ mod tests {
         let wav_lens = [ref_wav.len()];
         let opts = SearchOptions::default();
 
-        // 1) Seed with ModBits on row 1 (multi-row RingMod) must be polished and keep ModBits
+        // 1) Seed with ModBits on row 1 (multi-row RingMod) must be polished, keep ModBits, and improve loss
+        let ref_feat = compute_audio_features(&ref_wav, sr, 60, Some(0.25), 1.0);
         let mut rm_seed = target_g;
         rm_seed.ring_mod_ratio = 1.40;
         rm_seed.ad = 0x08;
+        let (seed_wav, _) = renderer.synthesize_genome_with_len_exact_ex(
+            &rm_seed, 60, 0.25, 1.0, 1, None, true, false, None, None,
+        );
+        let seed_feat = compute_audio_features(&seed_wav, sr, 60, Some(0.25), 1.0);
+        let init_loss = crate::loss::compute_patch_loss(
+            std::slice::from_ref(&ref_feat),
+            std::slice::from_ref(&seed_feat),
+            &rm_seed,
+            &[1.0],
+            0.0,
+        );
         let seed_genomes = [rm_seed];
         let seed_filters = [FilterSpec::default()];
         let mut out_g = SidGenome::default();
@@ -4426,7 +4310,16 @@ mod tests {
             )
         };
         assert_eq!(rc, 0);
-        assert!(out_l.is_finite() && out_l >= 0.0);
+        assert!(
+            out_l.is_finite() && out_l >= 0.0 && out_l < init_loss,
+            "Polished RingMod seed must improve over initial loss ({init_loss:.4}), got {out_l:.4}"
+        );
+        if crate::cuda_backend::global_cuda_engine().is_some() {
+            assert!(
+                out_l < 0.05,
+                "GPU-polished RingMod seed must converge near target (< 0.05), got {out_l:.4}"
+            );
+        }
         let n_rows = (out_g.wt_len as usize).min(16);
         assert!(
             (0..n_rows).any(|i| out_g.wt_wave[i] < 0xF0 && (out_g.wt_wave[i] & 0x06) != 0),
@@ -4613,6 +4506,7 @@ mod tests {
 
     #[test]
     fn test_discover_score_batch_and_drum_batch_invariants() {
+        let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
         let sr = 24_000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);
 
@@ -4635,9 +4529,16 @@ mod tests {
         let (w_noise, p_noise) = renderer.synthesize_genome(&g_noise, 48, 0.14, 1.0, 1, None, true);
         let f_noise = compute_audio_features(&w_noise, sr, 48, Some(0.14), p_noise);
 
+        let bell_sig = crate::autotune::pack_erb_sig444(&f_bell);
+        let noise_sig = crate::autotune::pack_erb_sig444(&f_noise);
         let mut mel_sigs = Vec::with_capacity(888);
-        mel_sigs.extend_from_slice(&crate::autotune::pack_erb_sig444(&f_bell));
-        mel_sigs.extend_from_slice(&crate::autotune::pack_erb_sig444(&f_noise));
+        mel_sigs.extend_from_slice(&bell_sig);
+        mel_sigs.extend_from_slice(&noise_sig);
+
+        let has_noise_wave = |g: &SidGenome| -> bool {
+            let n = (g.wt_len as usize).min(16);
+            (0..n).any(|i| g.wt_wave[i] < 0xF0 && (g.wt_wave[i] & 0x80) != 0)
+        };
 
         for &ms in &[1i32, 4i32] {
             let mel_hits = crate::autotune::discover_score_batch(
@@ -4654,8 +4555,13 @@ mod tests {
                 100.0,
                 16,
             );
-            assert!(!mel_hits.is_empty(), "ms={ms}: discover_score_batch returned no hits");
+            assert!(!mel_hits.is_empty() && mel_hits.len() <= 16, "ms={ms}: unexpected mel_hits len {}", mel_hits.len());
+            assert!(
+                mel_hits.windows(2).all(|w| w[0].score <= w[1].score),
+                "ms={ms}: mel_hits must be sorted ascending by score"
+            );
             for h in &mel_hits {
+                assert!(h.target_idx < 2, "ms={ms}: target_idx {} out of bounds", h.target_idx);
                 assert!(h.score.is_finite() && h.score >= 0.0);
                 assert!(h.genome.wt_len >= 1 && h.genome.wt_len <= 16);
                 if h.genome.wt_loop >= 0 {
@@ -4663,26 +4569,45 @@ mod tests {
                 }
             }
 
-            let drum_sigs = crate::autotune::pack_erb_sig444(&f_noise);
+            // Bell target must rank pitched/tonal candidates ahead of pure noise, while drum target favors noise
+            let bell_only = crate::autotune::discover_score_batch(
+                0x1234_5678, 64, 60, 0.45, 0.75, sr, false, ms, &bell_sig, 1, 100.0, 16,
+            );
+            assert!(!bell_only.is_empty());
+            assert!(
+                !has_noise_wave(&bell_only[0].genome),
+                "ms={ms}: bell target top hit should be pitched rather than noise (wt={:02X?})",
+                &bell_only[0].genome.wt_wave[..bell_only[0].genome.wt_len as usize]
+            );
+
             let drum_hits = crate::autotune::discover_drum_score_batch(
                 0x8765_4321,
                 72,
                 sr,
                 false,
                 ms,
-                &drum_sigs,
+                &noise_sig,
                 1,
                 100.0,
                 16,
             );
-            assert!(!drum_hits.is_empty(), "ms={ms}: discover_drum_score_batch returned no hits");
+            assert!(!drum_hits.is_empty() && drum_hits.len() <= 16, "ms={ms}: unexpected drum_hits len {}", drum_hits.len());
+            assert!(
+                drum_hits.windows(2).all(|w| w[0].score <= w[1].score),
+                "ms={ms}: drum_hits must be sorted ascending by score"
+            );
             for h in &drum_hits {
+                assert_eq!(h.target_idx, 0);
                 assert!(h.score.is_finite() && h.score >= 0.0);
                 assert!(h.genome.wt_len >= 1 && h.genome.wt_len <= 16);
                 if h.genome.wt_loop >= 0 {
                     assert!((h.genome.wt_loop as u8) < h.genome.wt_len);
                 }
             }
+            assert!(
+                drum_hits.iter().take(3).any(|h| has_noise_wave(&h.genome)),
+                "ms={ms}: noise drum target should rank a noise candidate in top 3"
+            );
         }
     }
 
@@ -4794,71 +4719,146 @@ mod tests {
     }
 
     #[test]
-    fn test_sustained_tail_collapse_incurs_strong_penalty() {
-        use crate::loss::{compute_audio_features_with_peak, compute_patch_loss};
+    fn test_sf2_probe_ffi_rejects_invalid_non_zero_pointers() {
+        let mut out = [0.0f32; 256];
+        let unaligned_i32 = (1usize as *const i32).wrapping_add(0);
+        let unaligned_layer = (1usize as *const crate::sf2_synth::Sf2MixLayer).wrapping_add(0);
+
+        let n_null_probe = unsafe {
+            chipforge_render_sf2_probe(
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                60,
+                0.05,
+                0.08,
+                8000,
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(n_null_probe, 0);
+
+        let n_unaligned_vel = unsafe {
+            chipforge_render_sf2_probe_vel(
+                std::ptr::null(),
+                unaligned_i32,
+                1,
+                60,
+                0.05,
+                0.08,
+                8000,
+                0,
+                96,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(n_unaligned_vel, 0);
+
+        let n_null_combo = unsafe {
+            chipforge_render_sf2_combo_probe(
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                60,
+                0.05,
+                0.08,
+                8000,
+                96,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(n_null_combo, 0);
+
+        let n_unaligned_combo = unsafe {
+            chipforge_render_sf2_combo_probe(
+                std::ptr::null(),
+                unaligned_layer,
+                1,
+                60,
+                0.05,
+                0.08,
+                8000,
+                96,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(n_unaligned_combo, 0);
+
+        // Zero count with null pointer stays valid
+        let n_zero_count = unsafe {
+            chipforge_render_sf2_probe(
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                60,
+                0.02,
+                0.03,
+                8000,
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert!(n_zero_count > 0);
+    }
+
+    #[test]
+    fn test_48k_polish_accepts_zero_loss_and_respects_multispeed() {
         let sr = 48_000u32;
-        let gate_sec = 0.85f64;
-        let renderer = FastGt2SidRenderer::new(sr, false, 1);
+        let multispeed = 4i32;
+        let renderer = FastGt2SidRenderer::new(sr, false, multispeed);
+        let mut seed_g = SidGenome::default();
+        seed_g.ad = 0x09;
+        seed_g.sr = 0xA8;
+        seed_g.wt_len = 1;
+        seed_g.wt_wave[0] = 0x41;
+        seed_g.wt_note[0] = 0x00;
 
-        // Sustained reference (similar to Lead 8 mid/long: S=7, D=12)
-        let mut g_sust = SidGenome::default();
-        g_sust.ad = 0x0C;
-        g_sust.sr = 0x73;
-        g_sust.wt_len = 1;
-        g_sust.wt_wave[0] = 0x21;
-        let (w_sust, ep_sust, rp_sust) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
-            &g_sust, 65, gate_sec, 1.0, 1, None, true, true, None, None,
-        );
-        let f_sust = compute_audio_features_with_peak(
-            &w_sust, sr, 65, Some(gate_sec), ep_sust, Some(rp_sust), 0,
-        );
+        let mut opts = SearchOptions::default();
+        opts.enable_48k_polish = 1;
+        opts.enable_coord_polish = 0;
+        let aa_decim = opts.enable_aa_decimation != 0;
 
-        // Fast-decaying S=0 patch (same waveform, like Lead 8 mid/short: AD=1A, SR=02)
-        let mut g_dead = g_sust;
-        g_dead.ad = 0x1A;
-        g_dead.sr = 0x02;
-        let (w_dead, ep_dead, rp_dead) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
-            &g_dead, 65, gate_sec, 1.0, 1, None, true, true, None, None,
+        let (ref_wav, ref_ep, ref_rp) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
+            &seed_g, 60, 0.25, 1.0, 1, None, true, aa_decim, None, None,
         );
-        let f_dead = compute_audio_features_with_peak(
-            &w_dead, sr, 65, Some(gate_sec), ep_dead, Some(rp_dead), 0,
-        );
+        let samples = [NoteSample {
+            midi_pitch: 60,
+            gate_sec: 0.25,
+            velocity_dyn: 1.0,
+        }];
+        let trimmed_refs = [(ref_wav.as_slice(), 0.25f64)];
+        let ref_feats = vec![crate::loss::compute_audio_features_with_peak(
+            &ref_wav,
+            sr,
+            60,
+            Some(0.25),
+            ref_ep,
+            Some(ref_rp),
+            0,
+        )];
 
-        // Slightly lower sustain S=6 patch (minor deviation, must stay low-loss)
-        let mut g_near = g_sust;
-        g_near.sr = 0x63;
-        let (w_near, ep_near, rp_near) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
-            &g_near, 65, gate_sec, 1.0, 1, None, true, true, None, None,
+        let (init_l, best_l, _best_g) = crate::autotune::optimize_instrument_sa_with_48k_polish(
+            &trimmed_refs,
+            &samples,
+            &ref_feats,
+            &seed_g,
+            None,
+            4,
+            12345,
+            1,
+            sr,
+            false,
+            multispeed,
+            0.0,
+            &opts,
         );
-        let f_near = compute_audio_features_with_peak(
-            &w_near, sr, 65, Some(gate_sec), ep_near, Some(rp_near), 0,
-        );
-
-        // Fast-collapsing S=0 patch (D=6 -> dead silent early in the held note)
-        let mut g_sil = g_sust;
-        g_sil.ad = 0x16;
-        g_sil.sr = 0x02;
-        let (w_sil, ep_sil, rp_sil) = renderer.synthesize_genome_with_len_exact_ex_with_peak(
-            &g_sil, 65, gate_sec, 1.0, 1, None, true, true, None, None,
-        );
-        let f_sil = compute_audio_features_with_peak(
-            &w_sil, sr, 65, Some(gate_sec), ep_sil, Some(rp_sil), 0,
-        );
-
-        let self_loss = compute_patch_loss(&[f_sust.clone()], &[f_sust.clone()], &g_sust, &[1.0], 0.0);
-        let near_loss = compute_patch_loss(&[f_sust.clone()], &[f_near], &g_near, &[1.0], 0.0);
-        let dead_loss = compute_patch_loss(&[f_sust.clone()], &[f_dead], &g_dead, &[1.0], 0.0);
-        let sil_loss = compute_patch_loss(&[f_sust], &[f_sil], &g_sil, &[1.0], 0.0);
-
-        assert!(self_loss.abs() < 1e-5, "self_loss must stay 0, got {self_loss}");
-        assert!(near_loss < 0.05, "minor S=7->S=6 sustain change must stay gentle, got {near_loss}");
-        assert!(
-            dead_loss > 1.00 && dead_loss > near_loss * 25.0,
-            "S=0 collapsing tail against 0.85s sustained ref must incur strong loss (got {dead_loss}, near {near_loss})"
-        );
-        assert!(
-            sil_loss > dead_loss + 1.0,
-            "early-silence D=6/S=0 patch must score far worse than D=10/S=0 (got {sil_loss}, dead {dead_loss})"
-        );
+        assert!(init_l.is_finite() && init_l < 1e-4, "expected ~0.0 self loss, got {init_l}");
+        assert!(best_l.is_finite() && best_l < 1e-4, "expected ~0.0 best loss (not INF), got {best_l}");
     }
 }

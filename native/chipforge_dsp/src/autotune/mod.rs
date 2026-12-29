@@ -685,14 +685,39 @@ pub use search_1v::{optimize_instrument_sa, optimize_instrument_sa_ex, optimize_
 #[allow(unused_imports)]
 pub(crate) use search_1v::{
     SaSearchOutput, coordinate_descent_polish_ex, optimize_instrument_multi_seed_pairs_ex,
-    optimize_instrument_sa_multi_seed_ex,
+    optimize_instrument_multi_seed_pairs_with_48k_polish,
+    optimize_instrument_sa_multi_seed_ex, optimize_instrument_sa_multi_seed_with_48k_polish,
+    optimize_instrument_sa_with_48k_polish,
 };
 #[allow(unused_imports)]
 pub use variants::{eval_filter_grid_parallel, eval_filter_grid_ex, InstrumentVariantsResult, polish_ringmod_seeds_ex, refine_instrument_variants_ex};
 #[allow(unused_imports)]
-pub(crate) use variants::{build_preferred_filter_grid, refine_filtered_1v_ex};
+pub(crate) use variants::{
+    build_preferred_filter_grid, refine_filtered_1v_ex, refine_filtered_1v_with_48k_polish,
+    refine_instrument_variants_with_48k_polish,
+};
 pub(super) fn effective_adsr(g: &SidGenome) -> (u8, u8) {
     crate::loss::resolve_effective_sustained_adsr(g, None)
+}
+
+pub(crate) fn prepare_half_rate_refs(
+    trimmed_refs: &[(&[f32], f64)],
+    samp_slice: &[NoteSample],
+    sample_rate: u32,
+) -> (u32, Vec<AudioFeatures>) {
+    let half_sr = (sample_rate / 2).max(8000);
+    let mut ref_feats_half: Vec<AudioFeatures> = Vec::with_capacity(samp_slice.len());
+    for (i, &(w_full, eff_g)) in trimmed_refs.iter().enumerate() {
+        let w_half = crate::resid_fp::downsample_2x_butterworth(w_full, sample_rate);
+        ref_feats_half.push(compute_audio_features(
+            &w_half,
+            half_sr,
+            samp_slice[i].midi_pitch,
+            Some(eff_g),
+            1.0,
+        ));
+    }
+    (half_sr, ref_feats_half)
 }
 
 #[allow(unused_imports)]
@@ -700,6 +725,8 @@ pub use cross_sid::{
     CrossSidVariantsResult, refine_cross_sid_mod_variants_ex,
     refine_cross_sid_variants_with_buckets_ex,
 };
+#[allow(unused_imports)]
+pub(crate) use cross_sid::refine_cross_sid_variants_with_buckets_and_48k_polish;
 #[allow(unused_imports)]
 pub use same_chip::{optimize_melodic_same_chip_ex};
 #[allow(unused_imports)]

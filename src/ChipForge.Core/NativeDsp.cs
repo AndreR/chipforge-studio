@@ -534,20 +534,6 @@ public static unsafe partial class NativeDsp
         out float outEnvPeak);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern float chipforge_eval_loss(
-        float** refWavs,
-        nuint* refLens,
-        NativeNoteSample* samples,
-        nuint numSamples,
-        in NativeSidGenome genome,
-        in NativeFilterSpec filter,
-        uint sampleRate,
-        byte is6581,
-        int multispeed,
-        int voicesMode,
-        float brightness);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern float chipforge_eval_loss_ex(
         float** refWavs,
         nuint* refLens,
@@ -865,23 +851,6 @@ public static unsafe partial class NativeDsp
         int maxLosses);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint chipforge_render_cross_sid_note(
-        NativeSidGenome* genomes,
-        NativeFilterSpec* filters,
-        float* detuneCents,
-        byte* layerVol,
-        nuint numLayers,
-        int midiPitch,
-        float gateSec,
-        float velocityDyn,
-        uint sampleRate,
-        byte is6581,
-        int multispeed,
-        byte enableAaDecimation,
-        float* outBuf,
-        nuint outLen);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint chipforge_render_cross_sid_note_exact(
         NativeSidGenome* genomes,
         NativeFilterSpec* filters,
@@ -984,28 +953,6 @@ public static unsafe partial class NativeDsp
         out NativeDrum2SidResult outResult);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int chipforge_optimize_drum_same_chip_2v_ex(
-        float* refWav,
-        nuint refLen,
-        in NativeNoteSample sample,
-        in NativeDrum2SidResult inRes2,
-        uint sampleRate,
-        byte is6581,
-        int multispeed,
-        out NativeDrum2SidResult outResult);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int chipforge_optimize_drum_3sid_ex(
-        float* refWav,
-        nuint refLen,
-        in NativeNoteSample sample,
-        in NativeDrum2SidResult inRes2,
-        uint sampleRate,
-        byte is6581,
-        int multispeed,
-        out NativeDrum3SidResult outResult);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_optimize_drum_all_tiers_ex(
         float* refWav,
         nuint refLen,
@@ -1081,6 +1028,51 @@ public static unsafe partial class NativeDsp
         byte cc11,
         float* outBuf,
         nuint outLen);
+
+    /// <summary>
+    /// Renders a normalized SF2 probe for the given GM program(s), MIDI pitch, gate/total durations, and velocity.
+    /// </summary>
+    public static float[] RenderSf2Probe(
+        string sf2,
+        int[] progs,
+        int pitch,
+        float gateSec,
+        float totalSec,
+        uint sampleRate,
+        bool isPerc,
+        int velocity = 96)
+    {
+        if (string.IsNullOrWhiteSpace(sf2) || !File.Exists(sf2))
+            throw new FileNotFoundException($"SoundFont file not found: '{sf2}'", sf2);
+
+        int[] safeProgs = progs.Length > 0 ? progs : [0];
+        nuint numProgs = (nuint)progs.Length;
+        byte percFlag = isPerc ? (byte)1 : (byte)0;
+        byte velClamped = (byte)Math.Clamp(velocity, 1, 127);
+
+        int estCap = Math.Max(256, (int)Math.Ceiling(Math.Max(totalSec, gateSec) * sampleRate) + 128);
+        var buf = new float[estCap];
+        fixed (int* pProgs = safeProgs)
+        {
+            nuint written;
+            fixed (float* pBuf = buf)
+            {
+                written = chipforge_render_sf2_probe_vel(
+                    sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf, (nuint)buf.Length);
+            }
+            if (written > (nuint)buf.Length)
+            {
+                buf = new float[(int)written];
+                fixed (float* pBuf2 = buf)
+                {
+                    written = chipforge_render_sf2_probe_vel(
+                        sf2, pProgs, numProgs, pitch, gateSec, totalSec, sampleRate, percFlag, velClamped, pBuf2, (nuint)buf.Length);
+                }
+            }
+            int actual = Math.Clamp((int)written, 0, buf.Length);
+            return actual == buf.Length ? buf : buf[..actual];
+        }
+    }
 
     /// <summary>
     /// Renders an unnormalized SF2 probe with explicit velocity, CC7, and CC11 so song-level
@@ -1174,32 +1166,6 @@ public static unsafe partial class NativeDsp
         NativeMidiPreviewCtrl* ctrls,
         nuint numCtrls,
         uint sampleRate);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint chipforge_audio_load_sid_preview(
-        NativeSidPreviewNote* notes,
-        nuint numNotes,
-        uint sampleRate,
-        byte is6581,
-        int multispeed);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint chipforge_audio_load_sid_preview_voices(
-        NativeSidPreviewNote* notes,
-        byte* voiceIndices,
-        nuint numNotes,
-        uint sampleRate,
-        byte is6581,
-        int multispeed);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern nuint chipforge_audio_load_sid_preview_voices_progressive(
-        NativeSidPreviewNote* notes,
-        byte* voiceIndices,
-        nuint numNotes,
-        uint sampleRate,
-        byte is6581,
-        int multispeed);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern nuint chipforge_audio_load_sid_preview_chips_progressive(
@@ -1348,15 +1314,6 @@ public static unsafe partial class NativeDsp
         float* pcm,
         nuint frames,
         uint sampleRate);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
-    public static extern void chipforge_audio_live_note_on(
-        in NativeSidPreviewNote note,
-        ushort instId,
-        float velocity,
-        byte is6581,
-        int multispeed,
-        float autoReleaseSec);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern unsafe void chipforge_audio_live_notes_on(
