@@ -212,6 +212,8 @@ const el = {
   tmPeak: $("tm-peak"),
   tmPeakMeter: observeCanvas($("tm-peak-meter")),
   tmRow: $("tm-row"),
+  tmDsp: $("tm-dsp"),
+  tmFps: $("tm-fps"),
   tmTitle: $("tm-title"),
   tmAuthor: $("tm-author"),
   tmCopy: $("tm-copy"),
@@ -274,10 +276,18 @@ let loopA = 0;
 let loopB = 0;
 let currentRow = 0;
 let telemetry = null;
-let telemetryDirty = false;
 let needsRedraw = true;
+// Telemetry is queued and shown when its audio timestamp reaches the speaker (getOutputTimestamp),
+// so scopes stay in sync with what is heard even when Android renders audio in large bursts.
+const telemetryQueue = [];
 let lastSec = 0;
-let lastSecStamp = 0;
+let lastT = 0;
+let localToggleT = -1;
+let discardBeforeT = -1;
+let timelineWidth = 0;
+let lastAnalyserDraw = 0;
+let fpsFrames = 0;
+let fpsStamp = 0;
 let analyserTail = 0;
 const mutedVoices = new Set();
 let soloVoice = -1;
@@ -292,6 +302,22 @@ const masterState = { peak: 0 };
 let peakHoldDb = -120;
 let spectrumBands = new Float32Array(0);
 let spectrumPeaks = new Float32Array(0);
+let spectrumPatterns = null;
+
+function outputTime() {
+  if (!audioCtx) return 0;
+  const ts = audioCtx.getOutputTimestamp ? audioCtx.getOutputTimestamp() : null;
+  if (ts && ts.contextTime > 0) {
+    return ts.contextTime + Math.max(0, (performance.now() - ts.performanceTime) / 1000);
+  }
+  return Math.max(0, audioCtx.currentTime - (audioCtx.outputLatency || audioCtx.baseLatency || 0));
+}
+
+function resetTimeline(sec) {
+  telemetryQueue.length = 0;
+  lastSec = sec;
+  lastT = outputTime();
+}
 
 function setStatus(state, text) {
   el.engine.dataset.state = state;
@@ -765,7 +791,7 @@ function drawAnalyser() {
   const db = ampToDb(pk);
   drawMeter(el.masterMeter, db);
   drawMeter(el.tmPeakMeter, db);
-  peakHoldDb = Math.max(db, peakHoldDb - 0.6);
+  peakHoldDb = Math.max(db, peakHoldDb - 1.2);
   setVfd(el.tmPeak, peakHoldDb <= -99 ? "---.-" : peakHoldDb.toFixed(1));
 
   // Spectrum RTA: log-spaced bands 40 Hz–16 kHz, segmented VFD bars with amber peak-hold caps.
@@ -787,6 +813,27 @@ function drawAnalyser() {
   const segH = 3;
   const segs = Math.max(4, Math.floor(h / (segH + 1)));
   const bw = w / bands;
+  // One fillRect per layer: repeating segment patterns (lit / ghost) are anchored to the bar bottom.
+  if (!spectrumPatterns || spectrumPatterns.h !== h) {
+    const mk = (color) => {
+      const tile = document.createElement("canvas");
+      tile.width = 1;
+      tile.height = segH + 1;
+      const tctx = tile.getContext("2d");
+      tctx.fillStyle = color;
+      tctx.fillRect(0, 1, 1, segH);
+      return ctx.createPattern(tile, "repeat");
+    };
+    spectrumPatterns = { h, lit: mk("#3DD6C6"), ghost: mk("rgba(61, 214, 198, 0.06)") };
+  }
+  const base = h - segs * (segH + 1);
+  ctx.save();
+  ctx.translate(0, base);
+  ctx.fillStyle = spectrumPatterns.ghost;
+  for (let b = 0; b < bands; b++) {
+    ctx.fillRect(Math.floor(b * bw) + 1, 0, Math.max(1, Math.floor(bw) - 2), segs * (segH + 1));
+  }
+  ctx.fillStyle = spectrumPatterns.lit;
   for (let b = 0; b < bands; b++) {
     const f0 = fMin * Math.exp((ratio * b) / bands);
     const f1 = fMin * Math.exp((ratio * (b + 1)) / bands);
@@ -795,20 +842,21 @@ function drawAnalyser() {
     let m = -140;
     for (let i = i0; i <= i1; i++) m = Math.max(m, anaFreq[i]);
     const norm = clamp((m + 90) / 80, 0, 1);
-    spectrumBands[b] = Math.max(norm, spectrumBands[b] - 0.035);
-    spectrumPeaks[b] = Math.max(spectrumBands[b], spectrumPeaks[b] - 0.008);
+    spectrumBands[b] = Math.max(norm, spectrumBands[b] - 0.06);
+    spectrumPeaks[b] = Math.max(spectrumBands[b], spectrumPeaks[b] - 0.014);
     const lit = Math.round(spectrumBands[b] * segs);
-    const peakSeg = Math.min(segs - 1, Math.round(spectrumPeaks[b] * segs));
-    const x = Math.floor(b * bw) + 1;
-    const wBar = Math.max(1, Math.floor(bw) - 2);
-    for (let s = 0; s < segs; s++) {
-      const y = h - (s + 1) * (segH + 1);
-      if (s < lit) ctx.fillStyle = "#3DD6C6";
-      else if (s === peakSeg && peakSeg > 0) ctx.fillStyle = "#F59E0B";
-      else ctx.fillStyle = "rgba(61, 214, 198, 0.06)";
-      ctx.fillRect(x, y, wBar, segH);
+    if (lit > 0) {
+      ctx.fillRect(Math.floor(b * bw) + 1, (segs - lit) * (segH + 1), Math.max(1, Math.floor(bw) - 2), lit * (segH + 1));
     }
   }
+  ctx.fillStyle = "#F59E0B";
+  for (let b = 0; b < bands; b++) {
+    const peakSeg = Math.min(segs - 1, Math.round(spectrumPeaks[b] * segs));
+    if (peakSeg > 0 && peakSeg >= Math.round(spectrumBands[b] * segs)) {
+      ctx.fillRect(Math.floor(b * bw) + 1, (segs - peakSeg - 1) * (segH + 1) + 1, Math.max(1, Math.floor(bw) - 2), segH);
+    }
+  }
+  ctx.restore();
   ctx.fillStyle = "#5F6878";
   ctx.font = "9px Cascadia Mono, Consolas, monospace";
   ctx.textBaseline = "bottom";
@@ -819,33 +867,58 @@ function drawAnalyser() {
   }
 }
 
-function renderTransport(now) {
+function renderTransport(outT) {
   const dur = durationSec();
   let sec = lastSec;
-  if (playing && !seekDragging) sec = Math.min(dur, lastSec + Math.min(0.08, (now - lastSecStamp) / 1000));
+  if (playing && !seekDragging) sec = Math.min(dur, lastSec + clamp(outT - lastT, 0, 0.1));
   if (seekDragging) sec = Number(el.seek.value);
   const frac = dur > 0 ? clamp(sec / dur, 0, 1) : 0;
-  el.tlProgress.style.width = `${frac * 100}%`;
-  el.tlHead.style.left = `${frac * 100}%`;
-  if (!seekDragging) el.seek.value = String(sec);
+  el.tlProgress.style.transform = `scaleX(${frac.toFixed(4)})`;
+  el.tlHead.style.transform = `translateX(${(frac * timelineWidth).toFixed(1)}px)`;
   setVfd(el.tpTime, `${fmtClock(sec, true)}/${fmtClock(dur, true)}`);
   setVfd(el.tmTime, fmtClock(sec, true));
 }
 
+function applyTelemetry(msg) {
+  if (msg.t >= localToggleT && playing !== msg.playing) {
+    playing = msg.playing;
+    applyPlayingUi();
+  }
+  currentRow = msg.row;
+  lastSec = msg.sec;
+  lastT = msg.t;
+  telemetry = msg;
+  if (!seekDragging) el.seek.value = String(msg.sec);
+  setVfd(el.tmDsp, String(Math.round(msg.dspLoad * 100)));
+}
+
 function frame(now) {
-  if (telemetryDirty && telemetry) {
-    telemetryDirty = false;
-    renderTelemetry(telemetry);
+  const outT = outputTime();
+  let picked = null;
+  while (telemetryQueue.length && telemetryQueue[0].t <= outT) picked = telemetryQueue.shift();
+  // Safety valve if the output clock stalls (e.g. suspended context): never let the queue grow unbounded.
+  while (telemetryQueue.length > 24) picked = telemetryQueue.shift();
+  if (picked) {
+    applyTelemetry(picked);
+    renderTelemetry(picked);
     needsRedraw = false;
   } else if (needsRedraw && telemetry) {
     renderTelemetry(telemetry);
     needsRedraw = false;
   }
-  if (analyser && (playing || analyserTail > 0)) {
+  // Master scope + RTA at ~30 Hz (same cadence as telemetry); halves canvas work on 120 Hz phones.
+  if (analyser && (playing || analyserTail > 0) && now - lastAnalyserDraw >= 30) {
+    lastAnalyserDraw = now;
     drawAnalyser();
     if (!playing) analyserTail--;
   }
-  if (currentMeta) renderTransport(now);
+  if (currentMeta) renderTransport(outT);
+  fpsFrames++;
+  if (now - fpsStamp >= 1000) {
+    setVfd(el.tmFps, String(Math.round((fpsFrames * 1000) / (now - fpsStamp))));
+    fpsFrames = 0;
+    fpsStamp = now;
+  }
   requestAnimationFrame(frame);
 }
 
@@ -875,7 +948,7 @@ function handleWorkletMessage(msg) {
       isNtsc = Boolean(msg.meta.isNtsc);
       mutedVoices.clear();
       soloVoice = -1;
-      lastSec = 0;
+      resetTimeline(0);
       el.btnPal.classList.toggle("active", !isNtsc);
       el.btnNtsc.classList.toggle("active", isNtsc);
       const title = msg.meta.title || "Imported SNG";
@@ -912,15 +985,7 @@ function handleWorkletMessage(msg) {
       updateHwSummary();
       break;
     case "telemetry":
-      if (playing !== msg.playing) {
-        playing = msg.playing;
-        applyPlayingUi();
-      }
-      currentRow = msg.row;
-      lastSec = msg.sec;
-      lastSecStamp = performance.now();
-      telemetry = msg;
-      telemetryDirty = true;
+      if (msg.t >= discardBeforeT) telemetryQueue.push(msg);
       break;
     case "error":
       showError(msg.message);
@@ -933,7 +998,7 @@ async function ensureAudioReady() {
   initPromise = (async () => {
     setStatus("busy", "Loading reSID-fp WASM…");
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    audioCtx = new AudioCtx({ latencyHint: "playback" });
+    audioCtx = new AudioCtx();
     await audioCtx.audioWorklet.addModule("./worklet.js");
     workletNode = new AudioWorkletNode(audioCtx, "chipforge-sng-processor", {
       numberOfInputs: 0,
@@ -1016,7 +1081,8 @@ async function togglePlay() {
   }
   playing = !playing;
   workletNode.port.postMessage({ type: "play", value: playing });
-  lastSecStamp = performance.now();
+  localToggleT = audioCtx.currentTime;
+  lastT = outputTime();
   applyPlayingUi();
 }
 
@@ -1024,14 +1090,15 @@ function seekRow(row) {
   if (!workletNode || !currentMeta) return;
   const r = clamp(row | 0, 0, Math.max(0, currentMeta.totalRows - 1));
   workletNode.port.postMessage({ type: "seek", row: r });
-  lastSec = rowSecs[r] || 0;
-  lastSecStamp = performance.now();
+  discardBeforeT = audioCtx.currentTime;
+  resetTimeline(rowSecs[r] || 0);
 }
 
 function stop() {
   if (!workletNode || !currentMeta) return;
   playing = false;
   workletNode.port.postMessage({ type: "play", value: false });
+  localToggleT = audioCtx.currentTime;
   seekRow(0);
   applyPlayingUi();
 }
@@ -1160,7 +1227,10 @@ window.addEventListener("keydown", (e) => {
 
 el.feedbackTop.addEventListener("click", () => trackEvent("/player/event/feedback_clicked"));
 el.feedbackFooter.addEventListener("click", () => trackEvent("/player/event/feedback_clicked"));
-new ResizeObserver(() => rebuildTicks()).observe(el.timeline);
+new ResizeObserver((entries) => {
+  timelineWidth = entries[0].contentRect.width;
+  rebuildTicks();
+}).observe(el.timeline);
 
 // ---------- boot ----------
 document.querySelectorAll(".vfd[data-w], .vfd-hero").forEach((n) => setVfd(n, n.textContent.trim()));

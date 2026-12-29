@@ -438,8 +438,9 @@ canvas.scope {
 .tl-tick::after { content: ""; position: absolute; left: 50%; top: 13px; width: 1px; height: 4px; background: var(--line-strong); }
 .tl-track { position: absolute; left: 0; right: 0; top: 18px; height: 6px; border-radius: 3px; background: #1A212B; overflow: visible; }
 .tl-loop { position: absolute; top: -3px; bottom: -3px; background: var(--cyan-soft); border-left: 1px solid var(--cyan-line); border-right: 1px solid var(--cyan-line); border-radius: 2px; }
-.tl-progress { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 3px; background: linear-gradient(90deg, rgba(245,158,11,.55), var(--amber)); }
-.tl-head { position: absolute; top: -5px; width: 2px; height: 16px; margin-left: -1px; background: var(--amber); box-shadow: 0 0 6px rgba(245,158,11,.8); border-radius: 1px; }
+.tl-progress { position: absolute; inset: 0; border-radius: 3px; background: linear-gradient(90deg, rgba(245,158,11,.55), var(--amber)); transform-origin: left center; transform: scaleX(0); will-change: transform; }
+.tl-headwrap { position: absolute; inset: 0; pointer-events: none; will-change: transform; }
+.tl-head { position: absolute; left: 0; top: -5px; width: 2px; height: 16px; margin-left: -1px; background: var(--amber); box-shadow: 0 0 6px rgba(245,158,11,.8); border-radius: 1px; }
 .tl-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 
 .tp-loop { display: inline-flex; align-items: center; gap: 6px; }

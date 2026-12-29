@@ -25,6 +25,10 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
     this.instView = new Uint8Array(MAX_VOICES);
     this.telemetryAccum = 0;
     this.telemetryInterval = Math.max(1, Math.round(sampleRate / 30));
+    // DSP load estimate: Date.now() ms ticks inside render() are an unbiased sampler of render time.
+    this.busyMs = 0;
+    this.busyFrames = 0;
+    this.dspLoad = 0;
 
     this.port.onmessage = (ev) => this._handleMessage(ev.data);
   }
@@ -142,6 +146,8 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
     this.port.postMessage(
       {
         type: "telemetry",
+        t: currentTime,
+        dspLoad: this.dspLoad,
         playing: this.playing,
         row: this.player.get_playhead_row(),
         totalRows: this.player.get_total_rows(),
@@ -170,6 +176,7 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
       return true;
     }
 
+    const t0 = Date.now();
     if (frames === 128) {
       const alive = this.player.render(this.blockL, this.blockR);
       outL.set(this.blockL);
@@ -199,6 +206,14 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
           return true;
         }
       }
+    }
+
+    this.busyMs += Date.now() - t0;
+    this.busyFrames += frames;
+    if (this.busyFrames >= sampleRate) {
+      this.dspLoad = this.busyMs / ((this.busyFrames / sampleRate) * 1000);
+      this.busyMs = 0;
+      this.busyFrames = 0;
     }
 
     this.telemetryAccum += frames;
