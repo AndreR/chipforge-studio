@@ -95,24 +95,47 @@ public sealed class VisualizerAndAdsrEditorTests
             Content = editor,
         };
 
+        static byte[] ReadBgraBytes(Avalonia.Media.Imaging.Bitmap bmp)
+        {
+            int stride = bmp.PixelSize.Width * 4;
+            byte[] buf = new byte[stride * bmp.PixelSize.Height];
+            var pin = System.Runtime.InteropServices.GCHandle.Alloc(buf, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                bmp.CopyPixels(new PixelRect(bmp.PixelSize), pin.AddrOfPinnedObject(), buf.Length, stride);
+            }
+            finally
+            {
+                pin.Free();
+            }
+            return buf;
+        }
+
         try
         {
             win.Show();
             Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
             using var f1 = win.CaptureRenderedFrame();
             Assert.NotNull(f1);
+            byte[] b1 = ReadBgraBytes(f1!);
+            Assert.Contains(b1, b => b != 0);
 
             editor.SetAdsr(0x28, 0xC4);
             editor.IsEnabled = false;
             Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
             using var f2 = win.CaptureRenderedFrame();
             Assert.NotNull(f2);
+            byte[] b2 = ReadBgraBytes(f2!);
+            Assert.NotEqual(b1, b2);
 
             editor.IsEnabled = true;
             editor.ShowCaption = false;
             Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
             using var f3 = win.CaptureRenderedFrame();
             Assert.NotNull(f3);
+            byte[] b3 = ReadBgraBytes(f3!);
+            Assert.NotEqual(b2, b3);
+            Assert.NotEqual(b1, b3);
         }
         finally
         {
@@ -143,6 +166,22 @@ public sealed class VisualizerAndAdsrEditorTests
             Content = vis,
         };
 
+        static byte[] ReadBgraBytes(Avalonia.Media.Imaging.Bitmap bmp)
+        {
+            int stride = bmp.PixelSize.Width * 4;
+            byte[] buf = new byte[stride * bmp.PixelSize.Height];
+            var pin = System.Runtime.InteropServices.GCHandle.Alloc(buf, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                bmp.CopyPixels(new PixelRect(bmp.PixelSize), pin.AddrOfPinnedObject(), buf.Length, stride);
+            }
+            finally
+            {
+                pin.Free();
+            }
+            return buf;
+        }
+
         try
         {
             win.Show();
@@ -150,11 +189,15 @@ public sealed class VisualizerAndAdsrEditorTests
             Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
             using var f1 = win.CaptureRenderedFrame();
             Assert.NotNull(f1);
+            byte[] b1 = ReadBgraBytes(f1!);
+            Assert.Contains(b1, b => b != 0);
 
             vis.UpdateFrame(0.55, 6, timeline);
             Dispatcher.UIThread.RunJobs(DispatcherPriority.Render);
             using var f2 = win.CaptureRenderedFrame();
             Assert.NotNull(f2);
+            byte[] b2 = ReadBgraBytes(f2!);
+            Assert.NotEqual(b1, b2);
         }
         finally
         {

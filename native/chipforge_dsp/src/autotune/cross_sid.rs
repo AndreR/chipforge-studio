@@ -378,35 +378,6 @@ pub(super) fn detect_signal_delay_frames_from_features(ref_feats: &[AudioFeature
     delays
 }
 
-#[inline]
-#[allow(dead_code)]
-pub(super) fn ref_has_secondary_attack_or_swell(ref_feats: &[AudioFeatures]) -> bool {
-    for rf in ref_feats {
-        if rf.rms.is_empty() {
-            continue;
-        }
-        // Late swell peak after frames 0..1
-        if rf.rise_frame >= 2
-            && rf.rise_frame < rf.rms.len()
-            && rf.rms[0] < rf.rms[rf.rise_frame] * 0.75
-        {
-            return true;
-        }
-        // Secondary attack / double-strike dip-then-rise in frames 2..min(gate_frames, 10)
-        let check_end = rf.gate_frames.min(10).min(rf.rms.len());
-        let mut seen_initial_peak = rf.rms[0] >= 0.20;
-        for f in 2..check_end {
-            if rf.rms[f - 1] >= 0.20 && rf.rms[f - 1] > rf.rms[0] * 0.5 {
-                seen_initial_peak = true;
-            }
-            if seen_initial_peak && rf.rms[f] >= 0.25 && rf.rms[f] > rf.rms[f - 1] * 1.15 {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn polish_cross_sid_layer(
     init_g: SidGenome,

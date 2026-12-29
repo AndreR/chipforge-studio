@@ -464,8 +464,8 @@ internal static class VfdPrimitives
         {
             char ch = text[i];
             if (ch == ' ') continue;
-            if (!VfdDrawOp.Font5x7Map.TryGetValue(ch, out var cols))
-                cols = VfdDrawOp.Font5x7Map[' '];
+            if (!Font5x7.TryGetValue(ch, out var cols))
+                cols = Font5x7[' '];
             float cx = baseX + (colOffset + (i - startIndex)) * cellW;
             for (int c = 0; c < 5; c++)
             {

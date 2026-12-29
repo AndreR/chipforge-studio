@@ -1,7 +1,5 @@
 #pragma once
 
-}
-
 // ============================================================================
 // Phase 5B: GPU Drum Feature + Loss Kernel (1 block = 256 threads per drum)
 // Uses N/2 half-size real-FFT packing (fft_len <= 8192 inside 32.7 KB SMEM!)

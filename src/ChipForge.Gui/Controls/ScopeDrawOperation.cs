@@ -550,7 +550,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             if (_f.StageMode && _f.VfdMode && (!string.IsNullOrEmpty(c.VfdHeaderText) || !string.IsNullOrEmpty(c.VfdSegText)))
             {
                 var hRect = new SKRect(fr.Left + 1f, fr.Top + 1f, fr.Right - 1f, Math.Max(fr.Top + 14f, (float)c.Body.Top - 1f));
-                VfdDisplayControl.DrawVfdStripHeader(
+                VfdPrimitives.DrawVfdStripHeader(
                     canvas,
                     hRect,
                     c.VfdHeaderText ?? "",
@@ -615,7 +615,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                     new("V2", singleSid, VfdDisplayControl.VfdAmber),
                     new("V3", singleSid, Color.Parse("#78FF9C")),
                 ];
-                VfdDisplayControl.DrawVfdStripHeader(canvas, rh, "PIANO ROLL", VfdDisplayControl.VfdCyan,
+                VfdPrimitives.DrawVfdStripHeader(canvas, rh, "PIANO ROLL", VfdDisplayControl.VfdCyan,
                     rollAnns, fill, stroke);
             }
         }
@@ -627,7 +627,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
             if (_f.StageMode && _f.VfdMode)
             {
                 var sh = new SKRect(srBg.Left + 1f, srBg.Top + 1f, srBg.Right - 1f, srBg.Top + 21f);
-                VfdDisplayControl.DrawVfdStripHeader(canvas, sh, "SPECTRUM RTA", VfdDisplayControl.VfdCyan,
+                VfdPrimitives.DrawVfdStripHeader(canvas, sh, "SPECTRUM RTA", VfdDisplayControl.VfdCyan,
                     [new("55HZ-10KHZ", true, VfdDisplayControl.VfdAmber, Boxed: false)], fill, stroke);
             }
         }
@@ -747,7 +747,7 @@ internal sealed class ScopeDrawOperation : ICustomDrawOperation
                 float bodyH = Math.Max(10f, bodyBottom - bodyTop);
 
                 // Cached discrete 4x3 offline pixel matrix + 3 tungsten heater wires
-                if (VfdDisplayControl.GetPianoRollMeshImage((int)MathF.Ceiling(bodyW), (int)MathF.Ceiling(bodyH)) is { } meshImg)
+                if (VfdPrimitives.GetPianoRollMeshImage((int)MathF.Ceiling(bodyW), (int)MathF.Ceiling(bodyH)) is { } meshImg)
                     canvas.DrawImage(meshImg, bodyLeft, bodyTop);
 
                 const float cellW = 4f, cellH = 3f;

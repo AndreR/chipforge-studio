@@ -248,7 +248,7 @@ public sealed class VfdTelemetryBarControl : Control
         }
 
         float refW = Bounds.Width > 80 ? (float)Bounds.Width : 1200f;
-        int nextH = VfdDisplayControl.ComputeTelemetryLayout(
+        int nextH = ComputeTelemetryLayout(
             refW, _syncText, _clockText, _polyText, _peakText, _hasBudget, _ramText, _rasterText,
             _songTitle, _songAuthor, _songCopyright, out _, out int nextMode);
         if (nextH != _lastMeasuredHeight || nextMode != _lastHeaderMode)
@@ -259,7 +259,7 @@ public sealed class VfdTelemetryBarControl : Control
     protected override Size MeasureOverride(Size availableSize)
     {
         float w = double.IsFinite(availableSize.Width) && availableSize.Width > 0 ? (float)availableSize.Width : 1200f;
-        int h = VfdDisplayControl.ComputeTelemetryLayout(
+        int h = ComputeTelemetryLayout(
             w, _syncText, _clockText, _polyText, _peakText, _hasBudget, _ramText, _rasterText,
             _songTitle, _songAuthor, _songCopyright, out _, out int headerMode);
         _lastMeasuredHeight = h;

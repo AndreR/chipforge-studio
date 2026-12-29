@@ -16,7 +16,7 @@ pub fn active_filter_opt(f: &FilterSpec) -> Option<&FilterSpec> {
     }
 }
 
-/// Converts target frequency in Hz to the nearest GoatTracker-2 cutoff byte (`0x0C..=0xF4` on 8580,
+/// Converts target frequency in Hz to the nearest GoatTracker-2 cutoff byte (`0x04..=0xF4` on 8580,
 /// `0x34..=0xF4` on 6581) via binary search over `gt2_cutoff_byte_to_hz`.
 pub fn hz_to_gt2_cutoff_byte(hz: f32, is_6581: bool) -> u8 {
     let floor: u8 = if is_6581 { 0x34 } else { 0x04 };

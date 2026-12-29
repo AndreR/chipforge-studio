@@ -1,7 +1,5 @@
 #pragma once
 
-#pragma once
-
 #include "resid_fp_types.h"
 #include "resid_fp_twiddles.cuh"
 #include <math.h>

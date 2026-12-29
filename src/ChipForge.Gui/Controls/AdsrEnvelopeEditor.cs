@@ -430,19 +430,22 @@ public partial class AdsrEnvelopeEditor : WidgetBase
 
             double y = _baseY + 5;
             double x = _x0;
-            DrawCaptionItem(context, _capTxtA, active == Node.Attack, accent, w, ref x, y);
-            DrawCaptionItem(context, _capTxtD, active == Node.DecaySustain, accent, w, ref x, y);
-            DrawCaptionItem(context, _capTxtS, active is Node.DecaySustain or Node.SustainLine or Node.GateRelease, accent, w, ref x, y);
-            DrawCaptionItem(context, _capTxtR, active == Node.GateRelease, accent, w, ref x, y);
+            if (DrawCaptionItem(context, _capTxtA, active == Node.Attack, accent, w, ref x, y)
+                && DrawCaptionItem(context, _capTxtD, active == Node.DecaySustain, accent, w, ref x, y)
+                && DrawCaptionItem(context, _capTxtS, active is Node.DecaySustain or Node.SustainLine or Node.GateRelease, accent, w, ref x, y))
+            {
+                DrawCaptionItem(context, _capTxtR, active == Node.GateRelease, accent, w, ref x, y);
+            }
         }
     }
 
-    private void DrawCaptionItem(DrawingContext context, string txt, bool hot, IBrush accent, double w, ref double x, double y)
+    private bool DrawCaptionItem(DrawingContext context, string txt, bool hot, IBrush accent, double w, ref double x, double y)
     {
         var ft = GetText(txt, hot ? accent : LabelFg, FontSize * 0.95, mono: true, bold: hot);
-        if (x + ft.Width > w - 4) return;
+        if (x + ft.Width > w - 4) return false;
         context.DrawText(ft, new Point(x, y));
         x += ft.Width + 12;
+        return true;
     }
 
     private void BuildCurve(StreamGeometry g, bool closed)

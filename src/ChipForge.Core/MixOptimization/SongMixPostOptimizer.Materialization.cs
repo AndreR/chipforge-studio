@@ -384,7 +384,7 @@ public static partial class SongMixPostOptimizer
             if (TryReuseBaselineTrackTierInstrument(trk, tierKind, cellKey, layerChips, forceDry, layer0SharedCompromise, ck, out int reusedId))
                 return reusedId;
 
-            if (CountActiveInstSlots() >= byte.MaxValue || _instruments.Count >= byte.MaxValue)
+            if (CountActiveInstSlots() >= byte.MaxValue)
                 return ReuseFallbackTrackInstrumentOnSlotExhaustion(trk, layerChips[0]);
 
             if (TryExportSidFontTrackTierInstrument(trk, tierKind, cellKey, layerChips, dec, forceDry, layer0SharedCompromise, ck, out int exportedId))
@@ -596,7 +596,7 @@ public static partial class SongMixPostOptimizer
 
             for (int li = 1; li < tier.Layers.Count; li++)
             {
-                if (CountActiveInstSlots() >= byte.MaxValue || _instruments.Count >= byte.MaxValue)
+                if (CountActiveInstSlots() >= byte.MaxValue)
                     break;
 
                 var sl = tier.Layers[li];

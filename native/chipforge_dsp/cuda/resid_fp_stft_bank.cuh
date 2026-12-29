@@ -1572,3 +1572,4 @@ extern "C" __global__ __launch_bounds__(256, 2) void resid_fp_analytic_filter_lo
         out_note_losses[j] = w_loss;
         out_note_weights[j] = sqrtf(fminf(fmaxf((float)r_gf / 25.0f, 0.4f), 3.0f));
     }
+}

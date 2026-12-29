@@ -232,7 +232,6 @@ struct SharedFilterJobSpecGpu {
 // Phase 3B / 5B Next-Gen Kernels: Linear-STFT Mix, Analytic 8580 Filter, Drum Loss
 // ============================================================================
 
-// 52 bytes POD
 // 56 bytes POD
 struct MixStftSpecGpu {
     uint32_t lib_idx;

@@ -1487,14 +1487,14 @@ public partial class VoiceScopeStrip : WidgetBase
                     {
                         var srcCell = cells[srcV];
                         var dstCell = cells[dstV];
-                        (fromModX, _, _) = VfdDisplayControl.GetHeaderBridgeAnchors(
+                        (fromModX, _, _) = VfdPrimitives.GetHeaderBridgeAnchors(
                             (float)srcCell.Frame.Left + 1f,
                             (float)srcCell.Frame.Top + 1f,
                             (float)srcCell.Frame.Right - 1f,
                             Math.Max((float)srcCell.Frame.Top + 14f, (float)srcCell.Body.Top - 1f),
                             srcCell.VfdHeaderAnnunciators,
                             srcCell.VfdRightReserved);
-                        (_, toSynX, toRngX) = VfdDisplayControl.GetHeaderBridgeAnchors(
+                        (_, toSynX, toRngX) = VfdPrimitives.GetHeaderBridgeAnchors(
                             (float)dstCell.Frame.Left + 1f,
                             (float)dstCell.Frame.Top + 1f,
                             (float)dstCell.Frame.Right - 1f,

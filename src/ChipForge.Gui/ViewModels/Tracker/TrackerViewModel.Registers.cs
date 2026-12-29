@@ -27,8 +27,6 @@ public sealed partial class TrackerViewModel
     [ObservableProperty] private string _inspectorFilterModeText = "OFF";
     [ObservableProperty] private string _inspectorMasterVolText = "$F";
 
-    public void UpdateLiveRegisterStrip(int refRow) => UpdateLiveRegisters(refRow);
-
     public void UpdateLiveRegisters(int refRow)
     {
         if (Snapshot is not { } snap || snap.TotalRows <= 0 || SelectedChannel < 0 || SelectedChannel >= snap.TotalVoices)

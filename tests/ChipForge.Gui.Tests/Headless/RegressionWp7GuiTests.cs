@@ -157,8 +157,8 @@ public sealed class RegressionWp7GuiTests : IDisposable
             Assert.Equal("$D460", VoiceScopeStrip.FormatSidAddress("$D460", "$D420"));
             Assert.Equal("$D420", VoiceScopeStrip.FormatSidAddress(null, "$D420"));
 
-            // VfdDisplayControl maps '↳' in Font5x7Map and '×' in Seg14Map (identical 14-seg glyph to 'X')
-            Assert.True(VfdDisplayControl.VfdDrawOp.Font5x7Map.TryGetValue('↳', out byte[]? arrowCols));
+            // VfdPrimitives maps '↳' in Font5x7 and '×' in Seg14Map (identical 14-seg glyph to 'X')
+            Assert.True(VfdPrimitives.Font5x7.TryGetValue('↳', out byte[]? arrowCols));
             Assert.Equal([0x0F, 0x08, 0x2A, 0x1C, 0x08], arrowCols);
 
             byte[] RenderVfdSegAndDot(string segText, string dotText)
@@ -784,7 +784,7 @@ public sealed class RegressionWp7GuiTests : IDisposable
                 surface.Canvas.Clear(SKColors.Black);
                 using var fillPaint = new SKPaint { IsAntialias = true };
                 using var strokePaint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke };
-                VfdDisplayControl.DrawVfdStripHeader(
+                VfdPrimitives.DrawVfdStripHeader(
                     surface.Canvas,
                     new SKRect(0, 0, width, 24),
                     "PulseLead",

@@ -277,6 +277,30 @@ impl CudaStreamSlot {
     ) -> Result<(CUdeviceptr, CUdeviceptr), String> {
         let batch_size = filter_frames.len();
         let n_dry_bufs = dry_in.dry_wavs.len().max(1);
+        if let Some(d_idx) = dry_in.dry_indices {
+            if d_idx.len() != batch_size {
+                return Err(format!(
+                    "dry_indices length mismatch: got {}, expected {}",
+                    d_idx.len(),
+                    batch_size
+                ));
+            }
+            if let Some(&bad) = d_idx.iter().find(|&&v| v < 0 || (v as usize) >= n_dry_bufs) {
+                return Err(format!(
+                    "dry_indices entry {} out of range for {} dry buffers",
+                    bad, n_dry_bufs
+                ));
+            }
+        }
+        if let Some(trim_s) = dry_in.trim_f0_per_job {
+            if trim_s.len() != batch_size {
+                return Err(format!(
+                    "trim_f0_per_job length mismatch: got {}, expected {}",
+                    trim_s.len(),
+                    batch_size
+                ));
+            }
+        }
         let max_frames = cfg.n_frames.max(1);
         let spf = cfg.samples_per_frame.max(1);
         let sr = cfg.sample_rate.max(8000);

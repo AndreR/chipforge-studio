@@ -18,7 +18,7 @@ public sealed partial class DrumStepVm : ObservableObject
 
 public sealed partial class DrumTrackRowVm : ObservableObject
 {
-    public required string Name { get; init; }
+    [ObservableProperty] private string _name = "";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(InstTag))]
     private int _instId = 28;

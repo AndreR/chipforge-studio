@@ -871,7 +871,8 @@ public static partial class MidiParser
                     }
                     if (matchedEd is not null)
                     {
-                        MergeUnisonShadowEvent(matchedEd, es, matchedEd.Prog == es.Prog && matchedEd.R0 == es.R0);
+                        bool sameProgShadow = matchedEd.Prog == es.Prog && matchedEd.R0 == es.R0;
+                        MergeUnisonShadowEvent(matchedEd, es, sameProgShadow, sameProgShadow);
                     }
                     else
                     {
@@ -911,9 +912,12 @@ public static partial class MidiParser
             : quantizedEvents;
     }
 
-    private static void MergeUnisonShadowEvent(QuantizedEvent dst, QuantizedEvent src, bool incrementUnisonCount)
+    private static void MergeUnisonShadowEvent(
+        QuantizedEvent dst,
+        QuantizedEvent src,
+        bool sameProgShadow,
+        bool incrementUnisonCount)
     {
-        bool sameProgShadow = dst.Prog == src.Prog && (!incrementUnisonCount || dst.R0 == src.R0);
         double dstOrigDyn = dst.OrigDyn ?? dst.Dyn;
         double srcOrigDyn = src.OrigDyn ?? src.Dyn;
         dst.Dyn = sameProgShadow
@@ -1050,7 +1054,7 @@ public static partial class MidiParser
                         {
                             matchedEaIdxs.Add(mIdx);
                             bool sameProgShadow = matchedEa.Prog == eb.Prog;
-                            MergeUnisonShadowEvent(matchedEa, eb, sameProgShadow && matchedEa.R0 == eb.R0);
+                            MergeUnisonShadowEvent(matchedEa, eb, sameProgShadow, sameProgShadow && matchedEa.R0 == eb.R0);
                             matchedEa.Vel = Math.Max(matchedEa.Vel, eb.Vel);
                             matchedEa.Progs.UnionWith(eb.Progs);
                             if (avgB < 45.0)
