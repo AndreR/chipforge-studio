@@ -890,6 +890,53 @@ public sealed class SidFontTests : IDisposable
     }
 
     [Fact]
+    public unsafe void SidFontInsCodec_EarlyGateOffWavetable_RoundTripsVerbatim()
+    {
+        var g = new NativeSidGenome
+        {
+            Ad = 0x00,
+            Sr = 0xF6,
+            GateTimer = 0x02,
+            FirstWave = 0x09,
+            WtLen = 3,
+            WtLoop = -1,
+            PtInit = 0x0800,
+            MaxGateSec = 0.75f,
+        };
+        g.WtWave[0] = 0x41; g.WtNote[0] = 0x00;
+        g.WtWave[1] = 0x04; g.WtNote[1] = 0x80;
+        g.WtWave[2] = 0x40; g.WtNote[2] = 0x80;
+
+        var f = new NativeFilterSpec();
+
+        // 1. GenomeTables export/readback
+        var instruments = new List<InstrumentDef>(1);
+        var tables = new SongTables();
+        var emitter = new ChipForge.Core.Autotune.TableEmitter();
+        int? id = ChipForge.Core.Autotune.GenomeTables.ExportGenomeAsInstrument(instruments, tables, emitter, in g, "EarlyGateOff");
+        Assert.NotNull(id);
+        var (rtTblG, _, tblApprox, tblNotes) = ChipForge.Core.Autotune.GenomeTables.ReadGenomeDetailed(instruments[0], tables, multispeed: 1);
+        Assert.False(tblApprox, $"GenomeTables roundtrip should be exact, got: {tblNotes}");
+        Assert.Equal((byte)3, rtTblG.WtLen);
+        Assert.Equal((sbyte)-1, rtTblG.WtLoop);
+        Assert.Equal((byte)0x41, rtTblG.WtWave[0]); Assert.Equal((byte)0x00, rtTblG.WtNote[0]);
+        Assert.Equal((byte)0x04, rtTblG.WtWave[1]); Assert.Equal((byte)0x80, rtTblG.WtNote[1]);
+        Assert.Equal((byte)0x40, rtTblG.WtWave[2]); Assert.Equal((byte)0x80, rtTblG.WtNote[2]);
+
+        // 2. SidFontInsCodec (.ins GTI5) export/import roundtrip
+        SidFontLayer layer = SidFontLayer.FromNative(in g, in f, "8580");
+        byte[] insBytes = SidFontInsCodec.ExportToInsBytes(layer, "EarlyGateOff");
+        SidFontEntry imported = SidFontInsCodec.ImportFromInsBytes(insBytes, out bool insApprox, out string insNotes, chip: "8580");
+        Assert.False(insApprox, $"SidFontInsCodec roundtrip should be exact, got: {insNotes}");
+        NativeSidGenome rtInsG = imported.Cells[0].Tiers[0].Layers[0].ResolveGenome();
+        Assert.Equal((byte)3, rtInsG.WtLen);
+        Assert.Equal((sbyte)-1, rtInsG.WtLoop);
+        Assert.Equal((byte)0x41, rtInsG.WtWave[0]); Assert.Equal((byte)0x00, rtInsG.WtNote[0]);
+        Assert.Equal((byte)0x04, rtInsG.WtWave[1]); Assert.Equal((byte)0x80, rtInsG.WtNote[1]);
+        Assert.Equal((byte)0x40, rtInsG.WtWave[2]); Assert.Equal((byte)0x80, rtInsG.WtNote[2]);
+    }
+
+    [Fact]
     public void SidFontCategories_CoversAll128GmProgramsAnd61PercussionNotes()
     {
         var seenCats = new HashSet<string>();

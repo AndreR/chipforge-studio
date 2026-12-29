@@ -3863,7 +3863,7 @@ fn push_coord_vib_grid_cands(
     }
 }
 
-fn push_coord_wave_cands(
+pub(super) fn push_coord_wave_cands(
     best: &SidGenome,
     wave_pool: &[u8],
     ax: usize,
@@ -3874,9 +3874,12 @@ fn push_coord_wave_cands(
     let base_idx = if wt_len <= 1 {
         Some(0usize)
     } else {
-        (0..wt_len).rfind(|&i| (0x10..0xF0).contains(&best.wt_wave[i]))
+        (0..wt_len)
+            .rfind(|&i| (0x10..0xE0).contains(&best.wt_wave[i]) && (best.wt_wave[i] & 0x01) != 0)
+            .or_else(|| (0..wt_len).rfind(|&i| (0x10..0xF0).contains(&best.wt_wave[i])))
     };
     if let Some(bi) = base_idx {
+        let old_wave = best.wt_wave[bi];
         for &w in wave_pool {
             let mut c = *best;
             if c.wt_len == 0 {
@@ -3889,6 +3892,14 @@ fn push_coord_wave_cands(
             if (w & 0x80) == 0 && c.wt_note[bi] >= 0x81 {
                 c.wt_note[bi] = 0x00;
             }
+            // Keep any paired trailing early-GateOff row (`wave & 0xFE`) in lockstep with the active wave.
+            let c_len = (c.wt_len as usize).min(16);
+            for tw in c.wt_wave[..c_len].iter_mut().skip(bi + 1) {
+                if (0x10..0xE0).contains(tw) && (*tw & 0x01) == 0 && (*tw & 0xFE) == (old_wave & 0xFE)
+                {
+                    *tw = w & 0xFE;
+                }
+            }
             sanitize_pulsetable(&mut c);
             finalize_coord_adsr(&mut c, ms);
             if c != *best {
@@ -3897,6 +3908,338 @@ fn push_coord_wave_cands(
         }
     }
     base_idx
+}
+
+struct EarlyGateOffLandmarks {
+    knee_f: usize,
+    half_f: usize,
+    qtr_f: usize,
+    min_gate_f: usize,
+    est_rel_nibble: u8,
+}
+
+fn estimate_early_gateoff_landmarks(
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+) -> Option<EarlyGateOffLandmarks> {
+    let n = ref_feats.len();
+    if n == 0 {
+        return None;
+    }
+    let mut valid_count = 0usize;
+    let mut knees: Vec<usize> = Vec::with_capacity(n);
+    let mut halves: Vec<usize> = Vec::with_capacity(n);
+    let mut qtrs: Vec<usize> = Vec::with_capacity(n);
+    let mut min_gate_f = usize::MAX;
+
+    for (idx, rf) in ref_feats.iter().enumerate() {
+        let rms = &rf.rms;
+        let gate_f = match samples.get(idx) {
+            Some(s) if s.gate_sec > 0.0 => {
+                let sg = (s.gate_sec as f64 * PAL_FPS).round() as usize;
+                rf.gate_frames.min(rms.len()).min(sg)
+            }
+            _ => rf.gate_frames.min(rms.len()),
+        };
+        if gate_f < 6 {
+            continue;
+        }
+        let peak = rms[..gate_f].iter().copied().fold(0.0f32, f32::max);
+        if peak <= 1e-4 {
+            continue;
+        }
+        valid_count += 1;
+
+        let late_span = (gate_f / 4).max(2);
+        let late_start = gate_f.saturating_sub(late_span);
+        let late_rms = rms[late_start..gate_f].iter().sum::<f32>() / (gate_f - late_start) as f32;
+        let late_ratio = late_rms / peak;
+        let early_ref = rf.sust_early_rms.max(peak);
+
+        if late_ratio > 0.60 || rf.sust_late_rms > early_ref * 0.72 {
+            continue;
+        }
+
+        let rise_f = rf.rise_frame.min(gate_f.saturating_sub(3));
+        let search_end = gate_f.saturating_sub(1);
+        let Some(rel_half) = rms[rise_f..search_end].iter().position(|&v| v <= 0.50 * peak) else {
+            continue;
+        };
+        let half_f = (rise_f + rel_half).clamp(1, search_end);
+        let knee_f = rms[rise_f..=half_f]
+            .iter()
+            .position(|&v| v <= 0.80 * peak)
+            .map(|p| (rise_f + p).clamp(1, half_f))
+            .unwrap_or_else(|| rise_f.max(1));
+        let qtr_f = rms[half_f..search_end]
+            .iter()
+            .position(|&v| v <= 0.25 * peak)
+            .map(|p| (half_f + p).clamp(half_f, search_end))
+            .unwrap_or(half_f);
+
+        knees.push(knee_f);
+        halves.push(half_f);
+        qtrs.push(qtr_f);
+        min_gate_f = min_gate_f.min(gate_f);
+    }
+
+    if valid_count == 0 || knees.len() * 2 <= valid_count {
+        return None;
+    }
+
+    knees.sort_unstable();
+    halves.sort_unstable();
+    qtrs.sort_unstable();
+    let mid = knees.len() / 2;
+    let knee_f = knees[mid];
+    let half_f = halves[mid];
+    let qtr_f = qtrs[mid];
+
+    // Convert the median 0.80 -> 0.25 drop span (in 50 Hz PAL frames) into the nearest hardware
+    // SID Release nibble using SID_ATT_MS_TBL (full SID Decay/Release ≈ 3 * Attack ms; 0.80->0.25 ≈ 0.5 of full).
+    let drop_frames = qtr_f.saturating_sub(knee_f).max(1) as f64;
+    let drop_ms = drop_frames * (1000.0 / PAL_FPS);
+    let est_att_ms = (drop_ms / 0.5) / 3.0;
+    let mut est_rel_nibble = 0u8;
+    let mut best_log_err = f64::INFINITY;
+    for (r, &att_ms) in crate::sid_model::SID_ATT_MS_TBL.iter().enumerate() {
+        let err = (est_att_ms.max(1e-3).ln() - att_ms.ln()).abs();
+        if err < best_log_err {
+            best_log_err = err;
+            est_rel_nibble = r as u8;
+        }
+    }
+
+    Some(EarlyGateOffLandmarks {
+        knee_f,
+        half_f,
+        qtr_f,
+        min_gate_f,
+        est_rel_nibble,
+    })
+}
+
+#[inline]
+fn wt_prefix_ticks(firstwave: u8, rows: &[(u8, u8)]) -> usize {
+    let mut ticks = usize::from(firstwave < 0xFE);
+    for &(w, _n) in rows {
+        if (0x00..=0x0F).contains(&w) {
+            ticks += (w as usize) + 1;
+        } else {
+            ticks += 1;
+        }
+    }
+    ticks
+}
+
+#[inline]
+fn encode_wt_delay_rows(mut ticks: usize, max_rows: usize) -> Option<Vec<(u8, u8)>> {
+    let mut rows = Vec::new();
+    while ticks > 0 {
+        if rows.len() >= max_rows {
+            return None;
+        }
+        let chunk = ticks.min(16);
+        rows.push(((chunk - 1) as u8, 0x80));
+        ticks -= chunk;
+    }
+    Some(rows)
+}
+
+#[inline]
+fn is_wt_gateoff_row(w: u8, n: u8) -> bool {
+    ((0x10..0xE0).contains(&w) && (w & 0x01) == 0)
+        || (w == 0xF7 && (0x10..0xE0).contains(&n) && (n & 0x01) == 0)
+}
+
+#[inline]
+fn is_wt_active_wave_row(w: u8, n: u8) -> Option<u8> {
+    if (0x10..0xE0).contains(&w) && (w & 0x01) != 0 {
+        Some(w)
+    } else if w == 0xF7 && (0x10..0xE0).contains(&n) && (n & 0x01) != 0 {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+/// Generates targeted, signal-proportional early GateOff (`wave & 0xFE`) wavetable candidates.
+/// Fires ONLY when `ref_feats` decay meaningfully before `gate_frames` (zero extra candidates on
+/// flat/sustained references). Leaves `max_gate_sec` untouched, enforces `wt_len <= 16` and
+/// `wt_loop = -1` (never inside an infinite WT loop), preserves `0xF5`/`0xF6`/`0xF7` commands and
+/// meaningful `0x80` delay rows, and calls `finalize_coord_adsr`.
+pub(super) fn push_coord_early_gateoff_cands(
+    best: &SidGenome,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    ms: i32,
+    ax: usize,
+    out: &mut Vec<(usize, SidGenome)>,
+) {
+    let Some(lm) = estimate_early_gateoff_landmarks(samples, ref_feats) else {
+        return;
+    };
+    let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+    let gt_sub = if (best.gatetimer & 0x40) == 0 {
+        (best.gatetimer & 0x3F) as usize
+    } else {
+        0
+    };
+    let raw_gate_ticks = ((lm.min_gate_f as f64 * ms_scale).round() as usize).saturating_sub(gt_sub);
+    if raw_gate_ticks < 4 {
+        return;
+    }
+    let max_safe_tick = raw_gate_ticks.saturating_sub(1);
+
+    let wt_len = (best.wt_len as usize).min(16);
+    let existing_off_idx = (0..wt_len).find(|&i| is_wt_gateoff_row(best.wt_wave[i], best.wt_note[i]));
+
+    let (core_prefix, off_row, had_gateoff): (Vec<(u8, u8)>, (u8, u8), bool) =
+        if let Some(oi) = existing_off_idx {
+            let mut end = oi;
+            // Strip only pure trailing `(0x00..=0x0F, 0x80)` delay rows immediately before GateOff;
+            // keep any `0xF5`/`0xF6`/`0xF7` command or non-`0x80` delay row intact.
+            while end > 0 && (0x00..=0x0F).contains(&best.wt_wave[end - 1]) && best.wt_note[end - 1] == 0x80 {
+                end -= 1;
+            }
+            let prefix = (0..end)
+                .map(|i| (best.wt_wave[i], best.wt_note[i]))
+                .collect();
+            (prefix, (best.wt_wave[oi], best.wt_note[oi]), true)
+        } else {
+            let mut prefix: Vec<(u8, u8)> = Vec::with_capacity(wt_len.max(1));
+            if wt_len == 0 {
+                let init_w = if (0x10..0xE0).contains(&best.firstwave) {
+                    best.firstwave | 0x01
+                } else {
+                    0x41
+                };
+                prefix.push((init_w, 0x00));
+            } else {
+                for i in 0..wt_len {
+                    let w = best.wt_wave[i];
+                    // Never append unreachable rows after a WT jump (0xF8) or stop (0xFE).
+                    if w == 0xF8 || w == 0xFE {
+                        return;
+                    }
+                    prefix.push((w, best.wt_note[i]));
+                }
+            }
+            let Some(last_active_w) = prefix
+                .iter()
+                .rev()
+                .find_map(|&(w, n)| is_wt_active_wave_row(w, n))
+            else {
+                return;
+            };
+            (prefix, (last_active_w & 0xFE, 0x80), false)
+        };
+
+    if core_prefix.is_empty() || core_prefix.len() + 1 > 16 {
+        return;
+    }
+
+    let prefix_ticks = wt_prefix_ticks(best.firstwave, &core_prefix);
+    if prefix_ticks >= max_safe_tick {
+        return;
+    }
+    let max_delay_rows = 16 - core_prefix.len() - 1;
+
+    let raw_pal_targets = [
+        (lm.knee_f * 3 / 4).max(1),
+        lm.knee_f.saturating_sub(1).max(1),
+        lm.knee_f,
+        ((lm.knee_f + lm.half_f) / 2).max(1),
+        lm.half_f,
+        lm.qtr_f,
+    ];
+    let mut tick_targets: Vec<usize> = Vec::with_capacity(raw_pal_targets.len());
+    for pal_f in raw_pal_targets {
+        let t = ((pal_f as f64 * ms_scale).round() as usize).clamp(prefix_ticks, max_safe_tick - 1);
+        if !tick_targets.contains(&t) {
+            tick_targets.push(t);
+        }
+    }
+
+    let knee_tick = ((lm.knee_f as f64 * ms_scale).round() as usize).clamp(prefix_ticks, max_safe_tick - 1);
+    let knee_m1_tick =
+        ((lm.knee_f.saturating_sub(1).max(1) as f64 * ms_scale).round() as usize).clamp(prefix_ticks, max_safe_tick - 1);
+
+    let push_unique = |mut c: SidGenome, out: &mut Vec<(usize, SidGenome)>| {
+        finalize_coord_adsr(&mut c, ms);
+        if c != *best && !out.iter().any(|(_, existing)| *existing == c) {
+            out.push((ax, c));
+        }
+    };
+
+    let build_cand = |target_tick: usize, sr_override: Option<u8>| -> Option<SidGenome> {
+        let delay_ticks = target_tick.saturating_sub(prefix_ticks);
+        let delay_rows = encode_wt_delay_rows(delay_ticks, max_delay_rows)?;
+        let total_len = core_prefix.len() + delay_rows.len() + 1;
+        if total_len > 16 {
+            return None;
+        }
+        let mut c = *best;
+        c.wt_wave = [0u8; 16];
+        c.wt_note = [0u8; 16];
+        let mut pos = 0usize;
+        for &(w, n) in &core_prefix {
+            c.wt_wave[pos] = w;
+            c.wt_note[pos] = n;
+            pos += 1;
+        }
+        for &(w, n) in &delay_rows {
+            c.wt_wave[pos] = w;
+            c.wt_note[pos] = n;
+            pos += 1;
+        }
+        c.wt_wave[pos] = off_row.0;
+        c.wt_note[pos] = off_row.1;
+        c.wt_len = total_len as u8;
+        c.wt_loop = -1;
+        if let Some(sr) = sr_override {
+            c.sr = sr;
+        }
+        Some(c)
+    };
+
+    for &t in &tick_targets {
+        if let Some(c) = build_cand(t, None) {
+            push_unique(c, out);
+        }
+        if !had_gateoff && (t == knee_tick || t == knee_m1_tick) {
+            let cur_s = (best.sr >> 4) & 0x0F;
+            let cur_r = best.sr & 0x0F;
+            if lm.est_rel_nibble != cur_r {
+                let coupled_sr = (cur_s << 4) | lm.est_rel_nibble;
+                if let Some(c) = build_cand(t, Some(coupled_sr)) {
+                    push_unique(c, out);
+                }
+            }
+            // Bridge single-stage Decay seeds (S < 12) directly to hold + early GateOff Release.
+            if cur_s < 12 {
+                let hold_sr = 0xF0 | lm.est_rel_nibble;
+                if let Some(c) = build_cand(t, Some(hold_sr)) {
+                    push_unique(c, out);
+                }
+            }
+        }
+    }
+
+    // When an early GateOff already exists, also offer reverting to the non-GateOff prefix
+    // so coordinate descent can cleanly undo an unproductive GateOff.
+    if had_gateoff && core_prefix.iter().any(|&(w, n)| is_wt_active_wave_row(w, n).is_some()) {
+        let mut c = *best;
+        c.wt_wave = [0u8; 16];
+        c.wt_note = [0u8; 16];
+        for (i, &(w, n)) in core_prefix.iter().enumerate() {
+            c.wt_wave[i] = w;
+            c.wt_note[i] = n;
+        }
+        c.wt_len = core_prefix.len() as u8;
+        c.wt_loop = -1;
+        push_unique(c, out);
+    }
 }
 
 fn collect_best_per_axis<const N: usize>(
@@ -4084,6 +4427,7 @@ pub(super) fn coordinate_descent_polish(
                     push_coord_vib_grid_cands(&best, ms, 11, &mut tagged);
                 }
             }
+            push_coord_early_gateoff_cands(&best, samples, ref_feats, ms, 13, &mut tagged);
             if tagged.is_empty() {
                 break;
             }
@@ -4103,7 +4447,7 @@ pub(super) fn coordinate_descent_polish(
                 use_par,
             );
             let axis_best =
-                collect_best_per_axis::<13>(&tagged, eval_cache, voices_mode, multispeed, best_loss);
+                collect_best_per_axis::<14>(&tagged, eval_cache, voices_mode, multispeed, best_loss);
             if axis_best.iter().filter(|x| x.1.is_some()).count() >= 2 {
                 let mut combo_adsr = merge_adsr_axis_bests(
                     &best,
@@ -4176,6 +4520,18 @@ pub(super) fn coordinate_descent_polish(
                 combo_all.vibdelay = combo_mod.vibdelay;
                 combo_all.vib_shift = combo_mod.vib_shift;
                 combo_all.vib_cmp = combo_mod.vib_cmp;
+                if let Some(g) = axis_best[13].1 {
+                    combo_all.wt_len = g.wt_len;
+                    combo_all.wt_loop = g.wt_loop;
+                    combo_all.wt_wave = g.wt_wave;
+                    combo_all.wt_note = g.wt_note;
+                    if axis_best[2].1.is_none() && (g.sr & 0xF0) != (best.sr & 0xF0) {
+                        combo_all.sr = (g.sr & 0xF0) | (combo_all.sr & 0x0F);
+                    }
+                    if axis_best[3].1.is_none() && (g.sr & 0x0F) != (best.sr & 0x0F) {
+                        combo_all.sr = (combo_all.sr & 0xF0) | (g.sr & 0x0F);
+                    }
+                }
                 sanitize_pulsetable(&mut combo_all);
                 finalize_coord_adsr(&mut combo_all, ms);
 
@@ -4267,6 +4623,10 @@ pub(super) fn coordinate_descent_polish(
             eval_axis(buf, &mut best, &mut best_loss);
         }
     }
+
+    let mut go_buf = Vec::new();
+    push_coord_early_gateoff_cands(&best, samples, ref_feats, ms, 13, &mut go_buf);
+    eval_axis(go_buf, &mut best, &mut best_loss);
 
     canonicalize_dead_vibrato(&mut best, max_rendered_note_frames(samples, ref_feats, multispeed));
     (best_loss, best)
@@ -4383,8 +4743,19 @@ pub fn focused_48k_coord_polish(
                         combo_all.wt_note[0] = 0x00;
                     }
                     let src_bi = bi.min((g.wt_len as usize).saturating_sub(1));
-                    combo_all.wt_wave[bi] = g.wt_wave[src_bi];
+                    let old_wave = best.wt_wave[bi];
+                    let new_wave = g.wt_wave[src_bi];
+                    combo_all.wt_wave[bi] = new_wave;
                     combo_all.wt_note[bi] = g.wt_note[src_bi];
+                    let cur_len = (combo_all.wt_len as usize).min(16);
+                    for tw in combo_all.wt_wave[..cur_len].iter_mut().skip(bi + 1) {
+                        if (0x10..0xE0).contains(tw)
+                            && (*tw & 0x01) == 0
+                            && (*tw & 0xFE) == (old_wave & 0xFE)
+                        {
+                            *tw = new_wave & 0xFE;
+                        }
+                    }
                 }
                 if let Some(g) = axis_best[5].1 {
                     combo_all.pt_init = g.pt_init;

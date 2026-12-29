@@ -1133,3 +1133,303 @@ fn pt_table_search_guarded_and_improves_dynamic_pw_burst() {
         best_g.pt_len
     );
 }
+
+#[test]
+fn test_early_gateoff_wt_stepper_and_renderer_hardware_release() {
+    let sr = 24000u32;
+
+    // 1. Standard HR (firstwave = 0x09) with 0x41 -> 0x04 delay (5 ticks) -> 0x40 (GateOff)
+    // Exact frame schedule: f=0: 0x09, f=1: 0x41, f=2..=6: 0x41 (5 ticks), f=7..: 0x40!
+    let renderer_1x = FastGt2SidRenderer::new(sr, false, 1);
+    let mut g_off = SidGenome {
+        ad: 0x00,
+        sr: 0xF5, // S=15, R=5 (~168 ms full release)
+        firstwave: 0x09,
+        gatetimer: 0x02,
+        pt_init: 0x0800,
+        max_gate_sec: 0.75,
+        ..SidGenome::default()
+    };
+    set_wt_rows(&mut g_off, &[(0x41, 0x00), (0x04, 0x80), (0x40, 0x80)]);
+    let vf = renderer_1x.build_voice_frames_ex(&g_off, 60, 0.80, 1.0, 1, true, None, None, 0.0);
+    assert_eq!(vf.frame_ctrl[0], 0x09);
+    for (f, &ctrl) in vf.frame_ctrl.iter().enumerate().take(7).skip(1) {
+        assert_eq!(ctrl, 0x41, "expected gated-on 0x41 at frame {f}");
+    }
+    for (f, &ctrl) in vf.frame_ctrl.iter().enumerate().skip(7) {
+        assert_eq!(ctrl, 0x40, "expected gated-off 0x40 at frame {f}");
+    }
+    assert_eq!(g_off.max_gate_sec, 0.75, "MaxGateSec must stay untouched");
+
+    // Verify hardware Release actually attenuates the rendered waveform well before note gate-off.
+    let mut g_hold = g_off;
+    set_wt_rows(&mut g_hold, &[(0x41, 0x00)]);
+    let sample = NoteSample {
+        midi_pitch: 60,
+        gate_sec: 0.80,
+        velocity_dyn: 1.0,
+    };
+    let (wav_off, _, _) = super::eval::render_cross_sid_mix_exact_with_peak(
+        &[(&g_off, None, 0.0, 15)],
+        &sample,
+        &renderer_1x,
+        false,
+        None,
+    );
+    let (wav_hold, _, _) = super::eval::render_cross_sid_mix_exact_with_peak(
+        &[(&g_hold, None, 0.0, 15)],
+        &sample,
+        &renderer_1x,
+        false,
+        None,
+    );
+    let s0 = (0.55 * sr as f64) as usize;
+    let s1 = (0.72 * sr as f64) as usize;
+    let rms_of = |w: &[f32]| -> f32 {
+        let sl = &w[s0.min(w.len())..s1.min(w.len())];
+        (sl.iter().map(|&v| v * v).sum::<f32>() / sl.len().max(1) as f32).sqrt()
+    };
+    let rms_off = rms_of(&wav_off);
+    let rms_hold = rms_of(&wav_hold);
+    assert!(
+        rms_hold > 0.05 && rms_off < rms_hold * 0.05,
+        "early GateOff WT row must trigger hardware Release before note gate-off (rms_off={rms_off}, rms_hold={rms_hold})"
+    );
+
+    // 2. No-HR (firstwave = 0xFF) sawtooth 0x21 -> delay -> 0x20 at multispeed 2x
+    let renderer_2x = FastGt2SidRenderer::new(sr, false, 2);
+    let mut g_2x = SidGenome {
+        ad: 0x00,
+        sr: 0xF4,
+        firstwave: 0xFF,
+        gatetimer: 0x82,
+        ..SidGenome::default()
+    };
+    set_wt_rows(&mut g_2x, &[(0x21, 0x00), (0x05, 0x80), (0x20, 0x80)]);
+    let vf_2x = renderer_2x.build_voice_frames_ex(&g_2x, 60, 0.40, 1.0, 1, true, None, None, 0.0);
+    // f=0: 0x21, f=1..=6: 0x21 (6 ticks for 0x05), f=7..: 0x20
+    assert_eq!(vf_2x.frame_ctrl[0], 0x21);
+    assert_eq!(vf_2x.frame_ctrl[6], 0x21);
+    assert_eq!(vf_2x.frame_ctrl[7], 0x20);
+}
+
+#[test]
+fn test_push_coord_early_gateoff_cands_trigger_invariants_and_loss() {
+    let _gpu_guard = crate::cuda_backend::gpu_test_read_lock();
+    let sr = 24000u32;
+    let renderer = FastGt2SidRenderer::new(sr, false, 1);
+    let sample = NoteSample {
+        midi_pitch: 60,
+        gate_sec: 0.80,
+        velocity_dyn: 1.0,
+    };
+
+    // 1. Flat steady sustained reference must emit ZERO early GateOff candidates.
+    let mut flat_g = SidGenome {
+        ad: 0x00,
+        sr: 0xF4,
+        firstwave: 0x09,
+        pt_init: 0x0800,
+        ..SidGenome::default()
+    };
+    set_wt_rows(&mut flat_g, &[(0x41, 0x00)]);
+    let (flat_wav, flat_ep, flat_rp) = super::eval::render_cross_sid_mix_exact_with_peak(
+        &[(&flat_g, None, 0.0, 15)],
+        &sample,
+        &renderer,
+        false,
+        None,
+    );
+    let flat_feat = compute_audio_features_with_peak(
+        &flat_wav,
+        sr,
+        60,
+        Some(0.80),
+        flat_ep,
+        Some(flat_rp),
+        RESID_PATCH_FLAG_IS_REF,
+    );
+    let mut flat_out = Vec::new();
+    super::search_1v::push_coord_early_gateoff_cands(
+        &flat_g,
+        &[sample],
+        &[flat_feat],
+        1,
+        13,
+        &mut flat_out,
+    );
+    assert!(
+        flat_out.is_empty(),
+        "flat sustained reference must emit 0 early GateOff candidates, got {}",
+        flat_out.len()
+    );
+
+    // 2. Decaying synthetic target with early GateOff at frame 7, S=15, R=6.
+    let mut target_g = SidGenome {
+        ad: 0x00,
+        sr: 0xF6,
+        firstwave: 0x09,
+        gatetimer: 0x02,
+        pt_init: 0x0800,
+        max_gate_sec: -1.0,
+        ..SidGenome::default()
+    };
+    set_wt_rows(&mut target_g, &[(0x41, 0x00), (0x04, 0x80), (0x40, 0x80)]);
+    let (target_wav, target_ep, target_rp) = super::eval::render_cross_sid_mix_exact_with_peak(
+        &[(&target_g, None, 0.0, 15)],
+        &sample,
+        &renderer,
+        false,
+        None,
+    );
+    let target_feat = compute_audio_features_with_peak(
+        &target_wav,
+        sr,
+        60,
+        Some(0.80),
+        target_ep,
+        Some(target_rp),
+        RESID_PATCH_FLAG_IS_REF,
+    );
+
+    // Baseline non-GateOff decaying candidate (S=0, D=7, R=0) with MaxGateSec sentinel.
+    let mut base_g = SidGenome {
+        ad: 0x07,
+        sr: 0x00,
+        firstwave: 0x09,
+        gatetimer: 0x02,
+        pt_init: 0x0800,
+        max_gate_sec: 0.42,
+        ..SidGenome::default()
+    };
+    set_wt_rows(&mut base_g, &[(0x41, 0x00)]);
+    let mut cands = Vec::new();
+    super::search_1v::push_coord_early_gateoff_cands(
+        &base_g,
+        &[sample],
+        std::slice::from_ref(&target_feat),
+        1,
+        13,
+        &mut cands,
+    );
+    assert!(
+        !cands.is_empty(),
+        "decaying reference on long sustained gate must emit early GateOff candidates"
+    );
+    for (_, c) in &cands {
+        assert!(c.wt_len <= 16, "wt_len must stay <= 16");
+        assert_eq!(c.wt_loop, -1, "early GateOff must never sit inside a WT loop");
+        assert_eq!(c.max_gate_sec, 0.42, "max_gate_sec must remain strictly untouched");
+        let last = c.wt_len as usize - 1;
+        assert_eq!(c.wt_wave[last], 0x40, "expected trailing 0x40 GateOff row");
+        assert_eq!(c.wt_note[last], 0x80, "expected 0x80 unchanged-pitch note on GateOff row");
+    }
+
+    // Verify loss strictly improves over the non-GateOff baseline.
+    let base_loss = eval_single_genome_ms_ex(
+        &base_g,
+        &[sample],
+        std::slice::from_ref(&target_feat),
+        None,
+        1,
+        1,
+        0.0,
+        &renderer,
+        false,
+        false,
+    );
+    let cand_genomes: Vec<SidGenome> = cands.iter().map(|&(_, g)| g).collect();
+    let mut eval_cache = HashMap::new();
+    let (best_cand, best_loss) = eval_population_cached(
+        &cand_genomes,
+        &mut eval_cache,
+        None,
+        &[sample],
+        std::slice::from_ref(&target_feat),
+        None,
+        1,
+        1,
+        0.0,
+        &renderer,
+        false,
+        false,
+    );
+    assert!(
+        best_loss < base_loss,
+        "early GateOff candidate must improve loss on decaying target (base={base_loss}, best={best_loss})"
+    );
+    assert_eq!(best_cand.wt_wave[(best_cand.wt_len - 1) as usize], 0x40);
+
+    // 3. Verify multispeed proportional scaling (0.5x / 1x / 2x / 4x)
+    let min_off_tick = |ms: i32| -> usize {
+        let mut out = Vec::new();
+        super::search_1v::push_coord_early_gateoff_cands(
+            &base_g,
+            &[sample],
+            std::slice::from_ref(&target_feat),
+            ms,
+            13,
+            &mut out,
+        );
+        assert!(!out.is_empty(), "expected candidates at ms={ms}");
+        let g = out[0].1;
+        let mut ticks = usize::from(g.firstwave < 0xFE);
+        for &w in &g.wt_wave[..(g.wt_len as usize - 1)] {
+            ticks += if (0x00..=0x0F).contains(&w) { (w as usize) + 1 } else { 1 };
+        }
+        ticks
+    };
+    let t_1x = min_off_tick(1);
+    let t_2x = min_off_tick(2);
+    let t_4x = min_off_tick(4);
+    assert!(t_2x > t_1x && t_4x > t_2x, "GateOff ticks must scale with ms_scale (1x={t_1x}, 2x={t_2x}, 4x={t_4x})");
+
+    // 4. Preserve 0xF5 / 0xF6 / 0xF7 commands & clamp_cmd_setsr_invariant; skip after 0xF8/0xFE.
+    let mut cmd_g = SidGenome {
+        ad: 0x00,
+        sr: 0x86,
+        firstwave: 0x09,
+        pt_init: 0x0800,
+        ..SidGenome::default()
+    };
+    set_wt_rows(&mut cmd_g, &[(0xF5, 0x01), (0xF6, 0xF4), (0xF7, 0x41)]);
+    let mut cmd_out = Vec::new();
+    super::search_1v::push_coord_early_gateoff_cands(
+        &cmd_g,
+        &[sample],
+        std::slice::from_ref(&target_feat),
+        1,
+        13,
+        &mut cmd_out,
+    );
+    assert!(!cmd_out.is_empty());
+    for (_, c) in &cmd_out {
+        assert_eq!((c.wt_wave[0], c.wt_note[0]), (0xF5, 0x01));
+        assert_eq!(c.wt_wave[1], 0xF6);
+        assert!((c.wt_note[1] >> 4) <= 4, "clamp_cmd_setsr_invariant must clamp 0xF6 S nibble");
+        assert_eq!((c.wt_wave[2], c.wt_note[2]), (0xF7, 0x41));
+        assert_eq!(c.wt_wave[(c.wt_len - 1) as usize], 0x40);
+        assert_eq!(c.wt_loop, -1);
+    }
+
+    let mut jump_g = base_g;
+    set_wt_rows(&mut jump_g, &[(0x41, 0x00), (0xF8, 0x01)]);
+    let mut jump_out = Vec::new();
+    super::search_1v::push_coord_early_gateoff_cands(
+        &jump_g,
+        &[sample],
+        std::slice::from_ref(&target_feat),
+        1,
+        13,
+        &mut jump_out,
+    );
+    assert!(jump_out.is_empty(), "must never append unreachable GateOff rows after 0xF8 jump");
+
+    // 5. push_coord_wave_cands keeps paired trailing GateOff row in lockstep (0x41/0x40 -> 0x21/0x20).
+    let mut wave_out = Vec::new();
+    super::search_1v::push_coord_wave_cands(&target_g, &[0x21], 0, 1, &mut wave_out);
+    assert_eq!(wave_out.len(), 1);
+    assert_eq!(wave_out[0].1.wt_wave[0], 0x21);
+    assert_eq!(wave_out[0].1.wt_wave[2], 0x20);
+    assert_eq!(wave_out[0].1.wt_note[2], 0x80);
+}
