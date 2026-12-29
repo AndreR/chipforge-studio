@@ -17,7 +17,15 @@ const VOICE_COLORS = [
 const BUS_COLOR = "#5CC8FF";
 const MASTER_COLOR = "#F59E0B";
 const NOTE_NAMES = ["C-", "C#", "D-", "D#", "E-", "F-", "F#", "G-", "G#", "A-", "A#", "B-"];
-const WAVE_BITS = [["TRI", 0x10], ["SAW", 0x20], ["PLS", 0x40], ["NOI", 0x80], ["RNG", 0x04], ["SYN", 0x02], ["GAT", 0x01]];
+const WAVE_BITS = [
+  ["TRI", "T", 0x10],
+  ["SAW", "S", 0x20],
+  ["PLS", "P", 0x40],
+  ["NOI", "N", 0x80],
+  ["RNG", "R", 0x04],
+  ["SYN", "Y", 0x02],
+  ["GAT", "G", 0x01]
+];
 const CHIP_ADDR = [0xD400, 0xD420, 0xD440];
 
 // ---------- small helpers ----------
@@ -331,6 +339,8 @@ const el = {
 // ---------- state ----------
 let audioCtx = null;
 let workletNode = null;
+let bridgeAudio = null;
+let lastMediaPosStamp = 0;
 let analyser = null;
 let anaTime = null;
 let anaFreq = null;
@@ -743,23 +753,24 @@ function renderTelemetry(t) {
     const ins = t.insts[v];
     const name = ins ? currentMeta?.instruments?.[ins - 1] || "" : "";
     const wide = ui.line.w >= 430;
+    const compact = ui.line.w > 0 && ui.line.w < 360;
     const hdrCol = ui.muted ? VFD_AMBER : VFD_CYAN;
     const noteCol = ui.muted ? VFD_AMBER : (gate ? VFD_CYAN : "rgba(70, 250, 224, 0.52)");
     const parts = [
       ann(`V${v + 1}`, gate, hdrCol),
-      { k: "gap", w: 3 },
+      { k: "gap", w: compact ? 2 : 3 },
       { k: "seg", s: note, n: 3, c: noteCol },
       lbl("INS"),
       seg(ins ? hex(ins, 2) : "--", 2, VFD_AMBER),
       { k: "dot", s: name, n: 0, c: hdrCol },
       { k: "flex" },
-      ann("FLT", filtered, VFD_AMBER)
+      ann(compact ? "F" : "FLT", filtered, VFD_AMBER)
     ];
-    for (const [label, bit] of WAVE_BITS) {
+    for (const [label, shortLabel, bit] of WAVE_BITS) {
       if (!wide && (bit === 0x04 || bit === 0x02)) continue;
       // Desktop VoiceScopeStrip: TRI/SAW/PLS = Cyan; NOI/RNG/SYN/GAT = Amber.
       const isAmber = bit === 0x80 || bit === 0x04 || bit === 0x02 || bit === 0x01;
-      parts.push(ann(label, (ctrl & bit) !== 0, isAmber ? VFD_AMBER : VFD_CYAN));
+      parts.push(ann(compact ? shortLabel : label, (ctrl & bit) !== 0, isAmber ? VFD_AMBER : VFD_CYAN));
     }
     ui.line.set(parts);
     ui.line.canvas.setAttribute("aria-label", `Voice ${v + 1} ${note} instrument ${ins} ${name}`);
@@ -1017,6 +1028,7 @@ function renderTransport(outT) {
   const curStr = fmtClock(sec, true);
   setTimecode(curStr, fmtClock(dur, true));
   setVfd(el.tmTime, curStr);
+  if (playing && !seekDragging) syncMediaSessionPosition(sec, false);
 }
 
 function applyTelemetry(msg) {
@@ -1070,6 +1082,106 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
+// ---------- MediaSession (Android / OS notification & lockscreen controls) ----------
+// Chromium requires an active <audio> >= 5 s to promote a tab to an Android/OS MediaSession;
+// keeping reSID-fp connected directly to audioCtx.destination avoids MediaStream resampling wobble.
+function makeSilentWavUrl() {
+  const sr = 8000;
+  const samples = sr * 10; // 10 s mono 8-bit unsigned PCM (0x80 = exact silence, ~80 KB)
+  const buf = new ArrayBuffer(44 + samples);
+  const v = new DataView(buf);
+  const wStr = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  wStr(0, "RIFF"); v.setUint32(4, 36 + samples, true);
+  wStr(8, "WAVE"); wStr(12, "fmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr, true);
+  v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  wStr(36, "data"); v.setUint32(40, samples, true);
+  new Uint8Array(buf, 44).fill(0x80);
+  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+}
+
+function syncMediaSessionMeta() {
+  if (!("mediaSession" in navigator) || typeof MediaMetadata === "undefined" || !currentMeta) return;
+  const n = currentMeta.numSids || 1;
+  const sub = currentMeta.subtuneCount > 1 ? ` · Subtune ${(currentMeta.subtuneIndex || 0) + 1}/${currentMeta.subtuneCount}` : "";
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: currentMeta.title || "Imported .sng",
+      artist: currentMeta.author || "ChipForge .sng Player",
+      album: `${currentMeta.copyright ? `${currentMeta.copyright} · ` : ""}${n}× SID (${isNtsc ? "NTSC" : "PAL"})${sub}`,
+      artwork: [
+        { src: new URL("../assets/chipforge_icon.png", location.href).href, sizes: "256x256", type: "image/png" },
+        { src: new URL("../assets/chipforge_icon_24.png", location.href).href, sizes: "24x24", type: "image/png" }
+      ]
+    });
+  } catch { /* ignore unsupported metadata fields */ }
+}
+
+function syncMediaSessionPosition(sec, force = true) {
+  if (!("mediaSession" in navigator) || !navigator.mediaSession.setPositionState || !currentMeta) return;
+  const now = performance.now();
+  if (!force && now - lastMediaPosStamp < 1000) return;
+  const dur = durationSec();
+  if (!(dur > 0)) return;
+  lastMediaPosStamp = now;
+  try {
+    navigator.mediaSession.setPositionState({
+      duration: dur,
+      playbackRate: 1,
+      position: clamp(sec, 0, dur)
+    });
+  } catch { /* ignore */ }
+}
+
+function syncMediaSessionPlayback() {
+  if (bridgeAudio) {
+    if (playing) bridgeAudio.play().catch(() => {});
+    else bridgeAudio.pause();
+  }
+  if (!("mediaSession" in navigator)) return;
+  navigator.mediaSession.playbackState = !currentMeta ? "none" : playing ? "playing" : "paused";
+  syncMediaSessionPosition(lastSec, true);
+}
+
+function initMediaSessionHandlers() {
+  if (!("mediaSession" in navigator)) return;
+  const bind = (action, fn) => {
+    try { navigator.mediaSession.setActionHandler(action, fn); } catch { /* unsupported action */ }
+  };
+  bind("play", () => setPlaying(true).catch((e) => showError(String(e))));
+  bind("pause", () => setPlaying(false).catch((e) => showError(String(e))));
+  bind("stop", () => stop());
+  bind("seekbackward", (d) => {
+    if (!currentMeta) return;
+    seekRow(rowAtSec(clamp(lastSec - (d?.seekOffset || SEEK_STEP_SEC), 0, durationSec())));
+  });
+  bind("seekforward", (d) => {
+    if (!currentMeta) return;
+    seekRow(rowAtSec(clamp(lastSec + (d?.seekOffset || SEEK_STEP_SEC), 0, durationSec())));
+  });
+  bind("seekto", (d) => {
+    if (!currentMeta || typeof d?.seekTime !== "number") return;
+    seekRow(rowAtSec(clamp(d.seekTime, 0, durationSec())));
+  });
+  bind("previoustrack", () => stepSubtune(-1));
+  bind("nexttrack", () => stepSubtune(1));
+}
+
+function stepSubtune(delta) {
+  if (!workletNode || !currentMeta) return;
+  const count = currentMeta.subtuneCount || 1;
+  if (count > 1) {
+    const next = clamp((currentMeta.subtuneIndex || 0) + delta, 0, count - 1);
+    if (next !== currentMeta.subtuneIndex) {
+      el.selSubtune.value = String(next);
+      workletNode.port.postMessage({ type: "subtune", subtune: next });
+      return;
+    }
+  }
+  seekRow(0);
+}
+
 // ---------- worklet messages ----------
 function applyPlayingUi() {
   el.btnPlayIcon.innerHTML = `<use href="#i-${playing ? "pause" : "play"}"/>`;
@@ -1077,6 +1189,7 @@ function applyPlayingUi() {
   el.tpDot.classList.toggle("live", playing);
   if (playing) analyserTail = 30;
   if (currentMeta && el.engine.dataset.state !== "error") setStatus(playing ? "ok" : "idle", playing ? "Playing" : "Paused");
+  syncMediaSessionPlayback();
 }
 
 function handleWorkletMessage(msg) {
@@ -1124,6 +1237,7 @@ function handleWorkletMessage(msg) {
       rebuildStage(msg.meta.numSids);
       updateTimingUi();
       showError("");
+      syncMediaSessionMeta();
       applyPlayingUi();
       if (firstLoad) requestAnimationFrame(rebuildTicks);
       break;
@@ -1148,6 +1262,15 @@ async function ensureAudioReady() {
     setStatus("busy", "Loading reSID-fp WASM…");
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AudioCtx();
+    // Unlock a 10 s silent <audio> anchor synchronously inside the user gesture so Android/OS Chrome
+    // exposes MediaSession controls while reSID-fp outputs directly to audioCtx.destination (no wobble).
+    if ("mediaSession" in navigator && !bridgeAudio) {
+      bridgeAudio = document.createElement("audio");
+      bridgeAudio.src = makeSilentWavUrl();
+      bridgeAudio.loop = true;
+      bridgeAudio.setAttribute("playsinline", "");
+      bridgeAudio.play().catch(() => {});
+    }
     await audioCtx.audioWorklet.addModule("./worklet.js");
     workletNode = new AudioWorkletNode(audioCtx, "chipforge-sng-processor", {
       numberOfInputs: 0,
@@ -1221,18 +1344,26 @@ async function loadFile(file) {
 }
 
 // ---------- transport actions ----------
-async function togglePlay() {
+async function setPlaying(wantPlaying) {
   await ensureAudioReady();
   if (audioCtx.state === "suspended") await audioCtx.resume();
   if (!currentMeta) {
-    await loadDemo(true);
+    if (wantPlaying) await loadDemo(true);
     return;
   }
-  playing = !playing;
+  if (playing === wantPlaying) {
+    syncMediaSessionPlayback();
+    return;
+  }
+  playing = wantPlaying;
   workletNode.port.postMessage({ type: "play", value: playing });
   localToggleT = audioCtx.currentTime;
   lastT = outputTime();
   applyPlayingUi();
+}
+
+async function togglePlay() {
+  await setPlaying(!playing);
 }
 
 function seekRow(row) {
@@ -1241,6 +1372,7 @@ function seekRow(row) {
   workletNode.port.postMessage({ type: "seek", row: r });
   discardBeforeT = audioCtx.currentTime;
   resetTimeline(rowSecs[r] || 0);
+  syncMediaSessionPosition(rowSecs[r] || 0, true);
 }
 
 function stop() {
@@ -1401,6 +1533,7 @@ document.querySelectorAll("canvas.strip-line").forEach((n) => {
   line.set([{ k: "dot", s: text, n: 0, c: n.dataset.c === "amber" ? VFD_AMBER : VFD_CYAN }]);
   n.setAttribute("aria-label", text);
 });
+initMediaSessionHandlers();
 setStatus("idle", "Ready — open a .sng or play the demo");
 try {
   const gcCfg = JSON.parse($("goatcounter-cfg")?.textContent || "{}");
