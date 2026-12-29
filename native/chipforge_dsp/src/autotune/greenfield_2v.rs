@@ -1,3 +1,4 @@
+use super::seeds::clamp_cmd_setsr_invariant;
 use super::*;
 use crate::cuda_backend::{global_cuda_engine, GpuNoteJob};
 use std::sync::{Arc, Mutex, OnceLock};

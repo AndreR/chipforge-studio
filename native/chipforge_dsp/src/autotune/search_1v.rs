@@ -1,3 +1,12 @@
+use super::eval::{
+    build_gpu_note_job_with_filter, canonicalize_dead_vibrato, clear_vibrato,
+    cuda_should_batch_note_jobs, eval_population_cached, eval_population_cached_ex,
+    max_rendered_note_frames, try_eval_note_losses_cuda,
+    try_render_note_features_cuda_with_flags, try_upload_ref_handle,
+};
+use super::seeds::{
+    clamp_cmd_setsr_invariant, generate_analytical_seeds_ex, set_wt_rows, set_wt_rows_with_loop,
+};
 use super::*;
 
 #[inline]
@@ -111,6 +120,28 @@ pub(super) fn crossover_genomes(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline]
+fn pbt_breed_replacement(
+    donor_a: &SidGenome,
+    donor_b: Option<&SidGenome>,
+    rng: &mut SmallRng,
+    pbt_temp: f64,
+    multispeed: i32,
+    opts: &SearchOptions,
+) -> SidGenome {
+    let crossed = if let Some(other) = donor_b {
+        crossover_genomes(donor_a, other, rng, multispeed)
+    } else {
+        *donor_a
+    };
+    mutate_genome_ex(&crossed, rng, pbt_temp, multispeed, opts)
+}
+
+#[inline]
+fn pbt_temp_for_step(step_i: usize, steps_per_restart: usize) -> f64 {
+    (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.25)
+}
+
 pub(super) fn run_sa_restart(
     r_seed_loss: f32,
     r_seed: SidGenome,
@@ -615,12 +646,7 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
 
     let n_r = states.len();
     let funnel_enabled = n_r >= 6;
-    let cp_steps = [
-        ((steps_per_restart * 30) / 100).max(1),
-        ((steps_per_restart * 50) / 100).max(2),
-        ((steps_per_restart * 70) / 100).max(3),
-    ];
-    let recent_improve_grace = (steps_per_restart / 20).max(3);
+    let (cp_steps, recent_improve_grace) = funnel_checkpoints(steps_per_restart);
     let mut next_cp = 0usize;
 
     let (_, explore_steps, sig_patience) = sa_patience_params(steps_per_restart);
@@ -683,20 +709,17 @@ pub(super) fn run_sa_restarts_lockstep_cuda(
                     .map(|&di| (states[di].restart_best_loss, states[di].restart_best_genome))
                     .collect();
                 let mut replaced_genomes: Vec<(usize, SidGenome)> = Vec::with_capacity(laggards.len());
-                let pbt_temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.25);
+                let pbt_temp = pbt_temp_for_step(step_i, steps_per_restart);
                 for (li_pos, &idx) in laggards.iter().enumerate() {
                     if donor_snapshots.is_empty() {
                         break;
                     }
-                    let base_d = donor_snapshots[li_pos % donor_snapshots.len()].1;
+                    let base_d = &donor_snapshots[li_pos % donor_snapshots.len()].1;
+                    let other_d = (donor_snapshots.len() >= 2)
+                        .then(|| &donor_snapshots[(li_pos + 1) % donor_snapshots.len()].1);
                     let st = &mut states[idx];
-                    let crossed = if donor_snapshots.len() >= 2 {
-                        let other_d = donor_snapshots[(li_pos + 1) % donor_snapshots.len()].1;
-                        crossover_genomes(&base_d, &other_d, &mut st.rng, multispeed)
-                    } else {
-                        base_d
-                    };
-                    let mutated = mutate_genome_ex(&crossed, &mut st.rng, pbt_temp, multispeed, opts);
+                    let mutated =
+                        pbt_breed_replacement(base_d, other_d, &mut st.rng, pbt_temp, multispeed, opts);
                     replaced_genomes.push((idx, mutated));
                 }
                 if !replaced_genomes.is_empty() {
@@ -2879,21 +2902,18 @@ pub(crate) fn optimize_instrument_multi_seed_pairs_ex(
                     .collect();
                 let mut replaced_pairs: Vec<(usize, SidGenome, FilterSpec)> =
                     Vec::with_capacity(laggards.len());
-                let pbt_temp = (1.0 - (step_i as f64) / (steps_per_restart.max(1) as f64)).max(0.25);
+                let pbt_temp = pbt_temp_for_step(step_i, steps_per_restart);
                 for (li_pos, &idx) in laggards.iter().enumerate() {
                     if donor_snapshots.is_empty() {
                         break;
                     }
-                    let (base_d, base_f) = donor_snapshots[li_pos % donor_snapshots.len()];
+                    let (base_d, base_f) = &donor_snapshots[li_pos % donor_snapshots.len()];
+                    let other_d = (donor_snapshots.len() >= 2)
+                        .then(|| &donor_snapshots[(li_pos + 1) % donor_snapshots.len()].0);
                     let st = &mut states[idx];
-                    let crossed = if donor_snapshots.len() >= 2 {
-                        let (other_d, _) = donor_snapshots[(li_pos + 1) % donor_snapshots.len()];
-                        crossover_genomes(&base_d, &other_d, &mut st.rng, multispeed)
-                    } else {
-                        base_d
-                    };
-                    let mutated = mutate_genome_ex(&crossed, &mut st.rng, pbt_temp, multispeed, opts);
-                    replaced_pairs.push((idx, mutated, base_f));
+                    let mutated =
+                        pbt_breed_replacement(base_d, other_d, &mut st.rng, pbt_temp, multispeed, opts);
+                    replaced_pairs.push((idx, mutated, *base_f));
                 }
                 if !replaced_pairs.is_empty() {
                     let pair_list: Vec<(SidGenome, FilterSpec)> =
@@ -3433,6 +3453,339 @@ pub(crate) fn coordinate_descent_polish_ex(
     )
 }
 
+#[inline]
+fn finalize_coord_adsr(c: &mut SidGenome, ms: i32) {
+    enforce_nohr_noise_invariant(c, ms);
+    clamp_cmd_setsr_invariant(c);
+}
+
+fn push_coord_a_cands(best: &SidGenome, ax: usize, ms: i32, out: &mut Vec<(usize, SidGenome)>) {
+    for a in 0u8..=11u8 {
+        let mut c = *best;
+        c.ad = (a << 4) | (c.ad & 0x0F);
+        finalize_coord_adsr(&mut c, ms);
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_d_cands(best: &SidGenome, ax: usize, ms: i32, out: &mut Vec<(usize, SidGenome)>) {
+    if ((best.sr >> 4) & 0x0F) < 15 {
+        for d in 0u8..=15u8 {
+            let mut c = *best;
+            c.ad = (c.ad & 0xF0) | d;
+            finalize_coord_adsr(&mut c, ms);
+            if c != *best {
+                out.push((ax, c));
+            }
+        }
+    }
+}
+
+fn push_coord_s_cands(best: &SidGenome, ax: usize, ms: i32, out: &mut Vec<(usize, SidGenome)>) {
+    for s in 0u8..=15u8 {
+        let mut c = *best;
+        c.sr = (s << 4) | (c.sr & 0x0F);
+        finalize_coord_adsr(&mut c, ms);
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_r_cands(best: &SidGenome, ax: usize, ms: i32, out: &mut Vec<(usize, SidGenome)>) {
+    for r in 0u8..=15u8 {
+        let mut c = *best;
+        c.sr = (c.sr & 0xF0) | r;
+        finalize_coord_adsr(&mut c, ms);
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_adsr_cands(
+    best: &SidGenome,
+    base_ax: usize,
+    ms: i32,
+    out: &mut Vec<(usize, SidGenome)>,
+) {
+    push_coord_a_cands(best, base_ax, ms, out);
+    push_coord_d_cands(best, base_ax + 1, ms, out);
+    push_coord_s_cands(best, base_ax + 2, ms, out);
+    push_coord_r_cands(best, base_ax + 3, ms, out);
+}
+
+fn push_coord_onset_cands(
+    best: &SidGenome,
+    onset_modes: &[(u8, u8)],
+    ax: usize,
+    ms: i32,
+    out: &mut Vec<(usize, SidGenome)>,
+) {
+    for &(gt, fw) in onset_modes {
+        let mut c = *best;
+        c.gatetimer = gt;
+        c.firstwave = fw;
+        finalize_coord_adsr(&mut c, ms);
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_pw_cands(
+    best: &SidGenome,
+    offsets: &[i32],
+    ax: usize,
+    out: &mut Vec<(usize, SidGenome)>,
+) {
+    for &d in offsets {
+        let mut c = *best;
+        c.pt_init = ((c.pt_init as i32) + d).clamp(0x0040, 0x0FC0) as u16;
+        sanitize_pulsetable(&mut c);
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_lfo_speed_cands(
+    best: &SidGenome,
+    default_lt: u8,
+    ax: usize,
+    out: &mut Vec<(usize, SidGenome)>,
+) {
+    let cur_ls = best.pt_lfo_speed as i32;
+    for &v in &[
+        0i32, cur_ls - 8, cur_ls - 4, cur_ls - 2, cur_ls - 1, cur_ls + 1, cur_ls + 2, cur_ls + 4,
+        cur_ls + 8,
+    ] {
+        let mut c = *best;
+        let s_new = v.clamp(0, 28) as u8;
+        c.pt_lfo_speed = s_new;
+        if s_new > 0 && c.pt_lfo_ticks < 2 {
+            c.pt_lfo_ticks = default_lt;
+        }
+        sanitize_pulsetable(&mut c);
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_lfo_ticks_cands(best: &SidGenome, ax: usize, out: &mut Vec<(usize, SidGenome)>) {
+    let cur_lt = best.pt_lfo_ticks as i32;
+    for &d in &[-16i32, -8, -4, -2, 2, 4, 8, 16] {
+        let mut c = *best;
+        c.pt_lfo_ticks = (cur_lt + d).clamp(2, 127) as u8;
+        sanitize_pulsetable(&mut c);
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_pt_att_ticks_cands(best: &SidGenome, ax: usize, out: &mut Vec<(usize, SidGenome)>) {
+    let cur_at = best.pt_att_ticks as i32;
+    for &v in &[
+        0i32, cur_at - 8, cur_at - 4, cur_at - 2, cur_at - 1, cur_at + 1, cur_at + 2, cur_at + 4,
+        cur_at + 8,
+    ] {
+        let mut c = *best;
+        c.pt_att_ticks = v.clamp(0, 127) as u8;
+        if c.pt_att_ticks == 0 {
+            c.pt_att_delta = 0;
+        }
+        sanitize_pulsetable(&mut c);
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_pt_att_delta_cands(best: &SidGenome, ax: usize, out: &mut Vec<(usize, SidGenome)>) {
+    let cur_ad = best.pt_att_delta as i32;
+    for &d in &[-12i32, -8, -4, -2, 2, 4, 8, 12] {
+        let mut c = *best;
+        c.pt_att_delta = (cur_ad + d).clamp(-32, 32) as i8;
+        sanitize_pulsetable(&mut c);
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_vibdelay_cands(
+    best: &SidGenome,
+    max_vd: i32,
+    ax: usize,
+    out: &mut Vec<(usize, SidGenome)>,
+) {
+    let mut c_off = *best;
+    clear_vibrato(&mut c_off);
+    if c_off != *best {
+        out.push((ax, c_off));
+    }
+    let cur_vd = best.vibdelay as i32;
+    for &d in &[-8i32, -4, -2, 2, 4, 8] {
+        let next_vd = (cur_vd + d).clamp(1, max_vd);
+        if next_vd == cur_vd {
+            continue;
+        }
+        let mut c = *best;
+        c.has_vib = 1;
+        c.vibdelay = next_vd as u8;
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_vib_grid_cands(
+    best: &SidGenome,
+    ms: i32,
+    ax: usize,
+    out: &mut Vec<(usize, SidGenome)>,
+) {
+    let bit7 = best.vib_cmp & 0x80;
+    for (cmp, sh) in super::eval::physical_vibrato_grid(ms, bit7) {
+        let mut c = *best;
+        c.vib_cmp = cmp;
+        c.vib_shift = sh;
+        if c != *best {
+            out.push((ax, c));
+        }
+    }
+}
+
+fn push_coord_wave_cands(
+    best: &SidGenome,
+    wave_pool: &[u8],
+    ax: usize,
+    ms: i32,
+    out: &mut Vec<(usize, SidGenome)>,
+) -> Option<usize> {
+    let wt_len = (best.wt_len as usize).min(16);
+    let base_idx = if wt_len <= 1 {
+        Some(0usize)
+    } else {
+        (0..wt_len).rfind(|&i| (0x10..0xF0).contains(&best.wt_wave[i]))
+    };
+    if let Some(bi) = base_idx {
+        for &w in wave_pool {
+            let mut c = *best;
+            if c.wt_len == 0 {
+                c.wt_len = 1;
+                c.wt_loop = -1;
+                c.wt_note[0] = 0x00;
+            }
+            c.wt_wave[bi] = w;
+            // Coupled (wave, note) reset: switching noise -> tonal must clear fixed-pitch noise note >= 0x81
+            if (w & 0x80) == 0 && c.wt_note[bi] >= 0x81 {
+                c.wt_note[bi] = 0x00;
+            }
+            sanitize_pulsetable(&mut c);
+            finalize_coord_adsr(&mut c, ms);
+            if c != *best {
+                out.push((ax, c));
+            }
+        }
+    }
+    base_idx
+}
+
+fn collect_best_per_axis<const N: usize>(
+    tagged: &[(usize, SidGenome)],
+    eval_cache: &HashMap<GenomeCacheKey, f32>,
+    voices_mode: i32,
+    multispeed: i32,
+    best_loss: f32,
+) -> [(f32, Option<SidGenome>); N] {
+    let mut axis_best: [(f32, Option<SidGenome>); N] = [(best_loss, None); N];
+    for &(ax, cg) in tagged {
+        let l = eval_cache
+            .get(&genome_cache_key(&cg, voices_mode, multispeed))
+            .copied()
+            .unwrap_or(f32::INFINITY);
+        if l < axis_best[ax].0 {
+            axis_best[ax] = (l, Some(cg));
+        }
+    }
+    axis_best
+}
+
+fn merge_adsr_axis_bests(
+    best: &SidGenome,
+    a_opt: Option<SidGenome>,
+    d_opt: Option<SidGenome>,
+    s_opt: Option<SidGenome>,
+    r_opt: Option<SidGenome>,
+    ms: i32,
+) -> SidGenome {
+    let mut out = *best;
+    if let Some(g) = a_opt {
+        out.ad = (g.ad & 0xF0) | (out.ad & 0x0F);
+    }
+    if let Some(g) = d_opt {
+        out.ad = (out.ad & 0xF0) | (g.ad & 0x0F);
+    }
+    if let Some(g) = s_opt {
+        out.sr = (g.sr & 0xF0) | (out.sr & 0x0F);
+    }
+    if let Some(g) = r_opt {
+        out.sr = (out.sr & 0xF0) | (g.sr & 0x0F);
+    }
+    finalize_coord_adsr(&mut out, ms);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_coord_combo_cands(
+    best: &SidGenome,
+    raw_combos: &[SidGenome],
+    eval_cache: &mut HashMap<GenomeCacheKey, f32>,
+    samples: &[NoteSample],
+    ref_feats: &[AudioFeatures],
+    section_filter: Option<&FilterSpec>,
+    voices_mode: i32,
+    multispeed: i32,
+    brightness: f32,
+    renderer: &FastGt2SidRenderer,
+    aa_decimation: bool,
+    use_par: bool,
+    round_best_g: &mut SidGenome,
+    round_best_l: &mut f32,
+) {
+    let mut combos = Vec::with_capacity(raw_combos.len());
+    for &cg in raw_combos {
+        if cg != *best && !combos.contains(&cg) {
+            combos.push(cg);
+        }
+    }
+    if !combos.is_empty() {
+        let (cg, cl) = eval_population_cached(
+            &combos,
+            eval_cache,
+            None,
+            samples,
+            ref_feats,
+            section_filter,
+            voices_mode,
+            multispeed,
+            brightness,
+            renderer,
+            aa_decimation,
+            use_par,
+        );
+        if cl < *round_best_l {
+            *round_best_l = cl;
+            *round_best_g = cg;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn coordinate_descent_polish(
     init_genome: SidGenome,
@@ -3454,10 +3807,11 @@ pub(super) fn coordinate_descent_polish(
     let mut best_loss = init_loss;
     report_subprogress(SUBSTAGE_COORD_POLISH, 0, 1, 1, best_loss);
 
-    let mut eval_axis = |cands: Vec<SidGenome>, cur_best: &mut SidGenome, cur_loss: &mut f32| -> bool {
-        if cands.is_empty() {
+    let mut eval_axis = |tagged: Vec<(usize, SidGenome)>, cur_best: &mut SidGenome, cur_loss: &mut f32| -> bool {
+        if tagged.is_empty() {
             return false;
         }
+        let cands: Vec<SidGenome> = tagged.into_iter().map(|(_, c)| c).collect();
         let (cg, cl) = eval_population_cached(
             &cands,
             eval_cache,
@@ -3481,11 +3835,6 @@ pub(super) fn coordinate_descent_polish(
         }
     };
 
-    let finalize_adsr = |c: &mut SidGenome| {
-        enforce_nohr_noise_invariant(c, ms);
-        clamp_cmd_setsr_invariant(c);
-    };
-
     let (gt_hr, gt_nohr) = compute_physical_gatetimers(ms);
     let onset_modes = [(gt_hr, 0x09u8), (gt_hr, 0xFFu8), (gt_nohr, 0xFFu8)];
     let coalesce_cuda = voices_mode == 1
@@ -3497,10 +3846,10 @@ pub(super) fn coordinate_descent_polish(
 
     let max_note_frames = max_rendered_note_frames(samples, ref_feats, multispeed);
     let max_vd = max_note_frames.clamp(1, 220);
+    let default_lt = ((28.0 * ms_scale).round() as i32).clamp(2, 127) as u8;
     canonicalize_dead_vibrato(&mut best, max_note_frames);
 
     if coalesce_cuda {
-        let default_lt = ((28.0 * ms_scale).round() as i32).clamp(2, 127) as u8;
         let pw_offsets = [
             -384i32, -256, -192, -128, -96, -64, -48, -32, -24, -16, -8, -4, 4, 8, 16, 24, 32,
             48, 64, 96, 128, 192, 256, 384,
@@ -3510,141 +3859,23 @@ pub(super) fn coordinate_descent_polish(
         // simultaneously in 1 GPU batch, then test combined non-conflicting axis improvements.
         for _round in 0..3 {
             let mut tagged: Vec<(usize, SidGenome)> = Vec::with_capacity(140);
-            for a in 0u8..=11u8 {
-                let mut c = best;
-                c.ad = (a << 4) | (c.ad & 0x0F);
-                finalize_adsr(&mut c);
-                if c != best {
-                    tagged.push((0, c));
-                }
-            }
-            if ((best.sr >> 4) & 0x0F) < 15 {
-                for d in 0u8..=15u8 {
-                    let mut c = best;
-                    c.ad = (c.ad & 0xF0) | d;
-                    finalize_adsr(&mut c);
-                    if c != best {
-                        tagged.push((1, c));
-                    }
-                }
-            }
-            for s in 0u8..=15u8 {
-                let mut c = best;
-                c.sr = (s << 4) | (c.sr & 0x0F);
-                finalize_adsr(&mut c);
-                if c != best {
-                    tagged.push((2, c));
-                }
-            }
-            for r in 0u8..=15u8 {
-                let mut c = best;
-                c.sr = (c.sr & 0xF0) | r;
-                finalize_adsr(&mut c);
-                if c != best {
-                    tagged.push((3, c));
-                }
-            }
-            for &(gt, fw) in &onset_modes {
-                let mut c = best;
-                c.gatetimer = gt;
-                c.firstwave = fw;
-                finalize_adsr(&mut c);
-                if c != best {
-                    tagged.push((4, c));
-                }
-            }
+            push_coord_adsr_cands(&best, 0, ms, &mut tagged);
+            push_coord_onset_cands(&best, &onset_modes, 4, ms, &mut tagged);
             if genome_uses_pulse(&best) {
-                for &d in &pw_offsets {
-                    let mut c = best;
-                    c.pt_init = ((c.pt_init as i32) + d).clamp(0x0040, 0x0FC0) as u16;
-                    sanitize_pulsetable(&mut c);
-                    if c != best {
-                        tagged.push((5, c));
-                    }
-                }
-                let cur_ls = best.pt_lfo_speed as i32;
-                for &v in &[
-                    0i32, cur_ls - 8, cur_ls - 4, cur_ls - 2, cur_ls - 1, cur_ls + 1, cur_ls + 2,
-                    cur_ls + 4, cur_ls + 8,
-                ] {
-                    let mut c = best;
-                    let s_new = v.clamp(0, 28) as u8;
-                    c.pt_lfo_speed = s_new;
-                    if s_new > 0 && c.pt_lfo_ticks < 2 {
-                        c.pt_lfo_ticks = default_lt;
-                    }
-                    sanitize_pulsetable(&mut c);
-                    if c != best {
-                        tagged.push((6, c));
-                    }
-                }
+                push_coord_pw_cands(&best, &pw_offsets, 5, &mut tagged);
+                push_coord_lfo_speed_cands(&best, default_lt, 6, &mut tagged);
                 if best.pt_lfo_speed > 0 {
-                    let cur_lt = best.pt_lfo_ticks as i32;
-                    for &d in &[-16i32, -8, -4, -2, 2, 4, 8, 16] {
-                        let mut c = best;
-                        c.pt_lfo_ticks = (cur_lt + d).clamp(2, 127) as u8;
-                        sanitize_pulsetable(&mut c);
-                        if c != best {
-                            tagged.push((7, c));
-                        }
-                    }
+                    push_coord_lfo_ticks_cands(&best, 7, &mut tagged);
                 }
                 if best.pt_att_ticks > 0 {
-                    let cur_at = best.pt_att_ticks as i32;
-                    for &v in &[
-                        0i32, cur_at - 8, cur_at - 4, cur_at - 2, cur_at - 1, cur_at + 1,
-                        cur_at + 2, cur_at + 4, cur_at + 8,
-                    ] {
-                        let mut c = best;
-                        c.pt_att_ticks = v.clamp(0, 127) as u8;
-                        if c.pt_att_ticks == 0 {
-                            c.pt_att_delta = 0;
-                        }
-                        sanitize_pulsetable(&mut c);
-                        if c != best {
-                            tagged.push((8, c));
-                        }
-                    }
-                    let cur_ad = best.pt_att_delta as i32;
-                    for &d in &[-12i32, -8, -4, -2, 2, 4, 8, 12] {
-                        let mut c = best;
-                        c.pt_att_delta = (cur_ad + d).clamp(-32, 32) as i8;
-                        sanitize_pulsetable(&mut c);
-                        if c != best {
-                            tagged.push((9, c));
-                        }
-                    }
+                    push_coord_pt_att_ticks_cands(&best, 8, &mut tagged);
+                    push_coord_pt_att_delta_cands(&best, 9, &mut tagged);
                 }
             }
             if best.vibdelay > 0 || best.has_vib != 0 {
-                let mut c_off = best;
-                clear_vibrato(&mut c_off);
-                if c_off != best {
-                    tagged.push((10, c_off));
-                }
-                let cur_vd = best.vibdelay as i32;
-                for &d in &[-8i32, -4, -2, 2, 4, 8] {
-                    let next_vd = (cur_vd + d).clamp(1, max_vd);
-                    if next_vd == cur_vd {
-                        continue;
-                    }
-                    let mut c = best;
-                    c.has_vib = 1;
-                    c.vibdelay = next_vd as u8;
-                    if c != best {
-                        tagged.push((10, c));
-                    }
-                }
+                push_coord_vibdelay_cands(&best, max_vd, 10, &mut tagged);
                 if (best.vibdelay as i32) <= max_note_frames {
-                    let bit7 = best.vib_cmp & 0x80;
-                    for (cmp, sh) in super::eval::physical_vibrato_grid(ms, bit7) {
-                        let mut c = best;
-                        c.vib_cmp = cmp;
-                        c.vib_shift = sh;
-                        if c != best {
-                            tagged.push((11, c));
-                        }
-                    }
+                    push_coord_vib_grid_cands(&best, ms, 11, &mut tagged);
                 }
             }
             if tagged.is_empty() {
@@ -3665,36 +3896,22 @@ pub(super) fn coordinate_descent_polish(
                 aa_decimation,
                 use_par,
             );
-            let mut axis_best: [(f32, Option<SidGenome>); 12] = [(best_loss, None); 12];
-            for &(ax, cg) in &tagged {
-                let l = eval_cache
-                    .get(&genome_cache_key(&cg, voices_mode, multispeed))
-                    .copied()
-                    .unwrap_or(f32::INFINITY);
-                if l < axis_best[ax].0 {
-                    axis_best[ax] = (l, Some(cg));
-                }
-            }
-            let n_improved_axes = axis_best.iter().filter(|x| x.1.is_some()).count();
-            if n_improved_axes >= 2 {
-                let mut combo_adsr = best;
-                if let Some(g) = axis_best[0].1 {
-                    combo_adsr.ad = (g.ad & 0xF0) | (combo_adsr.ad & 0x0F);
-                }
-                if let Some(g) = axis_best[1].1 {
-                    combo_adsr.ad = (combo_adsr.ad & 0xF0) | (g.ad & 0x0F);
-                }
-                if let Some(g) = axis_best[2].1 {
-                    combo_adsr.sr = (g.sr & 0xF0) | (combo_adsr.sr & 0x0F);
-                }
-                if let Some(g) = axis_best[3].1 {
-                    combo_adsr.sr = (combo_adsr.sr & 0xF0) | (g.sr & 0x0F);
-                }
+            let axis_best =
+                collect_best_per_axis::<12>(&tagged, eval_cache, voices_mode, multispeed, best_loss);
+            if axis_best.iter().filter(|x| x.1.is_some()).count() >= 2 {
+                let mut combo_adsr = merge_adsr_axis_bests(
+                    &best,
+                    axis_best[0].1,
+                    axis_best[1].1,
+                    axis_best[2].1,
+                    axis_best[3].1,
+                    ms,
+                );
                 if let Some(g) = axis_best[4].1 {
                     combo_adsr.gatetimer = g.gatetimer;
                     combo_adsr.firstwave = g.firstwave;
+                    finalize_coord_adsr(&mut combo_adsr, ms);
                 }
-                finalize_adsr(&mut combo_adsr);
 
                 let mut combo_mod = best;
                 if let Some(g) = axis_best[5].1 {
@@ -3740,34 +3957,24 @@ pub(super) fn coordinate_descent_polish(
                 combo_all.vib_shift = combo_mod.vib_shift;
                 combo_all.vib_cmp = combo_mod.vib_cmp;
                 sanitize_pulsetable(&mut combo_all);
-                finalize_adsr(&mut combo_all);
+                finalize_coord_adsr(&mut combo_all, ms);
 
-                let mut combos = Vec::with_capacity(3);
-                for cg in [combo_adsr, combo_mod, combo_all] {
-                    if cg != best && !combos.contains(&cg) {
-                        combos.push(cg);
-                    }
-                }
-                if !combos.is_empty() {
-                    let (cg, cl) = eval_population_cached(
-                        &combos,
-                        eval_cache,
-                        None,
-                        samples,
-                        ref_feats,
-                        section_filter,
-                        voices_mode,
-                        multispeed,
-                        brightness,
-                        renderer,
-                        aa_decimation,
-                        use_par,
-                    );
-                    if cl < round_best_l {
-                        round_best_l = cl;
-                        round_best_g = cg;
-                    }
-                }
+                eval_coord_combo_cands(
+                    &best,
+                    &[combo_adsr, combo_mod, combo_all],
+                    eval_cache,
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    aa_decimation,
+                    use_par,
+                    &mut round_best_g,
+                    &mut round_best_l,
+                );
             }
             if round_best_l < best_loss {
                 best_loss = round_best_l;
@@ -3782,66 +3989,17 @@ pub(super) fn coordinate_descent_polish(
     // CPU fallback: Pass 1 & 2 over ADSR nibbles + onset mode (early exit if no improvement)
     for _pass in 0..2 {
         let mut improved = false;
-
-        // 1. Attack A (0..=11)
-        let a_cands: Vec<SidGenome> = (0u8..=11u8)
-            .map(|a| {
-                let mut c = best;
-                c.ad = (a << 4) | (c.ad & 0x0F);
-                finalize_adsr(&mut c);
-                c
-            })
-            .collect();
-        improved |= eval_axis(a_cands, &mut best, &mut best_loss);
-
-        // 2. Decay D (0..=15) - skip when Sustain == 15 (100%), as Decay has zero physical effect
-        if ((best.sr >> 4) & 0x0F) < 15 {
-            let d_cands: Vec<SidGenome> = (0u8..=15u8)
-                .map(|d| {
-                    let mut c = best;
-                    c.ad = (c.ad & 0xF0) | d;
-                    finalize_adsr(&mut c);
-                    c
-                })
-                .collect();
-            improved |= eval_axis(d_cands, &mut best, &mut best_loss);
-        }
-
-        // 3. Sustain S (0..=15)
-        let s_cands: Vec<SidGenome> = (0u8..=15u8)
-            .map(|s| {
-                let mut c = best;
-                c.sr = (s << 4) | (c.sr & 0x0F);
-                finalize_adsr(&mut c);
-                c
-            })
-            .collect();
-        improved |= eval_axis(s_cands, &mut best, &mut best_loss);
-
-        // 4. Release R (0..=15)
-        let r_cands: Vec<SidGenome> = (0u8..=15u8)
-            .map(|r| {
-                let mut c = best;
-                c.sr = (c.sr & 0xF0) | r;
-                finalize_adsr(&mut c);
-                c
-            })
-            .collect();
-        improved |= eval_axis(r_cands, &mut best, &mut best_loss);
-
-        // 5. Onset mode
-        let o_cands: Vec<SidGenome> = onset_modes
-            .iter()
-            .map(|&(gt, fw)| {
-                let mut c = best;
-                c.gatetimer = gt;
-                c.firstwave = fw;
-                finalize_adsr(&mut c);
-                c
-            })
-            .collect();
-        improved |= eval_axis(o_cands, &mut best, &mut best_loss);
-
+        let mut buf = Vec::with_capacity(16);
+        push_coord_a_cands(&best, 0, ms, &mut buf);
+        improved |= eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+        push_coord_d_cands(&best, 1, ms, &mut buf);
+        improved |= eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+        push_coord_s_cands(&best, 2, ms, &mut buf);
+        improved |= eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+        push_coord_r_cands(&best, 3, ms, &mut buf);
+        improved |= eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+        push_coord_onset_cands(&best, &onset_modes, 4, ms, &mut buf);
+        improved |= eval_axis(buf, &mut best, &mut best_loss);
         if !improved {
             break;
         }
@@ -3850,115 +4008,38 @@ pub(super) fn coordinate_descent_polish(
     // Continuous PW / LFO / Vibrato polish
     if genome_uses_pulse(&best) {
         for step in [128i32, 32, 8] {
-            let pw_cands: Vec<SidGenome> = [-3i32, -2, -1, 1, 2, 3]
-                .iter()
-                .map(|&k| {
-                    let mut c = best;
-                    c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0040, 0x0FC0) as u16;
-                    sanitize_pulsetable(&mut c);
-                    c
-                })
-                .collect();
-            eval_axis(pw_cands, &mut best, &mut best_loss);
+            let mut buf = Vec::with_capacity(6);
+            let offsets = [-3 * step, -2 * step, -step, step, 2 * step, 3 * step];
+            push_coord_pw_cands(&best, &offsets, 5, &mut buf);
+            eval_axis(buf, &mut best, &mut best_loss);
         }
 
-        let cur_ls = best.pt_lfo_speed as i32;
-        let default_lt = ((28.0 * ms_scale).round() as i32).clamp(2, 127) as u8;
-        let lfo_s_vals = [0i32, cur_ls - 8, cur_ls - 4, cur_ls - 2, cur_ls - 1, cur_ls + 1, cur_ls + 2, cur_ls + 4, cur_ls + 8];
-        let lfo_s_cands: Vec<SidGenome> = lfo_s_vals
-            .iter()
-            .map(|&v| {
-                let mut c = best;
-                let s_new = v.clamp(0, 28) as u8;
-                c.pt_lfo_speed = s_new;
-                if s_new > 0 && c.pt_lfo_ticks < 2 {
-                    c.pt_lfo_ticks = default_lt;
-                }
-                sanitize_pulsetable(&mut c);
-                c
-            })
-            .collect();
-        eval_axis(lfo_s_cands, &mut best, &mut best_loss);
+        let mut buf = Vec::with_capacity(10);
+        push_coord_lfo_speed_cands(&best, default_lt, 6, &mut buf);
+        eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
 
         if best.pt_lfo_speed > 0 {
-            let cur_lt = best.pt_lfo_ticks as i32;
-            let lfo_t_cands: Vec<SidGenome> = [-16i32, -8, -4, -2, 2, 4, 8, 16]
-                .iter()
-                .map(|&d| {
-                    let mut c = best;
-                    c.pt_lfo_ticks = (cur_lt + d).clamp(2, 127) as u8;
-                    sanitize_pulsetable(&mut c);
-                    c
-                })
-                .collect();
-            eval_axis(lfo_t_cands, &mut best, &mut best_loss);
+            push_coord_lfo_ticks_cands(&best, 7, &mut buf);
+            eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
         }
 
         if best.pt_att_ticks > 0 {
-            let cur_at = best.pt_att_ticks as i32;
-            let att_t_vals = [0i32, cur_at - 8, cur_at - 4, cur_at - 2, cur_at - 1, cur_at + 1, cur_at + 2, cur_at + 4, cur_at + 8];
-            let att_t_cands: Vec<SidGenome> = att_t_vals
-                .iter()
-                .map(|&v| {
-                    let mut c = best;
-                    c.pt_att_ticks = v.clamp(0, 127) as u8;
-                    if c.pt_att_ticks == 0 {
-                        c.pt_att_delta = 0;
-                    }
-                    sanitize_pulsetable(&mut c);
-                    c
-                })
-                .collect();
-            eval_axis(att_t_cands, &mut best, &mut best_loss);
-
+            push_coord_pt_att_ticks_cands(&best, 8, &mut buf);
+            eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
             if best.pt_att_ticks > 0 {
-                let cur_ad = best.pt_att_delta as i32;
-                let att_d_cands: Vec<SidGenome> = [-12i32, -8, -4, -2, 2, 4, 8, 12]
-                    .iter()
-                    .map(|&d| {
-                        let mut c = best;
-                        c.pt_att_delta = (cur_ad + d).clamp(-32, 32) as i8;
-                        sanitize_pulsetable(&mut c);
-                        c
-                    })
-                    .collect();
-                eval_axis(att_d_cands, &mut best, &mut best_loss);
+                push_coord_pt_att_delta_cands(&best, 9, &mut buf);
+                eval_axis(buf, &mut best, &mut best_loss);
             }
         }
     }
 
     if best.vibdelay > 0 || best.has_vib != 0 {
-        let cur_vd = best.vibdelay as i32;
-        let mut vd_cands = Vec::with_capacity(7);
-        {
-            let mut c_off = best;
-            clear_vibrato(&mut c_off);
-            vd_cands.push(c_off);
-        }
-        for &d in &[-8i32, -4, -2, 2, 4, 8] {
-            let next_vd = (cur_vd + d).clamp(1, max_vd);
-            if next_vd == cur_vd {
-                continue;
-            }
-            let mut c = best;
-            c.has_vib = 1;
-            c.vibdelay = next_vd as u8;
-            vd_cands.push(c);
-        }
-        eval_axis(vd_cands, &mut best, &mut best_loss);
-
+        let mut buf = Vec::with_capacity(12);
+        push_coord_vibdelay_cands(&best, max_vd, 10, &mut buf);
+        eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
         if (best.vibdelay > 0 || best.has_vib != 0) && (best.vibdelay as i32) <= max_note_frames {
-            let bit7 = best.vib_cmp & 0x80;
-            let vib_cands: Vec<SidGenome> = super::eval::physical_vibrato_grid(ms, bit7)
-                .into_iter()
-                .map(|(cmp, sh)| {
-                    let mut c = best;
-                    c.vib_cmp = cmp;
-                    c.vib_shift = sh;
-                    c
-                })
-                .collect();
-            eval_axis(vib_cands, &mut best, &mut best_loss);
+            push_coord_vib_grid_cands(&best, ms, 11, &mut buf);
+            eval_axis(buf, &mut best, &mut best_loss);
         }
     }
 
@@ -3989,10 +4070,11 @@ pub fn focused_48k_coord_polish(
     let mut best_loss = init_loss;
     report_subprogress(SUBSTAGE_COORD_POLISH, 0, 1, 1, best_loss);
 
-    let mut eval_axis = |cands: Vec<SidGenome>, cur_best: &mut SidGenome, cur_loss: &mut f32| -> bool {
-        if cands.is_empty() {
+    let mut eval_axis = |tagged: Vec<(usize, SidGenome)>, cur_best: &mut SidGenome, cur_loss: &mut f32| -> bool {
+        if tagged.is_empty() {
             return false;
         }
+        let cands: Vec<SidGenome> = tagged.into_iter().map(|(_, c)| c).collect();
         let (cg, cl) = eval_population_cached(
             &cands,
             &mut eval_cache,
@@ -4016,11 +4098,8 @@ pub fn focused_48k_coord_polish(
         }
     };
 
-    let finalize_adsr = |c: &mut SidGenome| {
-        enforce_nohr_noise_invariant(c, ms);
-        clamp_cmd_setsr_invariant(c);
-    };
     let use_par = should_use_rayon(opts.max_inner_threads);
+    let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
     let coalesce_cuda = voices_mode == 1
         && !samples.is_empty()
         && crate::cuda_backend::cuda_microbatch_enabled()
@@ -4028,81 +4107,15 @@ pub fn focused_48k_coord_polish(
             .is_some_and(|cuda| cuda.has_gpu_feature_extraction());
 
     if coalesce_cuda {
-        let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
         let pw_offsets = [
             -192i32, -128, -64, -48, -32, -16, -12, -8, -4, 4, 8, 12, 16, 32, 48, 64, 128, 192,
         ];
         for _round in 0..2 {
             let mut tagged: Vec<(usize, SidGenome)> = Vec::with_capacity(84);
-            let wt_len = (best.wt_len as usize).min(16);
-            let base_idx = if wt_len <= 1 {
-                Some(0usize)
-            } else {
-                (0..wt_len).rfind(|&i| (0x10..0xF0).contains(&best.wt_wave[i]))
-            };
-            if let Some(bi) = base_idx {
-                for &w in &wave_pool {
-                    let mut c = best;
-                    if c.wt_len == 0 {
-                        c.wt_len = 1;
-                        c.wt_loop = -1;
-                        c.wt_note[0] = 0x00;
-                    }
-                    c.wt_wave[bi] = w;
-                    // Coupled (wave, note) reset: switching noise -> tonal must clear fixed-pitch noise note >= 0x81
-                    if (w & 0x80) == 0 && c.wt_note[bi] >= 0x81 {
-                        c.wt_note[bi] = 0x00;
-                    }
-                    sanitize_pulsetable(&mut c);
-                    finalize_adsr(&mut c);
-                    if c != best {
-                        tagged.push((0, c));
-                    }
-                }
-            }
-            for a in 0u8..=11u8 {
-                let mut c = best;
-                c.ad = (a << 4) | (c.ad & 0x0F);
-                finalize_adsr(&mut c);
-                if c != best {
-                    tagged.push((1, c));
-                }
-            }
-            if ((best.sr >> 4) & 0x0F) < 15 {
-                for d in 0u8..=15u8 {
-                    let mut c = best;
-                    c.ad = (c.ad & 0xF0) | d;
-                    finalize_adsr(&mut c);
-                    if c != best {
-                        tagged.push((2, c));
-                    }
-                }
-            }
-            for s in 0u8..=15u8 {
-                let mut c = best;
-                c.sr = (s << 4) | (c.sr & 0x0F);
-                finalize_adsr(&mut c);
-                if c != best {
-                    tagged.push((3, c));
-                }
-            }
-            for r in 0u8..=15u8 {
-                let mut c = best;
-                c.sr = (c.sr & 0xF0) | r;
-                finalize_adsr(&mut c);
-                if c != best {
-                    tagged.push((4, c));
-                }
-            }
+            let base_idx = push_coord_wave_cands(&best, &wave_pool, 0, ms, &mut tagged);
+            push_coord_adsr_cands(&best, 1, ms, &mut tagged);
             if genome_uses_pulse(&best) {
-                for &d in &pw_offsets {
-                    let mut c = best;
-                    c.pt_init = ((c.pt_init as i32) + d).clamp(0x0040, 0x0FC0) as u16;
-                    sanitize_pulsetable(&mut c);
-                    if c != best {
-                        tagged.push((5, c));
-                    }
-                }
+                push_coord_pw_cands(&best, &pw_offsets, 5, &mut tagged);
             }
             if tagged.is_empty() {
                 break;
@@ -4122,33 +4135,17 @@ pub fn focused_48k_coord_polish(
                 aa_decimation,
                 use_par,
             );
-            let mut axis_best: [(f32, Option<SidGenome>); 6] = [(best_loss, None); 6];
-            for &(ax, cg) in &tagged {
-                let l = eval_cache
-                    .get(&genome_cache_key(&cg, voices_mode, multispeed))
-                    .copied()
-                    .unwrap_or(f32::INFINITY);
-                if l < axis_best[ax].0 {
-                    axis_best[ax] = (l, Some(cg));
-                }
-            }
-            let n_imp = axis_best.iter().filter(|x| x.1.is_some()).count();
-            if n_imp >= 2 {
-                let mut combo_adsr = best;
-                if let Some(g) = axis_best[1].1 {
-                    combo_adsr.ad = (g.ad & 0xF0) | (combo_adsr.ad & 0x0F);
-                }
-                if let Some(g) = axis_best[2].1 {
-                    combo_adsr.ad = (combo_adsr.ad & 0xF0) | (g.ad & 0x0F);
-                }
-                if let Some(g) = axis_best[3].1 {
-                    combo_adsr.sr = (g.sr & 0xF0) | (combo_adsr.sr & 0x0F);
-                }
-                if let Some(g) = axis_best[4].1 {
-                    combo_adsr.sr = (combo_adsr.sr & 0xF0) | (g.sr & 0x0F);
-                }
-                finalize_adsr(&mut combo_adsr);
-
+            let axis_best =
+                collect_best_per_axis::<6>(&tagged, &eval_cache, voices_mode, multispeed, best_loss);
+            if axis_best.iter().filter(|x| x.1.is_some()).count() >= 2 {
+                let combo_adsr = merge_adsr_axis_bests(
+                    &best,
+                    axis_best[1].1,
+                    axis_best[2].1,
+                    axis_best[3].1,
+                    axis_best[4].1,
+                    ms,
+                );
                 let mut combo_all = combo_adsr;
                 if let (Some(bi), Some(g)) = (base_idx, axis_best[0].1) {
                     if combo_all.wt_len == 0 {
@@ -4164,34 +4161,24 @@ pub fn focused_48k_coord_polish(
                     combo_all.pt_init = g.pt_init;
                 }
                 sanitize_pulsetable(&mut combo_all);
-                finalize_adsr(&mut combo_all);
+                finalize_coord_adsr(&mut combo_all, ms);
 
-                let mut combos = Vec::with_capacity(2);
-                for cg in [combo_adsr, combo_all] {
-                    if cg != best && !combos.contains(&cg) {
-                        combos.push(cg);
-                    }
-                }
-                if !combos.is_empty() {
-                    let (cg, cl) = eval_population_cached(
-                        &combos,
-                        &mut eval_cache,
-                        None,
-                        samples,
-                        ref_feats,
-                        section_filter,
-                        voices_mode,
-                        multispeed,
-                        brightness,
-                        renderer,
-                        aa_decimation,
-                        use_par,
-                    );
-                    if cl < round_best_l {
-                        round_best_l = cl;
-                        round_best_g = cg;
-                    }
-                }
+                eval_coord_combo_cands(
+                    &best,
+                    &[combo_adsr, combo_all],
+                    &mut eval_cache,
+                    samples,
+                    ref_feats,
+                    section_filter,
+                    voices_mode,
+                    multispeed,
+                    brightness,
+                    renderer,
+                    aa_decimation,
+                    use_par,
+                    &mut round_best_g,
+                    &mut round_best_l,
+                );
             }
             if round_best_l < best_loss {
                 best_loss = round_best_l;
@@ -4204,92 +4191,28 @@ pub fn focused_48k_coord_polish(
     }
 
     // 1. Base / single-row waveform (wt_w0)
-    let wt_len = (best.wt_len as usize).min(16);
-    let base_idx = if wt_len <= 1 {
-        Some(0usize)
-    } else {
-        (0..wt_len).rfind(|&i| (0x10..0xF0).contains(&best.wt_wave[i]))
-    };
-    if let Some(bi) = base_idx {
-        let wave_pool = [0x11u8, 0x21, 0x31, 0x41, 0x51, 0x61, 0x71];
-        let w_cands: Vec<SidGenome> = wave_pool
-            .iter()
-            .map(|&w| {
-                let mut c = best;
-                if c.wt_len == 0 {
-                    c.wt_len = 1;
-                    c.wt_loop = -1;
-                    c.wt_note[0] = 0x00;
-                }
-                c.wt_wave[bi] = w;
-                if (w & 0x80) == 0 && c.wt_note[bi] >= 0x81 {
-                    c.wt_note[bi] = 0x00;
-                }
-                sanitize_pulsetable(&mut c);
-                finalize_adsr(&mut c);
-                c
-            })
-            .collect();
-        eval_axis(w_cands, &mut best, &mut best_loss);
-    }
+    let mut buf = Vec::with_capacity(16);
+    push_coord_wave_cands(&best, &wave_pool, 0, ms, &mut buf);
+    eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
 
     // 2. Attack A (0..=11) & Decay D (0..=15)
-    let a_cands: Vec<SidGenome> = (0u8..=11u8)
-        .map(|a| {
-            let mut c = best;
-            c.ad = (a << 4) | (c.ad & 0x0F);
-            finalize_adsr(&mut c);
-            c
-        })
-        .collect();
-    eval_axis(a_cands, &mut best, &mut best_loss);
-
-    if ((best.sr >> 4) & 0x0F) < 15 {
-        let d_cands: Vec<SidGenome> = (0u8..=15u8)
-            .map(|d| {
-                let mut c = best;
-                c.ad = (c.ad & 0xF0) | d;
-                finalize_adsr(&mut c);
-                c
-            })
-            .collect();
-        eval_axis(d_cands, &mut best, &mut best_loss);
-    }
+    push_coord_a_cands(&best, 1, ms, &mut buf);
+    eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+    push_coord_d_cands(&best, 2, ms, &mut buf);
+    eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
 
     // 3. Sustain S (0..=15) & Release R (0..=15)
-    let s_cands: Vec<SidGenome> = (0u8..=15u8)
-        .map(|s| {
-            let mut c = best;
-            c.sr = (s << 4) | (c.sr & 0x0F);
-            finalize_adsr(&mut c);
-            c
-        })
-        .collect();
-    eval_axis(s_cands, &mut best, &mut best_loss);
-
-    let r_cands: Vec<SidGenome> = (0u8..=15u8)
-        .map(|r| {
-            let mut c = best;
-            c.sr = (c.sr & 0xF0) | r;
-            finalize_adsr(&mut c);
-            c
-        })
-        .collect();
-    eval_axis(r_cands, &mut best, &mut best_loss);
+    push_coord_s_cands(&best, 3, ms, &mut buf);
+    eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+    push_coord_r_cands(&best, 4, ms, &mut buf);
+    eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
 
     // 4. Pulse width pt_init (coarse-to-fine 64 / 16 / 4)
     if genome_uses_pulse(&best) {
         for step in [64i32, 16, 4] {
-            let pw_cands: Vec<SidGenome> = [-3i32, -2, -1, 1, 2, 3]
-                .iter()
-                .map(|&k| {
-                    let mut c = best;
-                    c.pt_init = ((c.pt_init as i32) + k * step).clamp(0x0040, 0x0FC0) as u16;
-                    sanitize_pulsetable(&mut c);
-                    c
-                })
-                .collect();
-            eval_axis(pw_cands, &mut best, &mut best_loss);
+            let offsets = [-3 * step, -2 * step, -step, step, 2 * step, 3 * step];
+            push_coord_pw_cands(&best, &offsets, 5, &mut buf);
+            eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
         }
     }
 

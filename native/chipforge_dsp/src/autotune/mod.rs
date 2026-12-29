@@ -656,45 +656,37 @@ mod same_chip;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-use eval::*;
-#[allow(unused_imports)]
-use seeds::*;
-#[allow(unused_imports)]
-use search_1v::*;
-#[allow(unused_imports)]
-use variants::*;
-#[allow(unused_imports)]
-use cross_sid::*;
-#[allow(unused_imports)]
-use same_chip::*;
-
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use cross_sid::layer_pitch_in_gt2_range;
-#[allow(unused_imports)]
 pub use eval::{
     eval_single_genome, eval_single_genome_ex, render_cross_sid_mix, render_cross_sid_mix_exact,
     render_cross_sid_mix_stereo, render_cross_sid_mix_with_peak,
 };
-#[allow(unused_imports)]
-pub(crate) use eval::{eval_single_genome_ms_ex, eval_single_genome_ms_ex_with_fine_am, eval_genome_filter_pairs_ms_ex, eval_cross_sid_layers_ms_ex, eval_cross_sid_tiers_batch_ms_ex, eval_cross_matrix_buckets_ms_ex};
-#[allow(unused_imports)]
-pub use seeds::{generate_coarse_sweep_candidates_ex, trim_preroll_silence, generate_analytical_seeds, mutate_genome, generate_random_genome, mutate_genome_ex};
-#[allow(unused_imports)]
-pub use search_1v::{optimize_instrument_sa, optimize_instrument_sa_ex, optimize_instrument_sa_top_k, focused_48k_coord_polish, compute_2note_boundary_stats, refine_legato_retrigger};
-#[allow(unused_imports)]
-pub(crate) use search_1v::{
-    SaSearchOutput, coordinate_descent_polish_ex, optimize_instrument_multi_seed_pairs_ex,
-    optimize_instrument_multi_seed_pairs_with_48k_polish,
-    optimize_instrument_sa_multi_seed_ex, optimize_instrument_sa_multi_seed_with_48k_polish,
-    optimize_instrument_sa_with_48k_polish,
+pub(crate) use eval::{
+    eval_cross_matrix_buckets_ms_ex, eval_cross_sid_layers_ms_ex, eval_cross_sid_tiers_batch_ms_ex,
+    eval_genome_filter_pairs_ms_ex, eval_single_genome_ms_ex,
+    eval_single_genome_ms_ex_with_fine_am,
 };
-#[allow(unused_imports)]
-pub use variants::{eval_filter_grid_parallel, eval_filter_grid_ex, InstrumentVariantsResult, polish_ringmod_seeds_ex, refine_instrument_variants_ex};
-#[allow(unused_imports)]
+pub use seeds::{
+    generate_analytical_seeds, generate_coarse_sweep_candidates_ex, generate_random_genome,
+    mutate_genome, mutate_genome_ex, trim_preroll_silence,
+};
+pub use search_1v::{
+    compute_2note_boundary_stats, focused_48k_coord_polish, optimize_instrument_sa,
+    optimize_instrument_sa_ex, optimize_instrument_sa_top_k, refine_legato_retrigger,
+};
+pub(crate) use search_1v::{
+    optimize_instrument_multi_seed_pairs_with_48k_polish,
+    optimize_instrument_sa_multi_seed_with_48k_polish, optimize_instrument_sa_with_48k_polish,
+};
+pub use variants::{
+    eval_filter_grid_ex, eval_filter_grid_parallel, polish_ringmod_seeds_ex,
+    refine_instrument_variants_ex, InstrumentVariantsResult,
+};
+#[cfg(test)]
+pub(crate) use variants::build_preferred_filter_grid;
 pub(crate) use variants::{
-    build_preferred_filter_grid, refine_filtered_1v_ex, refine_filtered_1v_with_48k_polish,
-    refine_instrument_variants_with_48k_polish,
+    refine_filtered_1v_with_48k_polish, refine_instrument_variants_with_48k_polish,
 };
 pub(super) fn effective_adsr(g: &SidGenome) -> (u8, u8) {
     crate::loss::resolve_effective_sustained_adsr(g, None)
@@ -720,17 +712,13 @@ pub(crate) fn prepare_half_rate_refs(
     (half_sr, ref_feats_half)
 }
 
-#[allow(unused_imports)]
 pub use cross_sid::{
-    CrossSidVariantsResult, refine_cross_sid_mod_variants_ex,
-    refine_cross_sid_variants_with_buckets_ex,
+    refine_cross_sid_mod_variants_ex, refine_cross_sid_variants_with_buckets_ex,
+    CrossSidVariantsResult,
 };
-#[allow(unused_imports)]
 pub(crate) use cross_sid::refine_cross_sid_variants_with_buckets_and_48k_polish;
-#[allow(unused_imports)]
-pub use same_chip::{optimize_melodic_same_chip_ex};
-#[allow(unused_imports)]
+pub use same_chip::optimize_melodic_same_chip_ex;
 pub use greenfield_2v::{
-    DiscoverHit, DiscoverMultiHit, discover_score_batch, discover_drum_score_batch,
-    discover_greenfield_2v3v_batch, pack_erb_sig444,
+    discover_drum_score_batch, discover_greenfield_2v3v_batch, discover_score_batch,
+    pack_erb_sig444, DiscoverHit, DiscoverMultiHit,
 };

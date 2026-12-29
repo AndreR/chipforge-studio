@@ -1,3 +1,10 @@
+use super::cross_sid::{build_blue_island_layer_seeds, build_cross_sid_candidate_library};
+use super::eval::{
+    canonicalize_dead_vibrato, eval_population_cached, is_pitched_tonal_layer, make_cross_filter,
+    max_rendered_note_frames,
+};
+use super::seeds::set_wt_rows;
+use super::variants::{compute_tonal_diff_compass, eval_multi_genome_filter_grid_verified_ms_ex};
 use super::*;
 
 fn has_ringmod_or_sync(g: &SidGenome) -> bool {

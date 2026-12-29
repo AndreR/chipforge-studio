@@ -172,59 +172,105 @@ pub fn optimize_drum_cross_sid_2v(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn optimize_drum_cross_sid_2v_from_1v(
-    ref_wav: &[f32],
-    sample: &NoteSample,
-    g1: SidGenome,
-    f1: FilterSpec,
-    iterations: u32,
-    task_seed: u64,
-    sample_rate: u32,
-    is_6581: bool,
-    multispeed: i32,
-    precomputed_ref_feat: Option<&DrumAudioFeatures>,
-) -> Drum2SidResult {
-    let sr = sample_rate.max(8000);
-    let ms = multispeed.max(0);
-    let renderer = FastGt2SidRenderer::new(sr, is_6581, ms);
-    let owned_ref_feat;
-    let ref_feat = match precomputed_ref_feat {
-        Some(rf) => rf,
-        None => {
-            owned_ref_feat = compute_drum_audio_features(ref_wav, sr);
-            &owned_ref_feat
+#[allow(clippy::too_many_arguments)]
+fn polish_drum_layer_filter_dry_cached(
+    g: &SidGenome,
+    f: &mut FilterSpec,
+    best_loss: &mut f32,
+    detune_cents: f32,
+    eff_pitch: i32,
+    gate_long: f64,
+    gate_short: f64,
+    n_target: usize,
+    renderer: &FastGt2SidRenderer,
+    aa_decim: bool,
+    use_par: bool,
+    res_grid: Option<&[u8]>,
+    score_fn: impl Fn(&[f32], Option<&[f32]>) -> f32 + Sync,
+) {
+    if f.filt_enabled == 0 {
+        return;
+    }
+    let target_sec_sc = n_target as f64 / (renderer.sr as f64);
+    let g_same = drum_dual_gate_identical(g, gate_long, gate_short);
+    let (d_l, nf_l, t0_l, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+        g, eff_pitch, gate_long, 1.0, 1, true, detune_cents, aa_decim, Some(target_sec_sc + 0.025),
+    );
+    let (d_s, nf_s, t0_s, _) = if g_same {
+        (Vec::new(), 0, false, 0.0)
+    } else {
+        renderer.synthesize_prefilter_dry_with_len_detuned_ex(
+            g, eff_pitch, gate_short, 1.0, 1, true, detune_cents, aa_decim, Some(target_sec_sc + 0.025),
+        )
+    };
+    let eval_cached = |cf: &FilterSpec| -> f32 {
+        let cf_opt = active_filter_opt(cf);
+        let mut yl = renderer.apply_filter_to_dry_ex(&d_l, nf_l, t0_l, cf_opt, g.role_ch, true, aa_decim, eff_pitch);
+        if yl.len() > n_target { yl.truncate(n_target); } else if yl.len() < n_target { yl.resize(n_target, 0.0); }
+        let ys_opt = if g_same {
+            None
+        } else {
+            let mut ys = renderer.apply_filter_to_dry_ex(&d_s, nf_s, t0_s, cf_opt, g.role_ch, true, aa_decim, eff_pitch);
+            if ys.len() > n_target { ys.truncate(n_target); } else if ys.len() < n_target { ys.resize(n_target, 0.0); }
+            Some(ys)
+        };
+        score_fn(&yl, ys_opt.as_deref())
+    };
+    let eval_batch = |cands: &[FilterSpec]| -> Vec<f32> {
+        if use_par { cands.par_iter().map(eval_cached).collect() } else { cands.iter().map(eval_cached).collect() }
+    };
+    let mode_cands: Vec<FilterSpec> = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0]
+        .iter()
+        .filter(|&&m| m != f.filt_mode)
+        .map(|&m| { let mut tf = *f; tf.filt_mode = m; sanitize_drum_filter(&mut tf); tf })
+        .collect();
+    for (lv, tf) in eval_batch(&mode_cands).into_iter().zip(mode_cands) {
+        if lv < *best_loss { *best_loss = lv; *f = tf; }
+    }
+    for step in [16i32, 8, 4] {
+        let cut_cands: Vec<FilterSpec> = [-1i32, 1]
+            .iter()
+            .filter_map(|&k| {
+                let mut tf = *f;
+                tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x04, 0xFF) as u8;
+                sanitize_drum_filter(&mut tf);
+                (tf != *f).then_some(tf)
+            })
+            .collect();
+        if !cut_cands.is_empty() {
+            for (lv, tf) in eval_batch(&cut_cands).into_iter().zip(cut_cands) {
+                if lv < *best_loss { *best_loss = lv; *f = tf; }
+            }
         }
-    };
-    let eff_pitch = sample.midi_pitch;
-    let use_par = should_use_rayon(0);
+    }
+    if let Some(grid) = res_grid {
+        let res_cands: Vec<FilterSpec> = grid
+            .iter()
+            .copied()
+            .filter(|&r| r != f.filt_res)
+            .map(|r| { let mut tf = *f; tf.filt_res = r; sanitize_drum_filter(&mut tf); tf })
+            .collect();
+        if !res_cands.is_empty() {
+            for (lv, tf) in eval_batch(&res_cands).into_iter().zip(res_cands) {
+                if lv < *best_loss { *best_loss = lv; *f = tf; }
+            }
+        }
+    }
+}
 
-    let n_target = ref_wav.len().max(256);
-    let dur_sec = (n_target as f64 / sr as f64).max(0.25);
-    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 1.50);
-    let gate_long = gate_sec.min(dur_sec).max(0.04);
-    let gate_short = gate_sec.min(0.08);
-    let aa_decim = renderer.sr >= 44100;
-    let target_sec = n_target as f64 / (renderer.sr as f64);
-
-    let f1_opt = active_filter_opt(&f1);
-    let g1_same_gate = drum_dual_gate_identical(&g1, gate_long, gate_short);
-    let y1_long = render_drum_wav_for_gate_detuned(&g1, f1_opt, eff_pitch, gate_long, 0.0, n_target, &renderer);
-    let y1_short_opt: Option<Vec<f32>> = if g1_same_gate {
-        None
-    } else {
-        Some(render_drum_wav_for_gate_detuned(&g1, f1_opt, eff_pitch, gate_short, 0.0, n_target, &renderer))
-    };
-    let loss_1v_audio = if let Some(ref y1s) = y1_short_opt {
-        DRUM_GATE_LONG_W
-            * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y1_long, sr), None)
-            + DRUM_GATE_SHORT_W
-                * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(y1s, sr), None)
-    } else {
-        compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y1_long, sr), None)
-    };
-    report_subprogress(SUBSTAGE_CROSS_2V, 5, 1, 1, loss_1v_audio);
-
-    let (gt_hr, _) = compute_physical_gatetimers(ms);
+#[allow(clippy::too_many_arguments)]
+fn build_drum_l2_seed_groups(
+    g1: &SidGenome,
+    ref_wav: &[f32],
+    y1_long: &[f32],
+    sr: u32,
+    dur_sec: f64,
+    eff_pitch: i32,
+    ms: i32,
+    gt_hr: u8,
+    c_note: i32,
+    is_6581: bool,
+) -> (Vec<(SidGenome, f32, Vec<FilterSpec>)>, Vec<u8>) {
     let mut g2_pool: Vec<(SidGenome, f32, Vec<FilterSpec>)> = Vec::new();
     let mut seen_g2: HashSet<(DrumBaseKey, i32)> = HashSet::new();
 
@@ -292,7 +338,6 @@ fn optimize_drum_cross_sid_2v_from_1v(
 
     // Seed Group C: Tonal / Metallic body at eff_pitch offsets and g1 tonal pitch offsets
     let mut tonal_notes: Vec<u8> = Vec::new();
-    let c_note = (eff_pitch - 12).clamp(0, 95);
     for &off in &[0i32, -12, 7, 12] {
         let an = 0x80 | ((c_note + off).clamp(6, 95) as u8);
         if !tonal_notes.contains(&an) {
@@ -442,6 +487,66 @@ fn optimize_drum_cross_sid_2v_from_1v(
         }
     }
 
+
+    (g2_pool, tonal_notes)
+}
+
+fn optimize_drum_cross_sid_2v_from_1v(
+    ref_wav: &[f32],
+    sample: &NoteSample,
+    g1: SidGenome,
+    f1: FilterSpec,
+    iterations: u32,
+    task_seed: u64,
+    sample_rate: u32,
+    is_6581: bool,
+    multispeed: i32,
+    precomputed_ref_feat: Option<&DrumAudioFeatures>,
+) -> Drum2SidResult {
+    let sr = sample_rate.max(8000);
+    let ms = multispeed.max(0);
+    let renderer = FastGt2SidRenderer::new(sr, is_6581, ms);
+    let owned_ref_feat;
+    let ref_feat = match precomputed_ref_feat {
+        Some(rf) => rf,
+        None => {
+            owned_ref_feat = compute_drum_audio_features(ref_wav, sr);
+            &owned_ref_feat
+        }
+    };
+    let eff_pitch = sample.midi_pitch;
+    let use_par = should_use_rayon(0);
+
+    let n_target = ref_wav.len().max(256);
+    let dur_sec = (n_target as f64 / sr as f64).max(0.25);
+    let gate_sec = (sample.gate_sec as f64).clamp(0.04, 1.50);
+    let gate_long = gate_sec.min(dur_sec).max(0.04);
+    let gate_short = gate_sec.min(0.08);
+    let aa_decim = renderer.sr >= 44100;
+    let target_sec = n_target as f64 / (renderer.sr as f64);
+
+    let f1_opt = active_filter_opt(&f1);
+    let g1_same_gate = drum_dual_gate_identical(&g1, gate_long, gate_short);
+    let y1_long = render_drum_wav_for_gate_detuned(&g1, f1_opt, eff_pitch, gate_long, 0.0, n_target, &renderer);
+    let y1_short_opt: Option<Vec<f32>> = if g1_same_gate {
+        None
+    } else {
+        Some(render_drum_wav_for_gate_detuned(&g1, f1_opt, eff_pitch, gate_short, 0.0, n_target, &renderer))
+    };
+    let loss_1v_audio = if let Some(ref y1s) = y1_short_opt {
+        DRUM_GATE_LONG_W
+            * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y1_long, sr), None)
+            + DRUM_GATE_SHORT_W
+                * compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(y1s, sr), None)
+    } else {
+        compute_drum_patch_loss(&ref_feat, &compute_drum_audio_features(&y1_long, sr), None)
+    };
+    report_subprogress(SUBSTAGE_CROSS_2V, 5, 1, 1, loss_1v_audio);
+
+    let (gt_hr, _) = compute_physical_gatetimers(ms);
+    let c_note = (eff_pitch - 12).clamp(0, 95);
+    let (g2_pool, tonal_notes) =
+        build_drum_l2_seed_groups(&g1, ref_wav, &y1_long, sr, dur_sec, eff_pitch, ms, gt_hr, c_note, is_6581);
     // Screen all Layer 2 (g2, detune2_cents, f2, vol2) combinations in parallel (dry y2 rendered once per g2)
     let eval_g2_group = |&(ref g2, det2, ref f_list): &(SidGenome, f32, Vec<FilterSpec>)| {
         let g2_same = drum_dual_gate_identical(g2, gate_long, gate_short);
@@ -1134,69 +1239,11 @@ fn optimize_drum_cross_sid_2v_from_1v(
             for (lv, tg) in eval_cands_l1(&delay1_cands, &p_f1).into_iter().zip(delay1_cands) {
                 if lv < p_loss { p_loss = lv; p_g1 = tg; }
             }
-            if p_f1.filt_enabled != 0 {
-                // Dry-buffer caching (A3): synthesize pre-filter dry L1 once for all mode/cutoff sweeps
-                let aa_sc = renderer.sr >= 44100;
-                let target_sec_sc = n_target as f64 / (renderer.sr as f64);
-                let g1_same = drum_dual_gate_identical(&p_g1, gate_long, gate_short);
-                let (d1_l, nf1_l, t0_1_l, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
-                    &p_g1, eff_pitch, gate_long, 1.0, 1, true, 0.0, aa_sc, Some(target_sec_sc + 0.025),
-                );
-                let (d1_s, nf1_s, t0_1_s, _) = if g1_same {
-                    (Vec::new(), 0, false, 0.0)
-                } else {
-                    renderer.synthesize_prefilter_dry_with_len_detuned_ex(
-                        &p_g1, eff_pitch, gate_short, 1.0, 1, true, 0.0, aa_sc, Some(target_sec_sc + 0.025),
-                    )
-                };
-                let eval_f1_cached = |cf1: &FilterSpec| -> f32 {
-                    let cf1_opt = active_filter_opt(cf1);
-                    let mut y1_l = renderer.apply_filter_to_dry_ex(&d1_l, nf1_l, t0_1_l, cf1_opt, p_g1.role_ch, true, aa_sc, eff_pitch);
-                    if y1_l.len() > n_target { y1_l.truncate(n_target); } else if y1_l.len() < n_target { y1_l.resize(n_target, 0.0); }
-                    let y1_s_opt = if g1_same {
-                        None
-                    } else {
-                        let mut y1_s = renderer.apply_filter_to_dry_ex(&d1_s, nf1_s, t0_1_s, cf1_opt, p_g1.role_ch, true, aa_sc, eff_pitch);
-                        if y1_s.len() > n_target { y1_s.truncate(n_target); } else if y1_s.len() < n_target { y1_s.resize(n_target, 0.0); }
-                        Some(y1_s)
-                    };
-                    eval_2sid_layer2_loss_opt(&y1_l, y1_s_opt.as_deref(), &y2_l, y2_s_opt.as_deref(), p_vol2, &ref_feat, sr)
-                };
-                let mode1_cands: Vec<FilterSpec> = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0]
-                    .iter()
-                    .filter(|&&m| m != p_f1.filt_mode)
-                    .map(|&m| { let mut tf = p_f1; tf.filt_mode = m; sanitize_drum_filter(&mut tf); tf })
-                    .collect();
-                let m1_losses: Vec<f32> = if use_par {
-                    mode1_cands.par_iter().map(eval_f1_cached).collect()
-                } else {
-                    mode1_cands.iter().map(eval_f1_cached).collect()
-                };
-                for (lv, tf) in m1_losses.into_iter().zip(mode1_cands) {
-                    if lv < p_loss { p_loss = lv; p_f1 = tf; }
-                }
-                for step in [16i32, 8, 4] {
-                    let cut1_cands: Vec<FilterSpec> = [-1i32, 1]
-                        .iter()
-                        .filter_map(|&k| {
-                            let mut tf = p_f1;
-                            tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x04, 0xFF) as u8;
-                            sanitize_drum_filter(&mut tf);
-                            (tf != p_f1).then_some(tf)
-                        })
-                        .collect();
-                    if !cut1_cands.is_empty() {
-                        let c1_losses: Vec<f32> = if use_par {
-                            cut1_cands.par_iter().map(eval_f1_cached).collect()
-                        } else {
-                            cut1_cands.iter().map(eval_f1_cached).collect()
-                        };
-                        for (lv, tf) in c1_losses.into_iter().zip(cut1_cands) {
-                            if lv < p_loss { p_loss = lv; p_f1 = tf; }
-                        }
-                    }
-                }
-            }
+            polish_drum_layer_filter_dry_cached(
+                &p_g1, &mut p_f1, &mut p_loss, 0.0, eff_pitch, gate_long, gate_short, n_target,
+                &renderer, renderer.sr >= 44100, use_par, None,
+                |y1_l, y1_s_opt| eval_2sid_layer2_loss_opt(y1_l, y1_s_opt, &y2_l, y2_s_opt.as_deref(), p_vol2, &ref_feat, sr),
+            );
 
             // --- Phase B: Re-polish L2 against the UPDATED L1 (true L1 <-> L2 alternating!) ---
             let f1_opt_new = active_filter_opt(&p_f1);
@@ -1250,69 +1297,11 @@ fn optimize_drum_cross_sid_2v_from_1v(
             for (lv, tg) in eval_cands_l2(&r2_cands, &p_f2).into_iter().zip(r2_cands) {
                 if lv < p_loss { p_loss = lv; p_g2 = tg; }
             }
-            if p_f2.filt_enabled != 0 {
-                // Dry-buffer caching (A3): synthesize pre-filter dry L2 once for all mode/cutoff sweeps
-                let aa_sc = renderer.sr >= 44100;
-                let target_sec_sc = n_target as f64 / (renderer.sr as f64);
-                let g2_same = drum_dual_gate_identical(&p_g2, gate_long, gate_short);
-                let (d2_l, nf2_l, t0_2_l, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
-                    &p_g2, eff_pitch, gate_long, 1.0, 1, true, p_det2, aa_sc, Some(target_sec_sc + 0.025),
-                );
-                let (d2_s, nf2_s, t0_2_s, _) = if g2_same {
-                    (Vec::new(), 0, false, 0.0)
-                } else {
-                    renderer.synthesize_prefilter_dry_with_len_detuned_ex(
-                        &p_g2, eff_pitch, gate_short, 1.0, 1, true, p_det2, aa_sc, Some(target_sec_sc + 0.025),
-                    )
-                };
-                let eval_f2_cached = |cf2: &FilterSpec| -> f32 {
-                    let cf2_opt = active_filter_opt(cf2);
-                    let mut yl = renderer.apply_filter_to_dry_ex(&d2_l, nf2_l, t0_2_l, cf2_opt, p_g2.role_ch, true, aa_sc, eff_pitch);
-                    if yl.len() > n_target { yl.truncate(n_target); } else if yl.len() < n_target { yl.resize(n_target, 0.0); }
-                    let ys_opt = if g2_same {
-                        None
-                    } else {
-                        let mut ys = renderer.apply_filter_to_dry_ex(&d2_s, nf2_s, t0_2_s, cf2_opt, p_g2.role_ch, true, aa_sc, eff_pitch);
-                        if ys.len() > n_target { ys.truncate(n_target); } else if ys.len() < n_target { ys.resize(n_target, 0.0); }
-                        Some(ys)
-                    };
-                    eval_2sid_layer2_loss_opt(&y1_l_new, y1_s_new_opt.as_deref(), &yl, ys_opt.as_deref(), p_vol2, &ref_feat, sr)
-                };
-                let mode2_cands: Vec<FilterSpec> = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0]
-                    .iter()
-                    .filter(|&&m| m != p_f2.filt_mode)
-                    .map(|&m| { let mut tf = p_f2; tf.filt_mode = m; sanitize_drum_filter(&mut tf); tf })
-                    .collect();
-                let m2_losses: Vec<f32> = if use_par {
-                    mode2_cands.par_iter().map(eval_f2_cached).collect()
-                } else {
-                    mode2_cands.iter().map(eval_f2_cached).collect()
-                };
-                for (lv, tf) in m2_losses.into_iter().zip(mode2_cands) {
-                    if lv < p_loss { p_loss = lv; p_f2 = tf; }
-                }
-                for step in [16i32, 8, 4] {
-                    let cut2_cands: Vec<FilterSpec> = [-1i32, 1]
-                        .iter()
-                        .filter_map(|&k| {
-                            let mut tf = p_f2;
-                            tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x04, 0xFF) as u8;
-                            sanitize_drum_filter(&mut tf);
-                            (tf != p_f2).then_some(tf)
-                        })
-                        .collect();
-                    if !cut2_cands.is_empty() {
-                        let c2_losses: Vec<f32> = if use_par {
-                            cut2_cands.par_iter().map(eval_f2_cached).collect()
-                        } else {
-                            cut2_cands.iter().map(eval_f2_cached).collect()
-                        };
-                        for (lv, tf) in c2_losses.into_iter().zip(cut2_cands) {
-                            if lv < p_loss { p_loss = lv; p_f2 = tf; }
-                        }
-                    }
-                }
-            }
+            polish_drum_layer_filter_dry_cached(
+                &p_g2, &mut p_f2, &mut p_loss, p_det2, eff_pitch, gate_long, gate_short, n_target,
+                &renderer, renderer.sr >= 44100, use_par, None,
+                |yl, ys_opt| eval_2sid_layer2_loss_opt(&y1_l_new, y1_s_new_opt.as_deref(), yl, ys_opt, p_vol2, &ref_feat, sr),
+            );
             // Re-polish vol balance against updated L1 & L2 (both L1=15/L2=v AND L2=15/L1=v via swap, Lever 3)
             let mut y2_l_new = render_drum_wav_for_gate_detuned(&p_g2, active_filter_opt(&p_f2), eff_pitch, gate_long, p_det2, n_target, &renderer);
             if y2_l_new.len() > n_target { y2_l_new.truncate(n_target); } else if y2_l_new.len() < n_target { y2_l_new.resize(n_target, 0.0); }
@@ -1920,83 +1909,11 @@ fn optimize_drum_cross_sid_3v_with_feat(
                 }
             }
         }
-        if bf3.filt_enabled != 0 {
-            // Dry-buffer caching (A3): synthesize pre-filter dry L3 once for all mode/cutoff/res sweeps
-            let g3_same = drum_dual_gate_identical(&bg3, gate_long, gate_short);
-            let (d3_l, nf3_l, t0_3_l, _) = renderer.synthesize_prefilter_dry_with_len_detuned_ex(
-                &bg3, eff_pitch, gate_long, 1.0, 1, true, bdet3, aa_decim, Some(target_sec + 0.025),
-            );
-            let (d3_s, nf3_s, t0_3_s, _) = if g3_same {
-                (Vec::new(), 0, false, 0.0)
-            } else {
-                renderer.synthesize_prefilter_dry_with_len_detuned_ex(
-                    &bg3, eff_pitch, gate_short, 1.0, 1, true, bdet3, aa_decim, Some(target_sec + 0.025),
-                )
-            };
-            let eval_f3_cached = |tf: &FilterSpec| -> f32 {
-                let f_opt = active_filter_opt(tf);
-                let mut y3_l = renderer.apply_filter_to_dry_ex(&d3_l, nf3_l, t0_3_l, f_opt, bg3.role_ch, true, aa_decim, eff_pitch);
-                if y3_l.len() > n_target { y3_l.truncate(n_target); } else if y3_l.len() < n_target { y3_l.resize(n_target, 0.0); }
-                let y3_s_opt = if g3_same {
-                    None
-                } else {
-                    let mut y3_s = renderer.apply_filter_to_dry_ex(&d3_s, nf3_s, t0_3_s, f_opt, bg3.role_ch, true, aa_decim, eff_pitch);
-                    if y3_s.len() > n_target { y3_s.truncate(n_target); } else if y3_s.len() < n_target { y3_s.resize(n_target, 0.0); }
-                    Some(y3_s)
-                };
-                eval_3v_mix_opt(&y3_l, y3_s_opt.as_deref(), bv3)
-            };
-            let mode3_cands: Vec<FilterSpec> = [0x90u8, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0]
-                .iter()
-                .filter(|&&m| m != bf3.filt_mode)
-                .map(|&m| { let mut tf = bf3; tf.filt_mode = m; sanitize_drum_filter(&mut tf); tf })
-                .collect();
-            let m3_losses: Vec<f32> = if use_par {
-                mode3_cands.par_iter().map(eval_f3_cached).collect()
-            } else {
-                mode3_cands.iter().map(eval_f3_cached).collect()
-            };
-            for (lv, tf) in m3_losses.into_iter().zip(mode3_cands) {
-                if lv < best_l { best_l = lv; bf3 = tf; }
-            }
-            for step in [16i32, 8, 4] {
-                let cut3_cands: Vec<FilterSpec> = [-1i32, 1]
-                    .iter()
-                    .filter_map(|&k| {
-                        let mut tf = bf3;
-                        tf.filt_cutoff = ((tf.filt_cutoff as i32) + k * step).clamp(0x04, 0xFF) as u8;
-                        sanitize_drum_filter(&mut tf);
-                        (tf != bf3).then_some(tf)
-                    })
-                    .collect();
-                if !cut3_cands.is_empty() {
-                    let c3_losses: Vec<f32> = if use_par {
-                        cut3_cands.par_iter().map(eval_f3_cached).collect()
-                    } else {
-                        cut3_cands.iter().map(eval_f3_cached).collect()
-                    };
-                    for (lv, tf) in c3_losses.into_iter().zip(cut3_cands) {
-                        if lv < best_l { best_l = lv; bf3 = tf; }
-                    }
-                }
-            }
-            let res3_cands: Vec<FilterSpec> = [0u8, 3, 6, 10, 14]
-                .iter()
-                .copied()
-                .filter(|&r| r != bf3.filt_res)
-                .map(|r| { let mut tf = bf3; tf.filt_res = r; sanitize_drum_filter(&mut tf); tf })
-                .collect();
-            if !res3_cands.is_empty() {
-                let r3_losses: Vec<f32> = if use_par {
-                    res3_cands.par_iter().map(eval_f3_cached).collect()
-                } else {
-                    res3_cands.iter().map(eval_f3_cached).collect()
-                };
-                for (lv, tf) in r3_losses.into_iter().zip(res3_cands) {
-                    if lv < best_l { best_l = lv; bf3 = tf; }
-                }
-            }
-        }
+        polish_drum_layer_filter_dry_cached(
+            &bg3, &mut bf3, &mut best_l, bdet3, eff_pitch, gate_long, gate_short, n_target,
+            &renderer, aa_decim, use_par, Some(&[0u8, 3, 6, 10, 14]),
+            |y3_l, y3_s_opt| eval_3v_mix_opt(y3_l, y3_s_opt, bv3),
+        );
         // Helper: Joint-SA across all 3 layers (L1, L2, L3) with per-layer WAV caching (A1) & D7 dual-gate skip
         let run_3v_joint_sa = |init_state: (SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8, SidGenome, FilterSpec, f32, u8),
                                init_loss: f32,

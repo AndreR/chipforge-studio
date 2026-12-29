@@ -1,3 +1,8 @@
+use super::cross_sid::CrossSidLayerSpec;
+use super::eval::{
+    build_gpu_note_job_with_filter, fused_batch_cfg, strip_ringmod_sync_bits, try_upload_ref_handle,
+};
+use super::seeds::{clamp_cmd_setsr_invariant, set_wt_rows_with_loop};
 use super::*;
 
 /// Optimizes real independent Single-SID `SameChip2v` & `SameChip3v` melodic tiers (#16)
