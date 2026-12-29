@@ -214,6 +214,9 @@ fn push_cross_sid_pw_cands(
     deltas: &[i32],
     push_g: &mut impl FnMut(usize, SidGenome),
 ) {
+    if best_g.pt_len > 0 {
+        return;
+    }
     for &dpw in deltas {
         let mut c = *best_g;
         c.pt_init = ((c.pt_init as i32) + dpw).clamp(0x0040, 0x0FC0) as u16;
@@ -226,6 +229,9 @@ fn push_cross_sid_lfo_cands(
     best_g: &SidGenome,
     push_g: &mut impl FnMut(usize, SidGenome),
 ) {
+    if best_g.pt_len > 0 {
+        return;
+    }
     for &spd in &[0u8, 2, 4, 8] {
         let mut c = *best_g;
         c.pt_lfo_speed = spd;
@@ -245,9 +251,98 @@ fn push_cross_sid_wave_cands(
     allow_ringmod_sync: bool,
     push_g: &mut impl FnMut(usize, SidGenome),
 ) {
-    if best_g.wt_len != 1 {
+    let ms_scale = ms.max(1) as u8;
+    let wn = (best_g.wt_len as usize).min(16);
+
+    if wn > 1 {
+        // Multi-row WT polish: mutate active rows in place while preserving leading silent delay rows.
+        let mut first_active = 0usize;
+        while first_active + 1 < wn && (best_g.wt_wave[first_active] == 0x00 || (best_g.wt_wave[first_active] <= 0x0F && best_g.wt_note[first_active] == 0x80)) {
+            first_active += 1;
+        }
+        let body_waves: &[u8] = if allow_ringmod_sync {
+            &[0x11, 0x21, 0x41, 0x51, 0x61]
+        } else {
+            &[0x11, 0x21, 0x41, 0x51, 0x61, 0x81]
+        };
+        let mut last_wave_idx: Option<usize> = None;
+        for i in first_active..wn {
+            let wb = best_g.wt_wave[i];
+            let nb = best_g.wt_note[i];
+            if (0x10..0xF0).contains(&wb) {
+                last_wave_idx = Some(i);
+                for &w in body_waves {
+                    if w == wb || (!allow_ringmod_sync && (w & 0x06) != 0) {
+                        continue;
+                    }
+                    let mut c = *best_g;
+                    c.wt_wave[i] = w;
+                    if w == 0x81 && nb < 0x80 {
+                        c.wt_note[i] = 0x80 | 58;
+                    } else if w != 0x81 && nb >= 0x80 {
+                        c.wt_note[i] = 0x00;
+                    }
+                    sanitize_pulsetable(&mut c);
+                    enforce_nohr_noise_invariant(&mut c, ms);
+                    clamp_cmd_setsr_invariant(&mut c);
+                    push_g(4, c);
+                }
+                if (wb & 0x80) == 0 {
+                    for &n_off in &[0x00u8, 0x0C, 0x18] {
+                        if n_off != nb {
+                            let mut c = *best_g;
+                            c.wt_note[i] = n_off;
+                            enforce_nohr_noise_invariant(&mut c, ms);
+                            clamp_cmd_setsr_invariant(&mut c);
+                            push_g(4, c);
+                        }
+                    }
+                }
+            } else if (1..=0x0F).contains(&wb) && nb == 0x80 {
+                for &dt in &[1u8, 2, 4] {
+                    let nd = (dt * ms_scale).clamp(1, 0x0F);
+                    if nd != wb {
+                        let mut c = *best_g;
+                        c.wt_wave[i] = nd;
+                        enforce_nohr_noise_invariant(&mut c, ms);
+                        clamp_cmd_setsr_invariant(&mut c);
+                        push_g(4, c);
+                    }
+                }
+            } else if wb == 0xF6 {
+                let r_k = nb & 0x0F;
+                for &s_k in &[0u8, 3, 6, 9] {
+                    let n_sr = (s_k << 4) | r_k;
+                    if n_sr != nb {
+                        let mut c = *best_g;
+                        c.wt_note[i] = n_sr;
+                        clamp_cmd_setsr_invariant(&mut c);
+                        push_g(4, c);
+                    }
+                }
+            }
+        }
+        // Offer collapse back to single sustained row when a simpler patch wins.
+        if let Some(wi) = last_wave_idx {
+            let mut c = *best_g;
+            let keep_w = c.wt_wave[wi];
+            let keep_n = c.wt_note[wi];
+            let delay_prefix: Vec<(u8, u8)> = (0..first_active)
+                .map(|i| (c.wt_wave[i], c.wt_note[i]))
+                .collect();
+            let mut rows = delay_prefix;
+            rows.push((keep_w, keep_n));
+            if rows.len() < wn {
+                set_wt_rows_with_loop(&mut c, &rows, -1);
+                sanitize_pulsetable(&mut c);
+                enforce_nohr_noise_invariant(&mut c, ms);
+                clamp_cmd_setsr_invariant(&mut c);
+                push_g(4, c);
+            }
+        }
         return;
     }
+
     let cur_w = best_g.wt_wave[0];
     let cur_n = best_g.wt_note[0];
     if (cur_w & 0x80) != 0 {
@@ -283,6 +378,26 @@ fn push_cross_sid_wave_cands(
                 let mut c = *best_g;
                 c.wt_wave[0] = w;
                 c.wt_note[0] = n_off;
+                sanitize_pulsetable(&mut c);
+                enforce_nohr_noise_invariant(&mut c, ms);
+                clamp_cmd_setsr_invariant(&mut c);
+                push_g(4, c);
+            }
+        }
+        // Compact RingMod/Sync-free multi-row WT seeds for secondary Cross-SID layers
+        if !allow_ringmod_sync {
+            let d1 = (2u8 * ms_scale).clamp(1, 0x0F);
+            let r_k = best_g.sr & 0x0F;
+            let body_w = cur_w & !0x06;
+            let multi_seeds: [&[(u8, u8)]; 4] = [
+                &[(0x81, 0x80 | 60), (body_w, cur_n)],
+                &[(0x21, cur_n), (d1, 0x80), (0x11, cur_n)],
+                &[(0x41, cur_n), (d1, 0x80), (0x11, cur_n)],
+                &[(body_w, cur_n), (d1, 0x80), (0xF6, (3u8 << 4) | r_k)],
+            ];
+            for rows in multi_seeds {
+                let mut c = *best_g;
+                set_wt_rows_with_loop(&mut c, rows, -1);
                 sanitize_pulsetable(&mut c);
                 enforce_nohr_noise_invariant(&mut c, ms);
                 clamp_cmd_setsr_invariant(&mut c);
@@ -2473,4 +2588,65 @@ pub(super) fn polish_joint_layers_vol_cutoff_res<const K: usize>(
 
     report_subprogress(sub_stage, 99, 1, 1, cur_loss);
     (cur_loss, layers)
+}
+
+#[cfg(test)]
+mod multi_row_wt_tests {
+    use super::*;
+
+    #[test]
+    fn secondary_cross_sid_emits_and_mutates_multi_row_wt_preserving_delay_and_no_mod() {
+        let mut g_single = SidGenome {
+            ad: 0x08,
+            sr: 0xA6,
+            firstwave: 0x09,
+            wt_len: 1,
+            wt_loop: -1,
+            ..Default::default()
+        };
+        g_single.wt_wave[0] = 0x41;
+        g_single.wt_note[0] = 0x00;
+
+        let mut single_cands = Vec::new();
+        push_cross_sid_wave_cands(&g_single, 1, false, &mut |_, c| single_cands.push(c));
+        assert!(
+            single_cands.iter().any(|c| c.wt_len >= 2),
+            "1-row secondary Cross-SID layer must propose multi-row WT evolutions"
+        );
+        for c in &single_cands {
+            for &wb in &c.wt_wave[..(c.wt_len as usize).min(16)] {
+                if (0x10..0xF0).contains(&wb) {
+                    assert_eq!(wb & 0x06, 0, "secondary Cross-SID WT must stay RM/Sync-free");
+                }
+            }
+        }
+
+        // Leading silent delay row must stay intact when polishing multi-row WT
+        let mut g_delayed = SidGenome {
+            ad: 0x08,
+            sr: 0xA6,
+            firstwave: 0xFF,
+            ..Default::default()
+        };
+        set_wt_rows_with_loop(
+            &mut g_delayed,
+            &[(0x02, 0x80), (0x41, 0x00), (0x02, 0x80), (0xF6, 0x28)],
+            -1,
+        );
+        let mut delayed_cands = Vec::new();
+        push_cross_sid_wave_cands(&g_delayed, 1, false, &mut |_, c| delayed_cands.push(c));
+        assert!(!delayed_cands.is_empty(), "multi-row delayed secondary layer must produce candidates");
+        assert!(
+            delayed_cands.iter().all(|c| c.wt_wave[0] == 0x02 && c.wt_note[0] == 0x80),
+            "leading silent delay row must be preserved during multi-row WT polish"
+        );
+        assert!(
+            delayed_cands.iter().any(|c| c.wt_len == 4 && c.wt_wave[1] != 0x41),
+            "multi-row polish must mutate active waveform rows in place"
+        );
+        assert!(
+            delayed_cands.iter().any(|c| c.wt_len == 2 && c.wt_wave[1] == 0x41),
+            "multi-row polish must allow collapsing back to delayed single row"
+        );
+    }
 }

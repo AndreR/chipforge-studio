@@ -112,7 +112,18 @@ pub(super) fn crossover_genomes(
     child.wt_note = wt_src.wt_note;
     child.gatetimer = wt_src.gatetimer;
     child.firstwave = wt_src.firstwave;
+    child.pt_init = wt_src.pt_init;
+    child.pt_att_ticks = wt_src.pt_att_ticks;
+    child.pt_att_delta = wt_src.pt_att_delta;
+    child.pt_lfo_ticks = wt_src.pt_lfo_ticks;
+    child.pt_lfo_speed = wt_src.pt_lfo_speed;
+    child.pt_len = wt_src.pt_len;
+    child.pt_loop = wt_src.pt_loop;
+    child.pt_l = wt_src.pt_l;
+    child.pt_r = wt_src.pt_r;
     child.ring_mod_ratio = wt_src.ring_mod_ratio;
+    child.mod_ratio_end = wt_src.mod_ratio_end;
+    child.mod_sweep_ticks = wt_src.mod_sweep_ticks;
     sanitize_pulsetable(&mut child);
     enforce_nohr_noise_invariant(&mut child, multispeed.max(0));
     clamp_cmd_setsr_invariant(&mut child);
@@ -1200,7 +1211,13 @@ pub(super) fn cmp_genome_tiebreak(a: &SidGenome, b: &SidGenome) -> std::cmp::Ord
         .then_with(|| a.pt_att_delta.cmp(&b.pt_att_delta))
         .then_with(|| a.pt_lfo_ticks.cmp(&b.pt_lfo_ticks))
         .then_with(|| a.pt_lfo_speed.cmp(&b.pt_lfo_speed))
+        .then_with(|| a.pt_len.cmp(&b.pt_len))
+        .then_with(|| a.pt_loop.cmp(&b.pt_loop))
+        .then_with(|| a.pt_l.cmp(&b.pt_l))
+        .then_with(|| a.pt_r.cmp(&b.pt_r))
         .then_with(|| a.ring_mod_ratio.total_cmp(&b.ring_mod_ratio))
+        .then_with(|| a.mod_ratio_end.total_cmp(&b.mod_ratio_end))
+        .then_with(|| a.mod_sweep_ticks.cmp(&b.mod_sweep_ticks))
         .then_with(|| a.max_gate_sec.total_cmp(&b.max_gate_sec))
         .then_with(|| a.dur_rows.cmp(&b.dur_rows))
 }
@@ -3574,6 +3591,153 @@ fn push_coord_onset_cands(
     }
 }
 
+#[inline]
+fn pt_safe_pw_bounds(g: &SidGenome) -> (i32, i32) {
+    let n = (g.wt_len as usize).min(16);
+    let has_comb = (0..n).any(|i| {
+        let hi = g.wt_wave[i] & 0xF0;
+        hi == 0x50 || hi == 0x60 || hi == 0x70
+    });
+    if has_comb {
+        (0x0200, 0x07E0)
+    } else {
+        (0x0040, 0x0E40)
+    }
+}
+
+#[inline]
+fn encode_pt_abs_pw(pw: u16) -> (u8, u8) {
+    let clamped = pw & 0x0FFF;
+    (0x80 | (((clamped >> 8) & 0x0F) as u8), (clamped & 0xFF) as u8)
+}
+
+#[inline]
+fn decode_pt_abs_pw(b_l: u8, b_r: u8) -> u16 {
+    (((b_l & 0x0F) as u16) << 8) | (b_r as u16)
+}
+
+/// Generates targeted multi-row pulse table (`pt_len`, `pt_l`, `pt_r`, `pt_loop`) candidates.
+/// Strictly guarded by `genome_uses_pulse(best)` so triangle/saw/noise-only patches pay zero cost.
+/// Never emits stalling (`pt_l == 0x00`) or premature-terminator (`pt_l == 0xFF`) rows inside `0..pt_len`.
+pub(super) fn push_coord_pt_table_cands(
+    best: &SidGenome,
+    ms: i32,
+    ax: usize,
+    out: &mut Vec<(usize, SidGenome)>,
+) {
+    if !genome_uses_pulse(best) {
+        return;
+    }
+    let ms_scale = if ms == 0 { 0.5 } else { ms.max(1) as f64 };
+    let (pw_lo, pw_hi) = pt_safe_pw_bounds(best);
+    let pt_len = (best.pt_len as usize).min(16);
+
+    if pt_len == 0 {
+        let pw0 = (best.pt_init as i32).clamp(pw_lo, pw_hi) as u16;
+        let span = (pw_hi - pw_lo).max(0x0100);
+        let jump = (span / 3).clamp(0x0080, 0x0380);
+        let pw_hi_j = ((pw0 as i32) + jump).clamp(pw_lo, pw_hi) as u16;
+        let pw_lo_j = ((pw0 as i32) - jump).clamp(pw_lo, pw_hi) as u16;
+        let t_fast = ((2.0 * ms_scale).round() as i32).clamp(1, 16) as u8;
+        let t_mid = ((4.0 * ms_scale).round() as i32).clamp(2, 24) as u8;
+
+        let push_rows = |rows: &[(u8, u8)], pt_loop: i8, out: &mut Vec<(usize, SidGenome)>| {
+            let mut c = *best;
+            c.pt_l = [0u8; 16];
+            c.pt_r = [0u8; 16];
+            for (i, &(l, r)) in rows.iter().enumerate() {
+                c.pt_l[i] = l;
+                c.pt_r[i] = r;
+            }
+            c.pt_len = rows.len() as u8;
+            c.pt_loop = pt_loop;
+            if c != *best {
+                out.push((ax, c));
+            }
+        };
+
+        let r0 = encode_pt_abs_pw(pw0);
+        let r_hi = encode_pt_abs_pw(pw_hi_j);
+        let r_lo = encode_pt_abs_pw(pw_lo_j);
+
+        // 2-row fast PW attack ramp (up / down)
+        push_rows(&[r0, (t_fast, 24i8 as u8)], -1, out);
+        push_rows(&[r0, (t_fast, (-24i8) as u8)], -1, out);
+        // 3-row hard PW burst jump (bright->base, narrow->base)
+        if pw_hi_j != pw0 {
+            push_rows(&[r_hi, (t_fast, 0), r0], -1, out);
+        }
+        if pw_lo_j != pw0 {
+            push_rows(&[r_lo, (t_fast, 0), r0], -1, out);
+        }
+        // 4-row looped alternating PW shimmer (step / ramp)
+        if pw_hi_j != pw0 {
+            push_rows(&[r0, (t_mid, 12i8 as u8), r_hi, (t_mid, (-12i8) as u8)], 0, out);
+        }
+        if pw_lo_j != pw0 {
+            push_rows(&[r0, (t_mid, (-12i8) as u8), r_lo, (t_mid, 12i8 as u8)], 0, out);
+        }
+        return;
+    }
+
+    // Active multi-row PT: mutate each active row directly instead of dead pt_init/pt_lfo fields.
+    for i in 0..pt_len {
+        let bl = best.pt_l[i];
+        let br = best.pt_r[i];
+        if (0x80..0xFF).contains(&bl) {
+            let cur_pw = decode_pt_abs_pw(bl, br) as i32;
+            for &dp in &[-256i32, -96, -32, 32, 96, 256] {
+                let next_pw = (cur_pw + dp).clamp(pw_lo, pw_hi) as u16;
+                if next_pw != cur_pw as u16 {
+                    let (nl, nr) = encode_pt_abs_pw(next_pw);
+                    let mut c = *best;
+                    c.pt_l[i] = nl;
+                    c.pt_r[i] = nr;
+                    out.push((ax, c));
+                }
+            }
+        } else if (1..=0x7F).contains(&bl) {
+            let cur_t = bl as i32;
+            let cur_d = (br as i8) as i32;
+            for &dt in &[-2i32, 2] {
+                let next_t = (cur_t + dt).clamp(1, 64) as u8;
+                if next_t != bl {
+                    let mut c = *best;
+                    c.pt_l[i] = next_t;
+                    out.push((ax, c));
+                }
+            }
+            for &dd in &[-16i32, -8, -4, 4, 8, 16] {
+                let next_d = (cur_d + dd).clamp(-48, 48) as i8;
+                if next_d as u8 != br {
+                    let mut c = *best;
+                    c.pt_r[i] = next_d as u8;
+                    out.push((ax, c));
+                }
+            }
+        }
+    }
+    // Loop target toggle (one-shot vs loop-from-0 vs loop-from-2)
+    for &lt in &[-1i8, 0, 2] {
+        if lt != best.pt_loop && (lt < 0 || (lt as usize) < pt_len) {
+            let mut c = *best;
+            c.pt_loop = lt;
+            out.push((ax, c));
+        }
+    }
+    // Collapse back to static/LFO table if it beats the multi-row table
+    let mut c_flat = *best;
+    c_flat.pt_len = 0;
+    c_flat.pt_loop = -1;
+    c_flat.pt_l = [0u8; 16];
+    c_flat.pt_r = [0u8; 16];
+    if (0x80..0xFF).contains(&best.pt_l[0]) {
+        c_flat.pt_init = decode_pt_abs_pw(best.pt_l[0], best.pt_r[0]);
+    }
+    sanitize_pulsetable(&mut c_flat);
+    out.push((ax, c_flat));
+}
+
 fn push_coord_pw_cands(
     best: &SidGenome,
     offsets: &[i32],
@@ -3901,15 +4065,18 @@ pub(super) fn coordinate_descent_polish(
             push_coord_adsr_cands(&best, 0, ms, &mut tagged);
             push_coord_onset_cands(&best, &onset_modes, 4, ms, &mut tagged);
             if genome_uses_pulse(&best) {
-                push_coord_pw_cands(&best, &pw_offsets, 5, &mut tagged);
-                push_coord_lfo_speed_cands(&best, default_lt, 6, &mut tagged);
-                if best.pt_lfo_speed > 0 {
-                    push_coord_lfo_ticks_cands(&best, 7, &mut tagged);
+                if best.pt_len == 0 {
+                    push_coord_pw_cands(&best, &pw_offsets, 5, &mut tagged);
+                    push_coord_lfo_speed_cands(&best, default_lt, 6, &mut tagged);
+                    if best.pt_lfo_speed > 0 {
+                        push_coord_lfo_ticks_cands(&best, 7, &mut tagged);
+                    }
+                    if best.pt_att_ticks > 0 {
+                        push_coord_pt_att_ticks_cands(&best, 8, &mut tagged);
+                        push_coord_pt_att_delta_cands(&best, 9, &mut tagged);
+                    }
                 }
-                if best.pt_att_ticks > 0 {
-                    push_coord_pt_att_ticks_cands(&best, 8, &mut tagged);
-                    push_coord_pt_att_delta_cands(&best, 9, &mut tagged);
-                }
+                push_coord_pt_table_cands(&best, ms, 12, &mut tagged);
             }
             if best.vibdelay > 0 || best.has_vib != 0 {
                 push_coord_vibdelay_cands(&best, max_vd, 10, &mut tagged);
@@ -3936,7 +4103,7 @@ pub(super) fn coordinate_descent_polish(
                 use_par,
             );
             let axis_best =
-                collect_best_per_axis::<12>(&tagged, eval_cache, voices_mode, multispeed, best_loss);
+                collect_best_per_axis::<13>(&tagged, eval_cache, voices_mode, multispeed, best_loss);
             if axis_best.iter().filter(|x| x.1.is_some()).count() >= 2 {
                 let mut combo_adsr = merge_adsr_axis_bests(
                     &best,
@@ -3953,22 +4120,32 @@ pub(super) fn coordinate_descent_polish(
                 }
 
                 let mut combo_mod = best;
-                if let Some(g) = axis_best[5].1 {
-                    combo_mod.pt_init = g.pt_init;
-                }
-                if let Some(g) = axis_best[6].1 {
-                    combo_mod.pt_lfo_speed = g.pt_lfo_speed;
-                    combo_mod.pt_lfo_ticks = g.pt_lfo_ticks;
-                }
-                if let Some(g) = axis_best[7].1 {
-                    combo_mod.pt_lfo_ticks = g.pt_lfo_ticks;
-                }
-                if let Some(g) = axis_best[8].1 {
-                    combo_mod.pt_att_ticks = g.pt_att_ticks;
-                    combo_mod.pt_att_delta = g.pt_att_delta;
-                }
-                if let Some(g) = axis_best[9].1 {
-                    combo_mod.pt_att_delta = g.pt_att_delta;
+                if let Some(g) = axis_best[12].1 {
+                    combo_mod.pt_len = g.pt_len;
+                    combo_mod.pt_loop = g.pt_loop;
+                    combo_mod.pt_l = g.pt_l;
+                    combo_mod.pt_r = g.pt_r;
+                    if g.pt_len == 0 {
+                        combo_mod.pt_init = g.pt_init;
+                    }
+                } else {
+                    if let Some(g) = axis_best[5].1 {
+                        combo_mod.pt_init = g.pt_init;
+                    }
+                    if let Some(g) = axis_best[6].1 {
+                        combo_mod.pt_lfo_speed = g.pt_lfo_speed;
+                        combo_mod.pt_lfo_ticks = g.pt_lfo_ticks;
+                    }
+                    if let Some(g) = axis_best[7].1 {
+                        combo_mod.pt_lfo_ticks = g.pt_lfo_ticks;
+                    }
+                    if let Some(g) = axis_best[8].1 {
+                        combo_mod.pt_att_ticks = g.pt_att_ticks;
+                        combo_mod.pt_att_delta = g.pt_att_delta;
+                    }
+                    if let Some(g) = axis_best[9].1 {
+                        combo_mod.pt_att_delta = g.pt_att_delta;
+                    }
                 }
                 if let Some(g) = axis_best[10].1 {
                     combo_mod.has_vib = g.has_vib;
@@ -3991,6 +4168,10 @@ pub(super) fn coordinate_descent_polish(
                 combo_all.pt_lfo_ticks = combo_mod.pt_lfo_ticks;
                 combo_all.pt_att_ticks = combo_mod.pt_att_ticks;
                 combo_all.pt_att_delta = combo_mod.pt_att_delta;
+                combo_all.pt_len = combo_mod.pt_len;
+                combo_all.pt_loop = combo_mod.pt_loop;
+                combo_all.pt_l = combo_mod.pt_l;
+                combo_all.pt_r = combo_mod.pt_r;
                 combo_all.has_vib = combo_mod.has_vib;
                 combo_all.vibdelay = combo_mod.vibdelay;
                 combo_all.vib_shift = combo_mod.vib_shift;
@@ -4044,32 +4225,37 @@ pub(super) fn coordinate_descent_polish(
         }
     }
 
-    // Continuous PW / LFO / Vibrato polish
+    // Continuous PW / LFO / multi-row PT / Vibrato polish
     if genome_uses_pulse(&best) {
-        for step in [128i32, 32, 8] {
-            let mut buf = Vec::with_capacity(6);
-            let offsets = [-3 * step, -2 * step, -step, step, 2 * step, 3 * step];
-            push_coord_pw_cands(&best, &offsets, 5, &mut buf);
-            eval_axis(buf, &mut best, &mut best_loss);
-        }
-
-        let mut buf = Vec::with_capacity(10);
-        push_coord_lfo_speed_cands(&best, default_lt, 6, &mut buf);
-        eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
-
-        if best.pt_lfo_speed > 0 {
-            push_coord_lfo_ticks_cands(&best, 7, &mut buf);
-            eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
-        }
-
-        if best.pt_att_ticks > 0 {
-            push_coord_pt_att_ticks_cands(&best, 8, &mut buf);
-            eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
-            if best.pt_att_ticks > 0 {
-                push_coord_pt_att_delta_cands(&best, 9, &mut buf);
+        if best.pt_len == 0 {
+            for step in [128i32, 32, 8] {
+                let mut buf = Vec::with_capacity(6);
+                let offsets = [-3 * step, -2 * step, -step, step, 2 * step, 3 * step];
+                push_coord_pw_cands(&best, &offsets, 5, &mut buf);
                 eval_axis(buf, &mut best, &mut best_loss);
             }
+
+            let mut buf = Vec::with_capacity(10);
+            push_coord_lfo_speed_cands(&best, default_lt, 6, &mut buf);
+            eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+
+            if best.pt_lfo_speed > 0 {
+                push_coord_lfo_ticks_cands(&best, 7, &mut buf);
+                eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+            }
+
+            if best.pt_att_ticks > 0 {
+                push_coord_pt_att_ticks_cands(&best, 8, &mut buf);
+                eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+                if best.pt_att_ticks > 0 {
+                    push_coord_pt_att_delta_cands(&best, 9, &mut buf);
+                    eval_axis(buf, &mut best, &mut best_loss);
+                }
+            }
         }
+        let mut pt_buf = Vec::new();
+        push_coord_pt_table_cands(&best, ms, 12, &mut pt_buf);
+        eval_axis(pt_buf, &mut best, &mut best_loss);
     }
 
     if best.vibdelay > 0 || best.has_vib != 0 {
@@ -4154,7 +4340,11 @@ pub fn focused_48k_coord_polish(
             let base_idx = push_coord_wave_cands(&best, &wave_pool, 0, ms, &mut tagged);
             push_coord_adsr_cands(&best, 1, ms, &mut tagged);
             if genome_uses_pulse(&best) {
-                push_coord_pw_cands(&best, &pw_offsets, 5, &mut tagged);
+                if best.pt_len > 0 {
+                    push_coord_pt_table_cands(&best, ms, 5, &mut tagged);
+                } else {
+                    push_coord_pw_cands(&best, &pw_offsets, 5, &mut tagged);
+                }
             }
             if tagged.is_empty() {
                 break;
@@ -4198,6 +4388,10 @@ pub fn focused_48k_coord_polish(
                 }
                 if let Some(g) = axis_best[5].1 {
                     combo_all.pt_init = g.pt_init;
+                    combo_all.pt_len = g.pt_len;
+                    combo_all.pt_loop = g.pt_loop;
+                    combo_all.pt_l = g.pt_l;
+                    combo_all.pt_r = g.pt_r;
                 }
                 sanitize_pulsetable(&mut combo_all);
                 finalize_coord_adsr(&mut combo_all, ms);
@@ -4246,12 +4440,17 @@ pub fn focused_48k_coord_polish(
     push_coord_r_cands(&best, 4, ms, &mut buf);
     eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
 
-    // 4. Pulse width pt_init (coarse-to-fine 64 / 16 / 4)
+    // 4. Pulse width pt_init (coarse-to-fine 64 / 16 / 4) or active multi-row PT
     if genome_uses_pulse(&best) {
-        for step in [64i32, 16, 4] {
-            let offsets = [-3 * step, -2 * step, -step, step, 2 * step, 3 * step];
-            push_coord_pw_cands(&best, &offsets, 5, &mut buf);
+        if best.pt_len > 0 {
+            push_coord_pt_table_cands(&best, ms, 5, &mut buf);
             eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+        } else {
+            for step in [64i32, 16, 4] {
+                let offsets = [-3 * step, -2 * step, -step, step, 2 * step, 3 * step];
+                push_coord_pw_cands(&best, &offsets, 5, &mut buf);
+                eval_axis(std::mem::take(&mut buf), &mut best, &mut best_loss);
+            }
         }
     }
 

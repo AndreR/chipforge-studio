@@ -1201,4 +1201,38 @@ public sealed class SidFontQualityGateTests
         Assert.Single(protectedClean);
         Assert.Equal(1.80f, protectedClean[0].Loss);
     }
+
+    [Fact]
+    public void MergeLegatoAndRetriggerTiers_AcceptsExtraMultiVoiceLegatoTierWhenBetter()
+    {
+        var weakLeg1v = MakeTier(
+            SidFontTierKinds.Filtered1v,
+            loss: 2.20f,
+            needsFilter: true,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile { AttackSlopeErr = 0.25f, SustainDropoutFrac = 0.02f });
+        var retrig2v = MakeTier(
+            SidFontTierKinds.CrossSid2v,
+            loss: 1.50f,
+            needsFilter: true,
+            voices: 2,
+            filtRes: 0x04,
+            profile: new SidFontQualityProfile { AttackSlopeErr = 0.20f, SustainDropoutFrac = 0.01f })
+            with { Chips = ["8580", "8580"] };
+        var refinedLeg2v = retrig2v with
+        {
+            Loss = 1.10f,
+            Origin = SidFontTierOrigins.Native,
+            QualityProfile = new SidFontQualityProfile { AttackSlopeErr = 0.12f, SustainDropoutFrac = 0.01f },
+        };
+
+        var merged = SidFontBuilderService.MergeLegatoAndRetriggerTiers(
+            legatoTier: weakLeg1v,
+            existingLegatoCell: null,
+            prunedRetriggerTiers: [retrig2v],
+            extraLegatoTiers: [refinedLeg2v]);
+
+        Assert.Contains(merged, t => t.Kind == SidFontTierKinds.CrossSid2v && Math.Abs(t.Loss - 1.10f) < 1e-4f && t.Origin == SidFontTierOrigins.Native);
+        Assert.DoesNotContain(merged, t => t.Kind == SidFontTierKinds.CrossSid2v && Math.Abs(t.Loss - 1.50f) < 1e-4f);
+    }
 }

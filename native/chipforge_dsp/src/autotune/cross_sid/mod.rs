@@ -313,19 +313,24 @@ pub(super) fn build_fixed_sums_for_layers<const K: usize>(
 #[inline]
 fn cross_layers_cache_key<const K: usize>(layers: &[CrossSidLayerSpec; K]) -> u64 {
     let mut h = 0xCBF2_9CE4_8422_2325u64;
+    let mix = |h: &mut u64, b: u8| {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(0x0100_0000_01B3);
+    };
     for l in layers {
+        let wn = (l.genome.wt_len as usize).min(16);
+        let pn = (l.genome.pt_len as usize).min(16);
         for &b in &[
             l.genome.ad,
             l.genome.sr,
             l.genome.gatetimer,
             l.genome.firstwave,
             l.genome.wt_len,
-            l.genome.wt_wave[0],
-            l.genome.wt_note[0],
-            l.genome.wt_wave[1],
-            l.genome.wt_note[1],
+            l.genome.wt_loop as u8,
             (l.genome.pt_init & 0xFF) as u8,
             (l.genome.pt_init >> 8) as u8,
+            l.genome.pt_len,
+            l.genome.pt_loop as u8,
             l.filter.filt_enabled,
             l.filter.filt_mode,
             l.filter.filt_cutoff,
@@ -333,8 +338,15 @@ fn cross_layers_cache_key<const K: usize>(layers: &[CrossSidLayerSpec; K]) -> u6
             l.vol,
             (l.detune_cents * 10.0).round() as i32 as u8,
         ] {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0100_0000_01B3);
+            mix(&mut h, b);
+        }
+        for i in 0..wn {
+            mix(&mut h, l.genome.wt_wave[i]);
+            mix(&mut h, l.genome.wt_note[i]);
+        }
+        for i in 0..pn {
+            mix(&mut h, l.genome.pt_l[i]);
+            mix(&mut h, l.genome.pt_r[i]);
         }
     }
     h
@@ -1473,6 +1485,50 @@ pub fn refine_cross_sid_variants_with_buckets_ex(
     }
 
     res
+}
+
+#[cfg(test)]
+mod cache_key_tests {
+    use super::*;
+
+    #[test]
+    fn cross_layers_cache_key_distinguishes_row2_wt_and_pt_rows() {
+        let mut g1 = SidGenome {
+            wt_len: 3,
+            wt_loop: -1,
+            ..Default::default()
+        };
+        g1.wt_wave[..3].copy_from_slice(&[0x41, 0x02, 0x11]);
+        g1.wt_note[..3].copy_from_slice(&[0x00, 0x80, 0x0C]);
+        let mut g2 = g1;
+        g2.wt_wave[2] = 0x21;
+
+        let l1 = [CrossSidLayerSpec {
+            genome: g1,
+            filter: FilterSpec::default(),
+            detune_cents: 0.0,
+            vol: 15,
+        }];
+        let l2 = [CrossSidLayerSpec {
+            genome: g2,
+            filter: FilterSpec::default(),
+            detune_cents: 0.0,
+            vol: 15,
+        }];
+        assert_ne!(cross_layers_cache_key(&l1), cross_layers_cache_key(&l2));
+
+        let mut g3 = g1;
+        g3.pt_len = 2;
+        g3.pt_l[..2].copy_from_slice(&[0x82, 0x02]);
+        g3.pt_r[..2].copy_from_slice(&[0x00, 0x20]);
+        let l3 = [CrossSidLayerSpec {
+            genome: g3,
+            filter: FilterSpec::default(),
+            detune_cents: 0.0,
+            vol: 15,
+        }];
+        assert_ne!(cross_layers_cache_key(&l1), cross_layers_cache_key(&l3));
+    }
 }
 
 /// Optimizes `CrossSid4v` (2 SIDs, Layer 0 = RingMod/Sync 2V + Layer 1 = 1V with independent
