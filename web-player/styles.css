@@ -141,6 +141,7 @@ canvas.chip-fields, canvas.reg-line { width: 100%; }
 }
 .btn:hover { text-decoration: none; }
 .btn-ghost:hover { background: var(--bg-hover); color: var(--text-primary); }
+.btn-ghost.active { color: var(--cyan-text); border-color: var(--cyan-line); background: var(--cyan-soft); }
 .btn-graphite { background: var(--bg-raised); border-color: var(--line-strong); color: var(--text-primary); }
 .btn-graphite:hover { background: var(--bg-hover); }
 .btn-amber { background: var(--amber); color: var(--text-on-accent); font-weight: 650; }
@@ -360,9 +361,9 @@ canvas.scope.tube {
 .bus-card .meter { margin-left: auto; }
 
 /* Bottom grid */
-.bottom-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr); gap: 8px; }
+.bottom-grid { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.05fr) minmax(0, 0.95fr) minmax(0, 1.15fr); gap: 8px; }
 .master-panel { --vc: #F59E0B; border-color: rgba(245, 158, 11, 0.34); background: #05090D; overflow: hidden; }
-.spectrum-panel, .regs-panel { --vc: #3DD6C6; background: #05090D; overflow: hidden; }
+.roll-panel, .spectrum-panel, .regs-panel { --vc: #3DD6C6; background: #05090D; overflow: hidden; }
 .scope-panel canvas.scope { height: clamp(96px, 19vh, 260px); }
 .bus-card canvas.scope { height: clamp(72px, 12vh, 180px); }
 /* Column-major SID grouping for 2-3 SID on desktop (each SID column stacks V1/V2/V3 under its filter card & above its bus) */
@@ -515,9 +516,10 @@ kbd {
 }
 
 /* ---------- Responsive ---------- */
-@media (max-width: 1180px) {
+@media (max-width: 1440px) {
   .bottom-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .regs-panel { grid-column: 1 / -1; }
+}
+@media (max-width: 1180px) {
   .st-keys { display: none; }
 }
 @media (max-width: 980px) {
@@ -529,7 +531,7 @@ kbd {
   .bottom-grid { grid-template-columns: minmax(0, 1fr); }
   .appbar { gap: 4px 5px; padding: 4px 8px; }
   .brand { gap: 6px; font-size: 12.5px; }
-  .pill-engine { padding: 0 6px; font-size: 10.5px; height: 20px; }
+  .pill-engine { display: none; }
   .appbar .btn-ghost .btn-text { display: none; }
   .appbar .btn-ghost { padding: 0 6px; height: 24px; }
   #btn-demo .btn-text { display: inline; }
@@ -589,6 +591,7 @@ kbd {
   .app-shell[data-mtab="hw"] .voice-grid,
   .app-shell[data-mtab="hw"] .bus-grid,
   .app-shell[data-mtab="hw"] .master-panel,
+  .app-shell[data-mtab="hw"] .roll-panel,
   .app-shell[data-mtab="hw"] .spectrum-panel { display: none; }
 
   /* Compact 1-row VFD telemetry on mobile (time is already in the bottom transport bar) */
@@ -603,9 +606,10 @@ kbd {
   .bus-grid { gap: 6px; }
   .bottom-grid { gap: 6px; }
   .voice-card canvas.scope { height: 74px; }
-  .master-panel canvas.scope { height: 112px; }
-  .spectrum-panel canvas.scope { height: 136px; }
-  .bus-card canvas.scope { height: 52px; }
+  .master-panel canvas.scope { height: 88px; }
+  .roll-panel canvas.scope { height: 84px; }
+  .spectrum-panel canvas.scope { height: 106px; }
+  .bus-card canvas.scope { height: 50px; }
 
   /* Compact transport & single-line statusbar */
   .transport { gap: 4px 8px; padding: 5px 8px; }

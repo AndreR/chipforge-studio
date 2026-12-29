@@ -5,14 +5,37 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0F1115",
-  "theme_color": "#0C0E11",
+  "background_color": "#0A0D11",
+  "theme_color": "#0A0D11",
   "icons": [
     {
       "src": "../assets/chipforge_icon.png",
       "sizes": "256x256",
       "type": "image/png",
       "purpose": "any"
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "application/octet-stream": [".sng"],
+        "audio/x-goattracker-sng": [".sng"]
+      }
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Play Demo Track",
+      "short_name": "Demo",
+      "url": "./?demo=1",
+      "icons": [
+        {
+          "src": "../assets/chipforge_icon.png",
+          "sizes": "256x256",
+          "type": "image/png"
+        }
+      ]
     }
   ]
 }

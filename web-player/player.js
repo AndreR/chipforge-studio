@@ -341,8 +341,11 @@ const el = {
   busGrid: $("bus-grid"),
   masterScope: observeCanvas($("master-scope")),
   masterMeter: observeCanvas($("master-meter")),
+  rollHead: $("roll-head"),
+  pianoRoll: observeCanvas($("piano-roll")),
   spectrum: observeCanvas($("spectrum")),
   regs: $("regs"),
+  btnWakeLock: $("btn-wakelock"),
   btnRestart: $("btn-restart"),
   btnPlay: $("btn-play"),
   btnPlayIcon: $("btn-play-icon"),
@@ -389,6 +392,13 @@ let scopeLen = 1152;
 
 let currentMeta = null;
 let rowSecs = new Float32Array([0, 0]);
+let rollNotes = new Float32Array(0);
+let rollMinMidi = 36;
+let rollMaxMidi = 84;
+let rollGrid = null;
+let rollHeadLine = null;
+let wakeLockWanted = false;
+let wakeLockSentinel = null;
 let playing = false;
 let seekDragging = false;
 let loopEnabled = true;
@@ -969,6 +979,177 @@ function renderTelemetry(t) {
   setVfd(el.tmRow, `${String(t.row).padStart(3, "0")}/${String(t.totalRows).padStart(3, "0")}`);
 }
 
+function setRollNotes(notes) {
+  rollNotes = notes || new Float32Array(0);
+  let lo = 127;
+  let hi = 0;
+  for (let i = 2; i < rollNotes.length; i += 4) {
+    const m = rollNotes[i];
+    if (m < lo) lo = m;
+    if (m > hi) hi = m;
+  }
+  if (lo > hi) {
+    rollMinMidi = 36;
+    rollMaxMidi = 84;
+  } else {
+    rollMinMidi = Math.max(12, Math.floor(lo) - 2);
+    rollMaxMidi = Math.min(108, Math.ceil(hi) + 2);
+    if (rollMaxMidi - rollMinMidi < 24) {
+      const mid = (rollMinMidi + rollMaxMidi) / 2;
+      rollMinMidi = Math.max(12, Math.floor(mid - 12));
+      rollMaxMidi = Math.min(108, rollMinMidi + 24);
+    }
+  }
+  updateRollHead();
+}
+
+function updateRollHead() {
+  if (!rollHeadLine) return;
+  const n = currentMeta?.numSids || 1;
+  const single = n === 1;
+  const mint = "#78FF9C";
+  rollHeadLine.set([
+    { k: "dot", s: "PIANO ROLL", n: 0, c: VFD_CYAN },
+    { k: "flex" },
+    ...(single
+      ? [ann("V1", true, VFD_CYAN), ann("V2", true, VFD_AMBER), ann("V3", true, mint)]
+      : [ann("SID1", true, VFD_CYAN), ann("SID2", n >= 2, VFD_AMBER), ann("SID3", n >= 3, mint)])
+  ]);
+}
+
+/**
+ * Desktop-parity VFD 4x3 discrete phosphor-dot Piano Roll (< 0.15 ms/frame via cached offscreen mesh + batched Path2D).
+ */
+function drawPianoRoll(playSec) {
+  const c = el.pianoRoll;
+  if (!c._w) return;
+  const ctx = beginCanvas(c);
+  const w = c._w;
+  const h = c._h;
+  const padX = 3;
+  const padY = 3;
+  const bodyW = Math.max(12, w - padX * 2);
+  const bodyH = Math.max(10, h - padY * 2);
+  const cellW = 4;
+  const cellH = 3;
+  const maxCols = Math.max(1, Math.floor(bodyW / cellW));
+  const maxRows = Math.max(1, Math.floor(bodyH / cellH));
+  const dpr = c._dpr || 1;
+
+  // Cached offscreen unlit 4x3 dot matrix (rebuilt only on resize)
+  const gKey = `${w}|${h}|${dpr}`;
+  if (!rollGrid || rollGrid.key !== gKey) {
+    const gc = document.createElement("canvas");
+    gc.width = Math.round(w * dpr);
+    gc.height = Math.round(h * dpr);
+    const gctx = gc.getContext("2d");
+    gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const mesh = new Path2D();
+    for (let r = 0; r < maxRows; r++) {
+      const py = padY + 1 + r * cellH;
+      for (let col = 0; col < maxCols; col++) {
+        mesh.rect(padX + 1 + col * cellW, py, 3, 2);
+      }
+    }
+    gctx.fillStyle = "rgba(72, 108, 102, 0.15)";
+    gctx.fill(mesh);
+    rollGrid = { key: gKey, canvas: gc };
+  }
+  ctx.drawImage(rollGrid.canvas, 0, 0, w, h);
+
+  const windowSec = 6.0;
+  const headFrac = 0.35;
+  const winStart = playSec - windowSec * headFrac;
+  const winEnd = winStart + windowSec;
+  const pxPerSec = bodyW / windowSec;
+  const pitchSpan = Math.max(1, rollMaxMidi - rollMinMidi);
+  const singleSid = (currentMeta?.numSids || 1) === 1;
+
+  if (rollNotes.length >= 4) {
+    const dimPaths = [new Path2D(), new Path2D(), new Path2D()];
+    const litPaths = [new Path2D(), new Path2D(), new Path2D()];
+    const hasDim = [false, false, false];
+    const hasLit = [false, false, false];
+    const mask = computeMuteMask();
+
+    // Binary search for first note that could still overlap winStart (look back up to 12 s for sustained notes)
+    const count = rollNotes.length >> 2;
+    const searchStart = winStart - 12.0;
+    let lo = 0;
+    let hi = count;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rollNotes[mid * 4] < searchStart) lo = mid + 1;
+      else hi = mid;
+    }
+
+    for (let i = lo; i < count; i++) {
+      const base = i * 4;
+      const s = rollNotes[base];
+      if (s > winEnd) break;
+      const e = rollNotes[base + 1];
+      if (e < winStart) continue;
+      const vIdx = rollNotes[base + 3] | 0;
+      if ((mask & (1 << vIdx)) !== 0) continue;
+
+      const midi = rollNotes[base + 2];
+      const normY = clamp((rollMaxMidi - midi) / pitchSpan, 0, 1);
+      const row = clamp(Math.floor(normY * (maxRows - 1)), 0, maxRows - 1);
+      const c0 = clamp(Math.floor(((s - winStart) * pxPerSec) / cellW), 0, maxCols - 1);
+      const c1 = clamp(Math.max(c0, Math.ceil(((e - winStart) * pxPerSec) / cellW) - 1), c0, maxCols - 1);
+      const ci = singleSid ? (vIdx % 3) : (Math.floor(vIdx / 3) % 3);
+      const isPlaying = playSec >= s && playSec <= e;
+      const dst = isPlaying ? litPaths[ci] : dimPaths[ci];
+      if (isPlaying) hasLit[ci] = true;
+      else hasDim[ci] = true;
+
+      const py = padY + 1 + row * cellH;
+      for (let col = c0; col <= c1; col++) {
+        dst.rect(padX + 1 + col * cellW, py, 3, 2);
+      }
+    }
+
+    const cols = [VFD_CYAN, VFD_AMBER, "#78FF9C"];
+    for (let ci = 0; ci < 3; ci++) {
+      if (hasDim[ci]) {
+        ctx.globalAlpha = 0.44;
+        ctx.fillStyle = cols[ci];
+        ctx.fill(dimPaths[ci]);
+      }
+      if (hasLit[ci]) {
+        ctx.globalAlpha = 0.34;
+        ctx.strokeStyle = cols[ci];
+        ctx.lineWidth = 2.4;
+        ctx.stroke(litPaths[ci]);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = cols[ci];
+        ctx.fill(litPaths[ci]);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Quantized VFD Amber playhead column
+  const pCol = clamp(Math.round((bodyW * headFrac) / cellW), 0, maxCols - 1);
+  ctx.fillStyle = "rgba(255, 170, 59, 0.88)";
+  ctx.fillRect(padX + 1 + pCol * cellW, padY, 2.5, bodyH);
+}
+
+// ---------- Screen Wake Lock (opt-in visualizer keep-awake) ----------
+async function syncWakeLock() {
+  if (!("wakeLock" in navigator)) return;
+  const shouldHold = wakeLockWanted && playing && document.visibilityState === "visible";
+  if (shouldHold && !wakeLockSentinel) {
+    try {
+      wakeLockSentinel = await navigator.wakeLock.request("screen");
+      wakeLockSentinel.addEventListener("release", () => { wakeLockSentinel = null; });
+    } catch { /* ignore battery-saver or background denial */ }
+  } else if (!shouldHold && wakeLockSentinel) {
+    try { await wakeLockSentinel.release(); } catch { /* ignore */ }
+    wakeLockSentinel = null;
+  }
+}
+
 function drawAnalyser() {
   if (!analyser) return;
   analyser.getFloatTimeDomainData(anaTime);
@@ -986,6 +1167,10 @@ function drawAnalyser() {
 
   drawScope(el.masterScope, anaTime, 0, n, Math.min(n, scopeView), MASTER_COLOR, masterState, false);
   drawMeter(el.masterMeter, db);
+  if (currentMeta) {
+    const rollSec = seekDragging ? Number(el.seek.value) : Math.min(durationSec(), lastSec + (playing ? clamp(outputTime() - lastT, 0, 0.1) : 0));
+    drawPianoRoll(rollSec);
+  }
 
   // Spectrum RTA: desktop-style chunky VFD segmented equalizer (55 Hz–10 kHz, Cyan -> Amber -> Red + peak-hold).
   const c = el.spectrum;
@@ -1298,6 +1483,7 @@ function applyPlayingUi() {
   if (playing) analyserTail = 30;
   if (currentMeta && el.engine.dataset.state !== "error") setStatus(playing ? "ok" : "idle", playing ? "Playing" : "Paused");
   syncMediaSessionPlayback();
+  syncWakeLock();
 }
 
 function handleWorkletMessage(msg) {
@@ -1311,6 +1497,7 @@ function handleWorkletMessage(msg) {
       const firstLoad = !currentMeta;
       currentMeta = msg.meta;
       rowSecs = msg.rowSecs;
+      setRollNotes(msg.rollNotes);
       playing = msg.playing;
       loopA = msg.meta.loopRow || 0;
       loopB = msg.meta.totalRows || 0;
@@ -1354,8 +1541,11 @@ function handleWorkletMessage(msg) {
     }
     case "timing":
       rowSecs = msg.rowSecs;
+      setRollNotes(msg.rollNotes);
       updateTimingUi();
       updateHwSummary();
+      needsRedraw = true;
+      analyserTail = Math.max(analyserTail, 2);
       break;
     case "telemetry":
       if (msg.t >= discardBeforeT) telemetryQueue.push(msg);
@@ -1488,6 +1678,7 @@ function seekRow(row) {
   discardBeforeT = audioCtx.currentTime;
   resetTimeline(rowSecs[r] || 0);
   syncMediaSessionPosition(rowSecs[r] || 0, true);
+  analyserTail = Math.max(analyserTail, 2);
 }
 
 function stop() {
@@ -1651,10 +1842,43 @@ setTimecode("00:00.00", "00:00.00");
 document.querySelectorAll("canvas.tm-dot").forEach((n) => initDot(n, "—"));
 document.querySelectorAll("canvas.strip-line").forEach((n) => {
   const line = new VfdLine(n, { h: 20, pitch: 1.7 });
-  const text = n.dataset.dot || "";
-  line.set([{ k: "dot", s: text, n: 0, c: n.dataset.c === "amber" ? VFD_AMBER : VFD_CYAN }]);
-  n.setAttribute("aria-label", text);
+  if (n === el.rollHead) {
+    rollHeadLine = line;
+    n.setAttribute("aria-label", "PIANO ROLL");
+    updateRollHead();
+  } else {
+    const text = n.dataset.dot || "";
+    line.set([{ k: "dot", s: text, n: 0, c: n.dataset.c === "amber" ? VFD_AMBER : VFD_CYAN }]);
+    n.setAttribute("aria-label", text);
+  }
 });
+if ("wakeLock" in navigator) {
+  el.btnWakeLock.hidden = false;
+  el.btnWakeLock.onclick = () => {
+    wakeLockWanted = !wakeLockWanted;
+    el.btnWakeLock.classList.toggle("active", wakeLockWanted);
+    el.btnWakeLock.setAttribute("aria-pressed", String(wakeLockWanted));
+    if (wakeLockWanted) trackOnce("/player/event/hw_used/wakelock");
+    syncWakeLock();
+  };
+  document.addEventListener("visibilitychange", () => syncWakeLock());
+}
+if ("launchQueue" in window) {
+  window.launchQueue.setConsumer(async (launchParams) => {
+    const handle = launchParams?.files?.[0];
+    if (!handle) return;
+    try {
+      const file = await handle.getFile();
+      trackOnce("/player/event/launch_file_handler");
+      await loadFile(file);
+    } catch (e) {
+      showError(String(e));
+    }
+  });
+}
+if (new URLSearchParams(location.search).get("demo") === "1") {
+  loadDemo(true);
+}
 initMediaSessionHandlers();
 setStatus("idle", "Ready — open a .sng or play the demo");
 try {

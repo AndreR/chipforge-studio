@@ -151,6 +151,11 @@ impl WasmSngPlayer {
         self.inner.copy_row_start_secs(out);
     }
 
+    /// Flat `[start_sec, end_sec, midi, voice_idx]` quads sorted by `start_sec` for the Piano Roll.
+    pub fn get_piano_roll_notes(&self) -> Vec<f32> {
+        self.inner.piano_roll_notes()
+    }
+
     pub fn get_playhead_row(&self) -> usize {
         self.inner.playhead_row()
     }

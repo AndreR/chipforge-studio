@@ -987,6 +987,58 @@ impl SngPlayer {
         }
     }
 
+    /// Extracts all song note spans sorted by `start_sec` as flat `[start_sec, end_sec, midi, voice_idx]`
+    /// quads for the VFD Piano Roll visualizer (computed once on song load or timing change).
+    pub fn piano_roll_notes(&self) -> Vec<f32> {
+        let Some(song) = self.song.as_ref() else {
+            return Vec::new();
+        };
+        let n_ch = (song.num_sids * 3).min(MAX_VOICES);
+        let total_rows = song.total_rows;
+        if n_ch == 0 || total_rows == 0 {
+            return Vec::new();
+        }
+        let sr = self.sample_rate as f64;
+        let end_sec = (self.total_samples as f64 / sr) as f32;
+        let row_sec = |r: usize| -> f32 {
+            self.row_schedule
+                .get(r)
+                .map_or(end_sec, |rs| (rs.start_sample as f64 / sr) as f32)
+        };
+
+        let mut spans: Vec<[f32; 4]> = Vec::new();
+        for ch in 0..n_ch {
+            let base = ch * total_rows;
+            let mut active: Option<(f32, u8)> = None;
+            for r in 0..total_rows {
+                let Some(cell) = song.rows.get(base + r) else {
+                    break;
+                };
+                let t = row_sec(r);
+                if (GT2_NOTE_MIN..=GT2_NOTE_MAX).contains(&cell.note) {
+                    if let Some((s, midi)) = active.take() {
+                        spans.push([s, t.max(s + 0.03), midi as f32, ch as f32]);
+                    }
+                    let midi = (cell.note - GT2_NOTE_MIN).saturating_add(12);
+                    active = Some((t, midi));
+                } else if cell.note == GT2_NOTE_KEYOFF {
+                    if let Some((s, midi)) = active.take() {
+                        spans.push([s, t.max(s + 0.03), midi as f32, ch as f32]);
+                    }
+                }
+            }
+            if let Some((s, midi)) = active {
+                spans.push([s, end_sec.max(s + 0.03), midi as f32, ch as f32]);
+            }
+        }
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut flat = Vec::with_capacity(spans.len() * 4);
+        for q in spans {
+            flat.extend_from_slice(&q);
+        }
+        flat
+    }
+
     pub fn playhead_row(&self) -> usize {
         self.cur_row
     }
@@ -1060,6 +1112,12 @@ mod tests {
         assert_eq!(secs[0], 0.0);
         assert!(secs.windows(2).all(|w| w[1] >= w[0]), "row start times must be monotonic");
         assert!(*secs.last().unwrap() > 1.0);
+
+        let roll = player.piano_roll_notes();
+        let (quads, rem) = roll.as_chunks::<4>();
+        assert!(!quads.is_empty() && rem.is_empty(), "piano roll notes should be non-empty quads");
+        assert!(quads.iter().all(|q| q[1] > q[0] && q[2] >= 12.0 && q[3] < 3.0));
+        assert!(quads.windows(2).all(|w| w[1][0] >= w[0][0]));
     }
 
     #[test]
