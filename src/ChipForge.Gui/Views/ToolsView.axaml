@@ -50,11 +50,11 @@
                   <TextBlock Classes="label" Text="{l:T FilterRouting}" />
                   <Border Classes="segGroup" HorizontalAlignment="Stretch">
                     <UniformGrid Columns="3">
-                      <RadioButton Classes="seg" GroupName="toolFilt" Content="auto"
+                      <RadioButton Classes="seg" GroupName="toolFilt" Content="{l:T ToolsFilterAuto}"
                                    IsChecked="{Binding Session.FilterRoutingIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
-                      <RadioButton Classes="seg" GroupName="toolFilt" Content="sep"
+                      <RadioButton Classes="seg" GroupName="toolFilt" Content="{l:T ToolsFilterSep}"
                                    IsChecked="{Binding Session.FilterRoutingIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
-                      <RadioButton Classes="seg" GroupName="toolFilt" Content="all"
+                      <RadioButton Classes="seg" GroupName="toolFilt" Content="{l:T ToolsFilterAll}"
                                    IsChecked="{Binding Session.FilterRoutingIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
                     </UniformGrid>
                   </Border>
@@ -78,7 +78,7 @@
                 <Border Grid.Column="0" Classes="led" Name="LedGt2Reloc" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="gt2reloc" />
                 <Grid Grid.Column="2" Classes="btnGroup" ColumnDefinitions="*,Auto">
-                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.Gt2RelocPath}" PlaceholderText="Auto / PATH" LostFocus="OnToolLostFocus" />
+                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.Gt2RelocPath}" PlaceholderText="{l:T ToolAutoPathPlaceholder}" LostFocus="OnToolLostFocus" />
                   <Button Grid.Column="1" Classes="joinRight" Content="..." Click="OnBrowseGt2RelocClick" />
                 </Grid>
               </Grid>
@@ -86,7 +86,7 @@
                 <Border Grid.Column="0" Classes="led" Name="LedZx02" />
                 <TextBlock Grid.Column="1" Classes="label mono" Text="zx02" />
                 <Grid Grid.Column="2" Classes="btnGroup" ColumnDefinitions="*,Auto">
-                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.Zx02Path}" PlaceholderText="Auto / PATH" LostFocus="OnToolLostFocus" />
+                  <TextBox Grid.Column="0" Classes="joinLeft" Text="{Binding Session.Zx02Path}" PlaceholderText="{l:T ToolAutoPathPlaceholder}" LostFocus="OnToolLostFocus" />
                   <Button Grid.Column="1" Classes="joinRight" Content="..." Click="OnBrowseZx02Click" />
                 </Grid>
               </Grid>
@@ -108,7 +108,7 @@
               </Grid>
               <Grid ColumnDefinitions="16,104,*" ColumnSpacing="8" ToolTip.Tip="{l:T ToolU64Tip}">
                 <Border Grid.Column="0" Classes="led" Name="LedU64" />
-                <TextBlock Grid.Column="1" Classes="label" Text="Ultimate 64 IP" />
+                <TextBlock Grid.Column="1" Classes="label" Text="{l:T ToolU64Label}" />
                 <TextBox Grid.Column="2" Classes="mono" Text="{Binding Session.Ultimate64Host}" PlaceholderText="{l:T ToolU64Placeholder}" LostFocus="OnToolLostFocus" />
               </Grid>
             </StackPanel>

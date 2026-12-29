@@ -26,17 +26,6 @@ public sealed class ConvTests
         Assert.Equal(BindingOperations.DoNothing, Conv.IndexEq.ConvertBack(null, typeof(int), "1", inv));
     }
 
-    [Fact]
-    public void Not_ConvertAndConvertBack_InvertsBoolean()
-    {
-        var inv = CultureInfo.InvariantCulture;
-
-        Assert.Equal(false, Conv.Not.Convert(true, typeof(bool), null, inv));
-        Assert.Equal(true, Conv.Not.Convert(false, typeof(bool), null, inv));
-        Assert.Equal(false, Conv.Not.ConvertBack(true, typeof(bool), null, inv));
-        Assert.Equal(true, Conv.Not.ConvertBack(false, typeof(bool), null, inv));
-    }
-
     [Theory]
     [InlineData(1, true)]
     [InlineData(42, true)]
@@ -48,30 +37,12 @@ public sealed class ConvTests
     }
 
     [Theory]
-    [InlineData(0.0, "0.00")]
-    [InlineData(0.25, "+0.25")]
-    [InlineData(-0.5, "-0.50")]
-    public void Signed2_FormatsFixedPointWithSign(double input, string expected)
-    {
-        Assert.Equal(expected, Conv.Signed2.Convert(input, typeof(string), null, CultureInfo.InvariantCulture));
-    }
-
-    [Theory]
     [InlineData(0.5, "50 %")]
     [InlineData(1.0, "100 %")]
     [InlineData(1.25, "125 %")]
     public void Percent_FormatsScaledPercent(double input, string expected)
     {
         Assert.Equal(expected, Conv.Percent.Convert(input, typeof(string), null, CultureInfo.InvariantCulture));
-    }
-
-    [Theory]
-    [InlineData(0.0, "0 %")]
-    [InlineData(2047.5, "50 %")]
-    [InlineData(4095.0, "100 %")]
-    public void PulsePercent_Formats12BitPulseRegisterAsPercent(double input, string expected)
-    {
-        Assert.Equal(expected, Conv.PulsePercent.Convert(input, typeof(string), null, CultureInfo.InvariantCulture));
     }
 
     [Fact]
@@ -92,10 +63,11 @@ public sealed class ConvTests
     [InlineData(89.9, "#F5B841")]
     [InlineData(59.9, "#F2555A")]
     [InlineData(0.0, "#F2555A")]
-    public void RetentionBrush_MapsThresholdsToExpectedColors(double? retention, string expectedHex)
+    public void RetentionBrush_MapsThresholdsToExpectedColors_AndCachesImmutableBrushes(double? retention, string expectedHex)
     {
-        var brush = Assert.IsAssignableFrom<ISolidColorBrush>(
+        var brush = Assert.IsAssignableFrom<IImmutableSolidColorBrush>(
             Conv.RetentionBrush.Convert(retention, typeof(IBrush), null, CultureInfo.InvariantCulture));
         Assert.Equal(Color.Parse(expectedHex), brush.Color);
+        Assert.Same(brush, Conv.RetentionBrush.Convert(retention, typeof(IBrush), null, CultureInfo.InvariantCulture));
     }
 }

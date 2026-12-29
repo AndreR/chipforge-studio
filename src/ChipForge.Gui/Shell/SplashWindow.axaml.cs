@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Threading;
+using ChipForge.Core.SidFont;
 
 namespace ChipForge.Gui.Shell;
 
@@ -10,13 +11,14 @@ public partial class SplashWindow : Window
     public SplashWindow()
     {
         InitializeComponent();
+        SidFontFormatText.Text = $".sidfont v{SidFontArchive.FormatVersion} · GTS5";
     }
 
     public void SetStatus(string text, double progressPct)
     {
         double clamped = Math.Clamp(progressPct, 0, 100);
         StatusLabel.Text = text;
-        PercentLabel.Text = $"{(int)Math.Round(clamped)} %";
+        PercentLabel.Text = string.Format(Loc.Instance.CurrentCulture, "{0} %", (int)Math.Round(clamped));
         LoadProgress.Value = clamped;
     }
 

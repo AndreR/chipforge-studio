@@ -761,11 +761,13 @@ public partial class TrackerView : UserControl
                 Title = Loc.Instance["TrackerExportBankTitle"],
                 DefaultExtension = "chipforge-bank.json",
                 SuggestedFileName = "sid_favorites.chipforge-bank.json",
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "bank", vm.Session.InputPath),
                 FileTypeChoices = [new FilePickerFileType(Loc.Instance["TrackerPatchBankFileType"]) { Patterns = ["*.chipforge-bank.json", "*.json"] }],
             });
             var path = file?.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(path))
             {
+                PickerFolderHelper.Remember("bank", path);
                 vm.Tracker.ExportInstrumentBank(path);
                 vm.Log.Append(Loc.Format("TrackerExportBankOk", path));
             }
@@ -782,11 +784,13 @@ public partial class TrackerView : UserControl
             {
                 Title = Loc.Instance["TrackerImportBankTitle"],
                 AllowMultiple = false,
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "bank", vm.Session.InputPath),
                 FileTypeFilter = [new FilePickerFileType(Loc.Instance["TrackerPatchBankFileType"]) { Patterns = ["*.chipforge-bank.json", "*.json"] }],
             });
             var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
             if (!string.IsNullOrWhiteSpace(path))
             {
+                PickerFolderHelper.Remember("bank", path);
                 int count = vm.Tracker.ImportInstrumentBank(path);
                 vm.Log.Append(Loc.Format("TrackerImportBankOk", count));
             }
@@ -816,11 +820,13 @@ public partial class TrackerView : UserControl
             Title = Loc.Instance["TrackerExportMidiTitle"],
             DefaultExtension = "mid",
             SuggestedFileName = "sid_song.mid",
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(top.StorageProvider, "midi", _vm.Session.InputPath),
             FileTypeChoices = [new FilePickerFileType(Loc.Instance["TrackerMidiFileType"]) { Patterns = ["*.mid"] }],
         });
         var path = file?.TryGetLocalPath();
         if (!string.IsNullOrWhiteSpace(path))
         {
+            PickerFolderHelper.Remember("midi", path);
             _vm.Tracker.ExportCurrentToMidi(path);
             _vm.Log.Append(Loc.Format("TrackerExportMidiOk", path));
         }

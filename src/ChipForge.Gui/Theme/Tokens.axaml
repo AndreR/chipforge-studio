@@ -46,6 +46,23 @@
       <Color x:Key="WarnSoftColor">#26F5B841</Color>
       <Color x:Key="ErrorSoftColor">#26F2555A</Color>
 
+      <Color x:Key="TierOpenColor">#343F54</Color>
+      <Color x:Key="TierActiveColor">#C084FC</Color>
+      <Color x:Key="TierActiveSoftColor">#38C084FC</Color>
+      <Color x:Key="TierVeryCloseColor">#10B981</Color>
+      <Color x:Key="TierGoodColor">#84CC16</Color>
+      <Color x:Key="TierCompromiseColor">#FACC15</Color>
+      <Color x:Key="TierAliasColor">#38BDF8</Color>
+      <Color x:Key="TierAliasSoftColor">#3838BDF8</Color>
+      <Color x:Key="TierInheritedColor">#2DD4BF</Color>
+      <Color x:Key="TierInheritedSoftColor">#282DD4BF</Color>
+      <Color x:Key="StageFunnelColor">#A78BFA</Color>
+      <Color x:Key="StagePolishColor">#F59E0B</Color>
+      <Color x:Key="BadgeSurfaceColor">#1E293B</Color>
+      <Color x:Key="LedOffColor">#364663</Color>
+      <Color x:Key="LedPulseColor">#F0B45A</Color>
+      <Color x:Key="GateLedOffColor">#2D3B52</Color>
+
       <Color x:Key="ShadowColor">#99000000</Color>
     </ResourceDictionary>
 
@@ -87,6 +104,23 @@
       <Color x:Key="WarnSoftColor">#22C98A06</Color>
       <Color x:Key="ErrorSoftColor">#22D63A3F</Color>
 
+      <Color x:Key="TierOpenColor">#CBD5E1</Color>
+      <Color x:Key="TierActiveColor">#9333EA</Color>
+      <Color x:Key="TierActiveSoftColor">#269333EA</Color>
+      <Color x:Key="TierVeryCloseColor">#059669</Color>
+      <Color x:Key="TierGoodColor">#65A30D</Color>
+      <Color x:Key="TierCompromiseColor">#CA8A04</Color>
+      <Color x:Key="TierAliasColor">#0284C7</Color>
+      <Color x:Key="TierAliasSoftColor">#240284C7</Color>
+      <Color x:Key="TierInheritedColor">#0D9488</Color>
+      <Color x:Key="TierInheritedSoftColor">#220D9488</Color>
+      <Color x:Key="StageFunnelColor">#7C3AED</Color>
+      <Color x:Key="StagePolishColor">#D97706</Color>
+      <Color x:Key="BadgeSurfaceColor">#E2E8F0</Color>
+      <Color x:Key="LedOffColor">#CBD5E1</Color>
+      <Color x:Key="LedPulseColor">#D97706</Color>
+      <Color x:Key="GateLedOffColor">#CBD5E1</Color>
+
       <Color x:Key="ShadowColor">#33000000</Color>
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
@@ -124,8 +158,24 @@
   <SolidColorBrush x:Key="OkSoftBrush" Color="{DynamicResource OkSoftColor}" />
   <SolidColorBrush x:Key="WarnSoftBrush" Color="{DynamicResource WarnSoftColor}" />
   <SolidColorBrush x:Key="ErrorSoftBrush" Color="{DynamicResource ErrorSoftColor}" />
+  <SolidColorBrush x:Key="TierOpenBrush" Color="{DynamicResource TierOpenColor}" />
+  <SolidColorBrush x:Key="TierActiveBrush" Color="{DynamicResource TierActiveColor}" />
+  <SolidColorBrush x:Key="TierActiveSoftBrush" Color="{DynamicResource TierActiveSoftColor}" />
+  <SolidColorBrush x:Key="TierVeryCloseBrush" Color="{DynamicResource TierVeryCloseColor}" />
+  <SolidColorBrush x:Key="TierGoodBrush" Color="{DynamicResource TierGoodColor}" />
+  <SolidColorBrush x:Key="TierCompromiseBrush" Color="{DynamicResource TierCompromiseColor}" />
+  <SolidColorBrush x:Key="TierAliasBrush" Color="{DynamicResource TierAliasColor}" />
+  <SolidColorBrush x:Key="TierAliasSoftBrush" Color="{DynamicResource TierAliasSoftColor}" />
+  <SolidColorBrush x:Key="TierInheritedBrush" Color="{DynamicResource TierInheritedColor}" />
+  <SolidColorBrush x:Key="TierInheritedSoftBrush" Color="{DynamicResource TierInheritedSoftColor}" />
+  <SolidColorBrush x:Key="StageFunnelBrush" Color="{DynamicResource StageFunnelColor}" />
+  <SolidColorBrush x:Key="StagePolishBrush" Color="{DynamicResource StagePolishColor}" />
+  <SolidColorBrush x:Key="BadgeSurfaceBrush" Color="{DynamicResource BadgeSurfaceColor}" />
+  <SolidColorBrush x:Key="LedOffBrush" Color="{DynamicResource LedOffColor}" />
+  <SolidColorBrush x:Key="LedPulseBrush" Color="{DynamicResource LedPulseColor}" />
+  <SolidColorBrush x:Key="GateLedOffBrush" Color="{DynamicResource GateLedOffColor}" />
 
-  <!-- Instrument displays (scopes, LCDs) stay dark in both themes -->
+  <!-- Instrument displays (scopes, LCDs, hardware stage) stay dark in both themes -->
   <Color x:Key="ScopeBgColor">#0A0C10</Color>
   <Color x:Key="ScopeGridColor">#1A1F28</Color>
   <Color x:Key="ScopeLineColor">#262D38</Color>
@@ -133,6 +183,23 @@
   <SolidColorBrush x:Key="ScopeBgBrush" Color="#0A0C10" />
   <SolidColorBrush x:Key="ScopeLineBrush" Color="#262D38" />
   <SolidColorBrush x:Key="LcdTextBrush" Color="#FFB257" />
+  <SolidColorBrush x:Key="StageBgBrush" Color="#090B0F" />
+  <SolidColorBrush x:Key="StageHeaderBgBrush" Color="#0E121A" />
+  <SolidColorBrush x:Key="StageHeaderLineBrush" Color="#1F2736" />
+  <SolidColorBrush x:Key="StageChipBgBrush" Color="#151B26" />
+  <SolidColorBrush x:Key="StageChipLineBrush" Color="#263146" />
+  <SolidColorBrush x:Key="StageTextBrightBrush" Color="#DCE5F3" />
+  <SolidColorBrush x:Key="StageTextSubBrush" Color="#9FB5D6" />
+  <SolidColorBrush x:Key="StageLabelBrush" Color="#6F7C94" />
+  <SolidColorBrush x:Key="StageDividerBrush" Color="#232D42" />
+  <SolidColorBrush x:Key="StageHudBgBrush" Color="#0B0F17" />
+  <SolidColorBrush x:Key="StageHudLineBrush" Color="#1A2231" />
+  <SolidColorBrush x:Key="StageVfdBgBrush" Color="#04090C" />
+  <SolidColorBrush x:Key="StageVfdLineBrush" Color="#1C3442" />
+  <SolidColorBrush x:Key="StageRegsBgBrush" Color="#111317" />
+  <SolidColorBrush x:Key="StageRegsVfdLineBrush" Color="#25323D" />
+  <SolidColorBrush x:Key="StageLedBarBrush" Color="#FFF0B8" />
+  <SolidColorBrush x:Key="StageLedClipBrush" Color="#FF5252" />
 
   <!-- Typography -->
   <FontFamily x:Key="UiFont">fonts:Inter#Inter, Segoe UI, sans-serif</FontFamily>

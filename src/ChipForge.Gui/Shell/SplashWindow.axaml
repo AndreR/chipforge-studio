@@ -10,9 +10,9 @@
         WindowStartupLocation="CenterScreen"
         ShowInTaskbar="False"
         Topmost="True"
-        Background="#0F1115">
+        Background="{DynamicResource BgBaseBrush}">
   <ThemeVariantScope RequestedThemeVariant="Dark">
-    <Border Background="#0F1115" BorderBrush="#2D3648" BorderThickness="1" CornerRadius="8" Padding="24,20">
+    <Border Background="{DynamicResource BgBaseBrush}" BorderBrush="{DynamicResource LineStrongBrush}" BorderThickness="1" CornerRadius="8" Padding="24,20">
       <Grid RowDefinitions="*,Auto" RowSpacing="14">
         <!-- Brand Header -->
         <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center" HorizontalAlignment="Center">
@@ -21,12 +21,12 @@
                  RenderOptions.BitmapInterpolationMode="HighQuality"
                  VerticalAlignment="Center" />
           <StackPanel Spacing="4" VerticalAlignment="Center">
-            <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold" Foreground="#E6E9EF" />
-            <TextBlock Text="{l:T SplashTagline}" FontSize="11.5" Foreground="#9AA6BA" />
+            <TextBlock Text="ChipForge Studio" FontSize="22" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
+            <TextBlock Text="{l:T SplashTagline}" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
             <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,3,0,0">
-              <TextBlock Classes="mono" FontSize="10" Foreground="#6B7383" Text="reSIDfp 6581/8580" />
-              <TextBlock Classes="mono" FontSize="10" Foreground="#4A5262" Text="·" />
-              <TextBlock Classes="mono" FontSize="10" Foreground="#6B7383" Text=".sidfont v1 · GTS5" />
+              <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="reSIDfp 6581/8580" />
+              <TextBlock Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" Text="·" />
+              <TextBlock Name="SidFontFormatText" Classes="mono" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
             </StackPanel>
           </StackPanel>
         </StackPanel>
@@ -34,12 +34,12 @@
         <!-- Progress Bar & Live Status -->
         <StackPanel Grid.Row="1" Spacing="6">
           <DockPanel>
-            <TextBlock Name="StatusLabel" DockPanel.Dock="Left" FontSize="11" Foreground="#C8D2E2" Text="{l:T SplashStarting}" />
+            <TextBlock Name="StatusLabel" DockPanel.Dock="Left" FontSize="11" Foreground="{DynamicResource TextPrimaryBrush}" Text="{l:T SplashStarting}" />
             <TextBlock Name="PercentLabel" DockPanel.Dock="Right" Classes="mono" FontSize="10.5"
                        Foreground="{DynamicResource VfdCyanTextBrush}" Text="10 %" HorizontalAlignment="Right" />
           </DockPanel>
           <ProgressBar Name="LoadProgress" Minimum="0" Maximum="100" Value="10" Height="4"
-                       Foreground="{DynamicResource VfdCyanBrush}" Background="#1F2633" CornerRadius="2" />
+                       Foreground="{DynamicResource VfdCyanBrush}" Background="{DynamicResource BgControlBrush}" CornerRadius="2" />
         </StackPanel>
       </Grid>
     </Border>

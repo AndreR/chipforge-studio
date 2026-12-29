@@ -1137,7 +1137,7 @@ public sealed partial class PreviewController : ObservableObject
             var opts = _session.BuildPreviewOptions();
             var files = await Task.Run(() =>
                 PreviewAudioService.ExportSidStems(opts, outputDir, msg => Dispatcher.UIThread.Post(() => _log.Append(msg))));
-            _log.Append($"Stem-Export abgeschlossen: {files.Count} WAV-Dateien in '{outputDir}'.");
+            _log.Append(Loc.Format("LogStemExportDone", files.Count, outputDir));
         }
         catch (Exception ex)
         {

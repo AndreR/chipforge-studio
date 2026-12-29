@@ -337,7 +337,7 @@ public sealed partial class LocaleParityTests
     private static readonly HashSet<string> TechnicalAxamlLiterals = new(StringComparer.Ordinal)
     {
         // Brand / credits / technical stack
-        "ChipForge Studio", "reSIDfp 6581/8580", "DSP Engine", ".sidfont v1 · GTS5",
+        "ChipForge Studio", "reSIDfp 6581/8580", "DSP Engine",
         ".NET 10 · Avalonia 12 · SkiaSharp · Rust DSP", "André Reichelt (von Blankenburg)",
         "© 2026 · MIT License", "Twitch", "https://www.twitch.tv/von_blankenburg",
         // C64 / SID / MIDI / Tracker hardware tokens & short badges
@@ -347,16 +347,12 @@ public sealed partial class LocaleParityTests
         "PTBL", "FTBL", "STBL", "PTR", "L", "R", "I/O", "FLT", "DRY", "AL", "AB", "M", "S", "M / S",
         "DR", "POLY", "PEAK", "FPS", "RASTER", "SONG-RAM", "TEMPO", "CLOCK", "SYNC", "PATTERNS",
         "INST", "TABLES", "ORDER PEAK", "VIBRATO", "FirstWave", "GateTimer", "VibDelay",
-        "Reloc", "ZX02", "Score", "Metro", "Poly", "Cap", "Auto", "auto", "fixed", "poly", "sep", "all",
-        "gt2reloc", "zx02", "vsid", "GoatTracker2", "Ultimate 64 IP", "Auto / PATH",
-        "+ SF2", "A/B", "A/B SF2", "▶ SID", "▶ U64", "▶Cur", "Synth ↗", "Synth-Dock", "Loop ▶", "Song ▾", "● Edit",
-        "C4", "C3–C5", "LOW C2–B3", "MID C4–B4", "HIGH C5–C7", "HARD", "MID", "SOFT",
-        "Short·Ret", "Long·Ret", "Sust·Ret", "Short·Leg", "Long·Leg", "Sust·Leg",
-        "1-SID Dry", "1-SID Flt", "2-SID Stereo", "3-SID Stereo",
-        "Low", "Mid", "High", "Short", "Long", "Sust", "Soft", "Hard", "Legato",
-        "Cross-SID", "2V/3V (1-SID)", "Compact", "Sweep", "Funnel", "Polish", "Multi-V",
+        "ZX02", "Score", "Metro", "Poly", "Cap", "Auto", "auto", "fixed", "poly",
+        "gt2reloc", "zx02", "vsid", "GoatTracker2",
+        "+ SF2", "A/B", "A/B SF2", "▶ SID", "▶ U64", "▶Cur", "Synth ↗", "Synth-Dock", "Loop ▶", "● Edit",
+        "C4", "C3–C5",
         "Estampie", "Pop", "Dm", "C", "Bb", "A", "Am", "F", "G", "Em", "D", "A7",
-        "--- BPM", "-∞ dB", "+5 BPM", "-5 BPM", "T001 · $000", "Lo:", " Hi:", "R:", " · V", " (RM ", " Seeds · ★",
+        "--- BPM", "-∞ dB", "T001 · $000", "Lo:", " Hi:", "R:", " · V", " (RM ", " Seeds · ★",
         // Video export technical presets
         "1280×720 (HD 720p)", "1920×1080 (Full HD)", "2560×1440 (QHD)", "3840×2160 (4K UHD)",
         "1080×1920 (9:16)", "720×1280 (9:16 HD)", "24 fps", "30 fps", "50 fps (PAL)", "60 fps (NTSC)",

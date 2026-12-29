@@ -42,7 +42,7 @@
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style Selector="Button.sfSpeedPill.playing">
-      <Setter Property="Background" Value="#2A39E58C" />
+      <Setter Property="Background" Value="{DynamicResource OkSoftBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource OkBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource OkBrush}" />
       <Setter Property="FontWeight" Value="Bold" />
@@ -221,16 +221,16 @@
       <Setter Property="Background" Value="Transparent" />
     </Style>
     <Style Selector="Button.matrixCell.playing">
-      <Setter Property="Background" Value="#38C084FC" />
-      <Setter Property="BorderBrush" Value="#C084FC" />
+      <Setter Property="Background" Value="{DynamicResource TierActiveSoftBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource TierActiveBrush}" />
     </Style>
     <Style Selector="Button.matrixCell.aliasTarget">
-      <Setter Property="Background" Value="#3838BDF8" />
-      <Setter Property="BorderBrush" Value="#38BDF8" />
+      <Setter Property="Background" Value="{DynamicResource TierAliasSoftBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource TierAliasBrush}" />
     </Style>
     <Style Selector="Button.matrixCell.aliasSource">
-      <Setter Property="Background" Value="#282DD4BF" />
-      <Setter Property="BorderBrush" Value="#2DD4BF" />
+      <Setter Property="Background" Value="{DynamicResource TierInheritedSoftBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource TierInheritedBrush}" />
     </Style>
   </UserControl.Styles>
 
@@ -610,18 +610,18 @@
                       <FlexPanel Wrap="Wrap" AlignItems="Center" ColumnSpacing="14" RowSpacing="6">
                       <!-- 3x3 Key-Zone × Velocity Matrix with 3x2 Sub-Grid inside each cell -->
                       <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                      <Grid Classes="sfMatrixGrid" RowDefinitions="Auto,Auto" ColumnDefinitions="34,*" MinWidth="260" ColumnSpacing="6" RowSpacing="3">
+                      <Grid Classes="sfMatrixGrid" RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,*" MinWidth="260" ColumnSpacing="6" RowSpacing="3">
                     <!-- Column headers (Key Zones) -->
                     <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,*,*">
-                      <TextBlock Grid.Column="0" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="LOW C2–B3" HorizontalAlignment="Center" />
-                      <TextBlock Grid.Column="1" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="MID C4–B4" HorizontalAlignment="Center" />
-                      <TextBlock Grid.Column="2" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="HIGH C5–C7" HorizontalAlignment="Center" />
+                      <TextBlock Grid.Column="0" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontZoneLow}" HorizontalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontZoneMid}" HorizontalAlignment="Center" />
+                      <TextBlock Grid.Column="2" Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontZoneHigh}" HorizontalAlignment="Center" />
                     </Grid>
                     <!-- Row headers (Velocity: Hard / Mid / Soft) -->
-                    <UniformGrid Grid.Row="1" Grid.Column="0" Rows="3" Columns="1">
-                      <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="HARD" VerticalAlignment="Center" HorizontalAlignment="Right" />
-                      <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="MID" VerticalAlignment="Center" HorizontalAlignment="Right" />
-                      <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="SOFT" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                    <UniformGrid Grid.Row="1" Grid.Column="0" Rows="3" Columns="1" MinWidth="34">
+                      <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontVelHard}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                      <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontVelMid}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                      <TextBlock Classes="mono" FontSize="9" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontVelSoft}" VerticalAlignment="Center" HorizontalAlignment="Right" />
                     </UniformGrid>
                     <!-- 9 Outer Cells, each containing a 3x2 (Short/Long/Sust × Retrig/Legato) Grid with 1px hairlines -->
                     <Border Grid.Row="1" Grid.Column="1" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1,1,0,0">
@@ -679,25 +679,25 @@
                   <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                     <!-- Visual 3×2 Key -->
                     <Border Background="{DynamicResource BgCardBrush}" BorderBrush="{DynamicResource LineStrongBrush}"
-                            BorderThickness="1" CornerRadius="5" Padding="3" Width="196">
+                            BorderThickness="1" CornerRadius="5" Padding="3" MinWidth="196">
                       <UniformGrid Rows="2" Columns="3">
                         <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
-                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Short·Ret" HorizontalAlignment="Center" />
+                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="{l:T SidFontKeyShortRet}" HorizontalAlignment="Center" />
                         </Border>
                         <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
-                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Long·Ret" HorizontalAlignment="Center" />
+                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="{l:T SidFontKeyLongRet}" HorizontalAlignment="Center" />
                         </Border>
                         <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
-                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Sust·Ret" HorizontalAlignment="Center" />
+                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="{l:T SidFontKeySustRet}" HorizontalAlignment="Center" />
                         </Border>
                         <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
-                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Short·Leg" HorizontalAlignment="Center" />
+                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="{l:T SidFontKeyShortLeg}" HorizontalAlignment="Center" />
                         </Border>
                         <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
-                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Long·Leg" HorizontalAlignment="Center" />
+                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="{l:T SidFontKeyLongLeg}" HorizontalAlignment="Center" />
                         </Border>
                         <Border Background="{DynamicResource BgControlBrush}" CornerRadius="2" Margin="1" Padding="3,2">
-                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="Sust·Leg" HorizontalAlignment="Center" />
+                          <TextBlock Classes="mono" FontSize="8" Foreground="{DynamicResource TextSecondaryBrush}" Text="{l:T SidFontKeySustLeg}" HorizontalAlignment="Center" />
                         </Border>
                       </UniformGrid>
                     </Border>
@@ -778,16 +778,16 @@
                     </StackPanel>
                     <Border Background="{DynamicResource BgPanelBrush}" BorderBrush="{DynamicResource LineSubtleBrush}"
                             BorderThickness="1" CornerRadius="6" Padding="10,8">
-                      <Grid ColumnDefinitions="42,*" RowDefinitions="Auto,*" ColumnSpacing="8" RowSpacing="4" HorizontalAlignment="Stretch">
+                      <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,*" ColumnSpacing="8" RowSpacing="4" HorizontalAlignment="Stretch">
                         <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,*,*">
-                          <TextBlock Grid.Column="0" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="LOW C2–B3" HorizontalAlignment="Center" />
-                          <TextBlock Grid.Column="1" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="MID C4–B4" HorizontalAlignment="Center" />
-                          <TextBlock Grid.Column="2" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="HIGH C5–C7" HorizontalAlignment="Center" />
+                          <TextBlock Grid.Column="0" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontZoneLow}" HorizontalAlignment="Center" />
+                          <TextBlock Grid.Column="1" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontZoneMid}" HorizontalAlignment="Center" />
+                          <TextBlock Grid.Column="2" Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontZoneHigh}" HorizontalAlignment="Center" />
                         </Grid>
-                        <UniformGrid Grid.Row="1" Grid.Column="0" Rows="3" Columns="1">
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="HARD" VerticalAlignment="Center" HorizontalAlignment="Right" />
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="MID" VerticalAlignment="Center" HorizontalAlignment="Right" />
-                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="SOFT" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                        <UniformGrid Grid.Row="1" Grid.Column="0" Rows="3" Columns="1" MinWidth="42">
+                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontVelHard}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontVelMid}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                          <TextBlock Classes="mono" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Text="{l:T SidFontVelSoft}" VerticalAlignment="Center" HorizontalAlignment="Right" />
                         </UniformGrid>
                         <Border Grid.Row="1" Grid.Column="1" BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="1,1,0,0">
                           <ItemsControl ItemsSource="{Binding SidFont.CrossEvalMatrixCells}">
@@ -943,9 +943,9 @@
                 <Button Classes="ghost dense" Padding="8,4" FontSize="11"
                         Content="{l:T SidFontStopBtn}" Click="OnStopAuditionClick" />
                 <Border IsVisible="{Binding SidFont.IsShowcasePlaying}"
-                        Background="#28C084FC" BorderBrush="#C084FC" BorderThickness="1"
+                        Background="{DynamicResource TierActiveSoftBrush}" BorderBrush="{DynamicResource TierActiveBrush}" BorderThickness="1"
                         CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
-                  <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold" Foreground="#C084FC"
+                  <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TierActiveBrush}"
                              Text="{Binding SidFont.ShowcaseStatusText}" VerticalAlignment="Center" />
                 </Border>
               </FlexPanel>
@@ -974,10 +974,10 @@
 
                 <StackPanel Orientation="Horizontal" Spacing="4">
                   <TextBlock Classes="muted" FontSize="10" Text="{l:T SidFontTierAbLbl}" VerticalAlignment="Center" Margin="0,0,2,0" />
-                  <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
-                  <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
-                  <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />
-                  <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="3-SID Stereo" Tag="cross_sid_3v" Click="OnQuickAbClick" />
+                  <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="{l:T SidFontQuickDry}" Tag="dry_1v" Click="OnQuickAbClick" />
+                  <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="{l:T SidFontQuickFlt}" Tag="filtered_1v" Click="OnQuickAbClick" />
+                  <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="{l:T SidFontQuick2Sid}" Tag="cross_sid_2v" Click="OnQuickAbClick" />
+                  <Button Classes="ghost dense" Padding="7,3" FontSize="10" Content="{l:T SidFontQuick3Sid}" Tag="cross_sid_3v" Click="OnQuickAbClick" />
                 </StackPanel>
               </FlexPanel>
             </FlexPanel>
@@ -1134,9 +1134,9 @@
                   <Button Classes="ghost dense" Padding="8,4" FontSize="11"
                           Content="{l:T SidFontStopBtn}" Click="OnStopAuditionClick" />
                   <Border IsVisible="{Binding SidFont.IsShowcasePlaying}"
-                          Background="#28C084FC" BorderBrush="#C084FC" BorderThickness="1"
+                          Background="{DynamicResource TierActiveSoftBrush}" BorderBrush="{DynamicResource TierActiveBrush}" BorderThickness="1"
                           CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
-                    <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold" Foreground="#C084FC"
+                    <TextBlock Classes="mono" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TierActiveBrush}"
                                Text="{Binding SidFont.ShowcaseStatusText}" VerticalAlignment="Center" />
                   </Border>
                 </FlexPanel>
@@ -1165,10 +1165,10 @@
 
                   <StackPanel Orientation="Horizontal" Spacing="4">
                     <TextBlock Classes="muted" FontSize="10.5" Text="{l:T SidFontTierAbLbl}" VerticalAlignment="Center" Margin="0,0,4,0" />
-                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="1-SID Dry" Tag="dry_1v" Click="OnQuickAbClick" />
-                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="1-SID Flt" Tag="filtered_1v" Click="OnQuickAbClick" />
-                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="2-SID Stereo" Tag="cross_sid_2v" Click="OnQuickAbClick" />
-                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="3-SID Stereo" Tag="cross_sid_3v" Click="OnQuickAbClick" />
+                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="{l:T SidFontQuickDry}" Tag="dry_1v" Click="OnQuickAbClick" />
+                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="{l:T SidFontQuickFlt}" Tag="filtered_1v" Click="OnQuickAbClick" />
+                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="{l:T SidFontQuick2Sid}" Tag="cross_sid_2v" Click="OnQuickAbClick" />
+                    <Button Classes="ghost dense" Padding="8,3" FontSize="10.5" Content="{l:T SidFontQuick3Sid}" Tag="cross_sid_3v" Click="OnQuickAbClick" />
                   </StackPanel>
                 </FlexPanel>
               </FlexPanel>

@@ -120,6 +120,7 @@ public partial class ForgeWindow : Window
         {
             Title = Loc.Instance["ForgePickSf2Title"],
             AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "sf2", _vm.Sf2Path),
             FileTypeFilter =
             [
                 new FilePickerFileType("SoundFont (.sf2)") { Patterns = ["*.sf2"] },
@@ -129,6 +130,7 @@ public partial class ForgeWindow : Window
         var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
         if (!string.IsNullOrWhiteSpace(path))
         {
+            PickerFolderHelper.Remember("sf2", path);
             _vm.Sf2Path = path;
             return true;
         }
@@ -145,11 +147,15 @@ public partial class ForgeWindow : Window
                 Title = Loc.Instance["ForgePickOutputTitle"],
                 DefaultExtension = "sidfont",
                 SuggestedFileName = "Default_GM_8580.sidfont",
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "sidfont", _vm.OutputPath),
                 FileTypeChoices = [new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] }],
             });
             var path = file?.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(path))
+            {
+                PickerFolderHelper.Remember("sidfont", path);
                 _vm.OutputPath = path;
+            }
         }, "ForgeBrowseOutput", LogForgeError);
     }
 
@@ -162,6 +168,7 @@ public partial class ForgeWindow : Window
             {
                 Title = Loc.Instance["ForgePickSyncBaseTitle"],
                 AllowMultiple = false,
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "sidfont", _vm.OutputPath),
                 FileTypeFilter =
                 [
                     new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
@@ -170,7 +177,10 @@ public partial class ForgeWindow : Window
             });
             var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
             if (!string.IsNullOrWhiteSpace(path))
+            {
+                PickerFolderHelper.Remember("sidfont", path);
                 await _vm.SyncFromBaseAsync(path);
+            }
         }, "ForgeSyncFromBase", LogForgeError);
     }
 
@@ -183,6 +193,7 @@ public partial class ForgeWindow : Window
             {
                 Title = Loc.Instance["ForgePickBackportSourceTitle"],
                 AllowMultiple = false,
+                SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(StorageProvider, "sidfont", _vm.OutputPath),
                 FileTypeFilter =
                 [
                     new FilePickerFileType("ChipForge SidFont (.sidfont)") { Patterns = ["*.sidfont"] },
@@ -191,7 +202,10 @@ public partial class ForgeWindow : Window
             });
             var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
             if (!string.IsNullOrWhiteSpace(path))
+            {
+                PickerFolderHelper.Remember("sidfont", path);
                 await _vm.BackportFromHigherAsync(path);
+            }
         }, "ForgeBackportFromHigher", LogForgeError);
     }
 
