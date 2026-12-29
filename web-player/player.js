@@ -1114,8 +1114,14 @@ function drawPianoRoll(playSec) {
       const midi = rollNotes[base + 2];
       const normY = clamp((rollMaxMidi - midi) / pitchSpan, 0, 1);
       const row = clamp(Math.floor(normY * (maxRows - 1)), 0, maxRows - 1);
-      const c0 = clamp(Math.floor(((s - winStart) * pxPerSec) / cellW), 0, maxCols - 1);
-      const c1 = clamp(Math.max(c0, Math.ceil(((e - winStart) * pxPerSec) / cellW) - 1), c0, maxCols - 1);
+      // Compute invariant column span from note duration so bars never breathe +/-1 cell while scrolling.
+      const colsPerSec = pxPerSec / cellW;
+      const c0Raw = Math.round((s - winStart) * colsPerSec);
+      const spanCols = Math.max(1, Math.round((e - s) * colsPerSec));
+      const c1Raw = c0Raw + spanCols - 1;
+      if (c1Raw < 0 || c0Raw >= maxCols) continue;
+      const c0 = Math.max(0, c0Raw);
+      const c1 = Math.min(maxCols - 1, c1Raw);
       const ci = singleSid ? (vIdx % 3) : (Math.floor(vIdx / 3) % 3);
       const isPlaying = playSec >= s && playSec <= e;
       const dst = isPlaying ? litPaths[ci] : dimPaths[ci];
