@@ -2068,6 +2068,19 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                     : Loc.Format("ForgeRunDoneSummary", summary.ComputedCells, summary.SkippedCells, summary.ElapsedSec);
                 LastRunSummary = BuildRunSummary(summary);
                 ShowRunSummary = true;
+#if DEBUG
+                if (!summary.Cancelled && !string.IsNullOrWhiteSpace(options.OutputPath) && File.Exists(options.OutputPath))
+                {
+                    string builtOutPath = options.OutputPath;
+                    string? devUnpackWarn = await Task.Run(() =>
+                    {
+                        var builtFile = SidFontArchive.Load(builtOutPath, loadAllProfiles: true);
+                        return TryAutoUnpackDevSidFont(builtOutPath, builtFile);
+                    });
+                    if (!string.IsNullOrWhiteSpace(devUnpackWarn))
+                        LastLogLine = devUnpackWarn;
+                }
+#endif
             }
         }
         catch (OperationCanceledException)
@@ -2204,7 +2217,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         CompletedCount = done;
                         ProgressPercent = total > 0 ? 100.0 * done / total : 0.0;
                         LastLogLine = $"{done}/{total} · {entryName}";
-                    }));
+                    }),
+                    maxDegreeOfParallelism: Math.Max(1, Workers));
                 SidFontArchive.Save(outPath, syncResult.File);
 #if DEBUG
                 devUnpackWarn = TryAutoUnpackDevSidFont(outPath, syncResult.File);
@@ -2336,7 +2350,8 @@ public sealed partial class ForgeViewModel : ObservableObject, IDisposable
                         CompletedCount = done;
                         ProgressPercent = total > 0 ? 100.0 * done / total : 0.0;
                         LastLogLine = $"{done}/{total} · {entryName}";
-                    }));
+                    }),
+                    maxDegreeOfParallelism: Math.Max(1, Workers));
                 SidFontArchive.Save(outPath, syncResult.File);
 #if DEBUG
                 devUnpackWarn = TryAutoUnpackDevSidFont(outPath, syncResult.File);

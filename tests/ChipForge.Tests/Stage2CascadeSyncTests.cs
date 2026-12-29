@@ -782,4 +782,132 @@ public sealed class Stage2CascadeSyncTests
         Assert.Equal(1, result.Stats.UpdatedInheritedTiers);
         Assert.Equal(1, result.Stats.KeptBetterExistingTiers);
     }
+
+    [Fact]
+    public void Sync_ParallelMatchesSequentialDeterministically_ForBothDirections()
+    {
+        var layerA = MakeWtLayer(firstWave: 0x09, (0x81, 0x00), (0x41, 0x00));
+
+        SidFontEntry MakeEntry(string id, string name, int prog, float loss, string origin = SidFontTierOrigins.Native, bool locked = false) => new()
+        {
+            Id = id,
+            Name = name,
+            Category = "Synth",
+            GmProgram = prog,
+            UserLocked = locked,
+            UpdatedUtc = "2026-12-20T00:00:00Z",
+            Cells =
+            [
+                new SidFontCell
+                {
+                    Register = "mid",
+                    Duration = "long",
+                    Tiers =
+                    [
+                        new SidFontTier
+                        {
+                            Kind = SidFontTierKinds.Dry1v,
+                            Voices = 1,
+                            Chips = ["8580"],
+                            Loss = loss,
+                            Origin = origin,
+                            Layers = [layerA],
+                        },
+                    ],
+                },
+            ],
+        };
+
+        var source4x = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "src4x", Name = "Src 4x", Multispeed = 4, PrimaryChip = "8580" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    MakeEntry("gm:001", "NewEntry", 1, 0.30f),
+                    MakeEntry("gm:002", "ReplaceNative", 2, 0.25f),
+                    MakeEntry("gm:003", "KeepBetter", 3, 0.45f),
+                    MakeEntry("gm:004", "UpdateInherited", 4, 0.20f),
+                    MakeEntry("gm:005", "LockedEntry", 5, 0.15f, locked: false),
+                ],
+            },
+        };
+
+        var target1x = new SidFontFile
+        {
+            Manifest = new SidFontManifest { Id = "dst1x", Name = "Dst 1x", Multispeed = 1, PrimaryChip = "8580" },
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    MakeEntry("gm:002", "ReplaceNative", 2, 0.60f, SidFontTierOrigins.Native),
+                    MakeEntry("gm:003", "KeepBetter", 3, 0.20f, SidFontTierOrigins.Native),
+                    MakeEntry("gm:004", "UpdateInherited", 4, 0.50f, SidFontTierOrigins.Inherited),
+                    MakeEntry("gm:005", "LockedEntry", 5, 0.90f, SidFontTierOrigins.Native, locked: true),
+                ],
+            },
+        };
+
+        static SidFontCascadeEvalResult? Eval(SidFontEntry entry, SidFontCell cell, SidFontTier tier) => entry.Id switch
+        {
+            "gm:001" => new SidFontCascadeEvalResult(0.32f, null, cleanQpStatic),
+            "gm:002" => new SidFontCascadeEvalResult(0.28f, null, cleanQpStatic),
+            "gm:003" => new SidFontCascadeEvalResult(0.55f, null, cleanQpStatic),
+            "gm:004" => new SidFontCascadeEvalResult(0.22f, null, cleanQpStatic),
+            "gm:005" => new SidFontCascadeEvalResult(0.18f, null, cleanQpStatic),
+            _ => null,
+        };
+
+        // Higher -> Lower
+        var hiSeq = SidFontCascadeSync.SyncFromHigherMultispeed(source4x, target1x, Eval, maxDegreeOfParallelism: 1);
+        var hiPar = SidFontCascadeSync.SyncFromHigherMultispeed(source4x, target1x, Eval, maxDegreeOfParallelism: 4);
+
+        Assert.Equal(hiSeq.Stats, hiPar.Stats);
+        Assert.Equal(
+            hiSeq.File.Bank.Entries.Select(e => e.Id),
+            hiPar.File.Bank.Entries.Select(e => e.Id));
+        for (int i = 0; i < hiSeq.File.Bank.Entries.Count; i++)
+        {
+            var tSeq = hiSeq.File.Bank.Entries[i].Cells[0].Tiers[0];
+            var tPar = hiPar.File.Bank.Entries[i].Cells[0].Tiers[0];
+            Assert.Equal(tSeq.Loss, tPar.Loss, 5);
+            Assert.Equal(tSeq.Origin, tPar.Origin);
+            Assert.Equal(tSeq.SourceMultispeed, tPar.SourceMultispeed);
+        }
+
+        // Lower -> Higher (swap speeds)
+        var source1x = target1x;
+        var target4x = new SidFontFile
+        {
+            Manifest = source4x.Manifest,
+            Bank = new SidFontBank
+            {
+                Entries =
+                [
+                    MakeEntry("gm:002", "ReplaceNative", 2, 0.80f, SidFontTierOrigins.Native),
+                    MakeEntry("gm:003", "KeepBetter", 3, 0.15f, SidFontTierOrigins.Native),
+                    MakeEntry("gm:004", "UpdateInherited", 4, 0.70f, SidFontTierOrigins.Inherited),
+                    MakeEntry("gm:005", "LockedEntry", 5, 0.90f, SidFontTierOrigins.Native, locked: true),
+                ],
+            },
+        };
+        var loSeq = SidFontCascadeSync.SyncFromLowerMultispeed(source1x, target4x, Eval, maxDegreeOfParallelism: 1);
+        var loPar = SidFontCascadeSync.SyncFromLowerMultispeed(source1x, target4x, Eval, maxDegreeOfParallelism: 4);
+
+        Assert.Equal(loSeq.Stats, loPar.Stats);
+        Assert.Equal(
+            loSeq.File.Bank.Entries.Select(e => e.Id),
+            loPar.File.Bank.Entries.Select(e => e.Id));
+        for (int i = 0; i < loSeq.File.Bank.Entries.Count; i++)
+        {
+            var tSeq = loSeq.File.Bank.Entries[i].Cells[0].Tiers[0];
+            var tPar = loPar.File.Bank.Entries[i].Cells[0].Tiers[0];
+            Assert.Equal(tSeq.Loss, tPar.Loss, 5);
+            Assert.Equal(tSeq.Origin, tPar.Origin);
+            Assert.Equal(tSeq.SourceMultispeed, tPar.SourceMultispeed);
+        }
+    }
+
+    private static readonly SidFontQualityProfile cleanQpStatic = new() { FilterResonance = 0f };
 }

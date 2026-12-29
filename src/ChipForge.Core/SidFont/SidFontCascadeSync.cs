@@ -150,12 +150,38 @@ public static class SidFontCascadeSync
         return SidFontLayer.FromNative(in rescaledNativeG, in rescaledNativeF, layer.Chip, layer.DetuneCents, layer.LayerVol);
     }
 
+    private readonly record struct EntrySyncOutcome(
+        string EntryId,
+        SidFontEntry? UpdatedEntry,
+        SidFontFile? VisualSource,
+        bool IsNewEntry,
+        int ImportedNew,
+        int UpdatedInherited,
+        int ReplacedNative,
+        int SkippedUnchanged,
+        int KeptBetter,
+        int SkippedLocked);
+
+    private static int ResolveEffectiveParallelism(IReadOnlyList<SidFontEntry> sourceEntries, int requested)
+    {
+        if (requested <= 1 || sourceEntries.Count <= 1)
+            return 1;
+        var seen = new HashSet<string>(sourceEntries.Count, StringComparer.Ordinal);
+        foreach (var e in sourceEntries)
+        {
+            if (!seen.Add(e.Id))
+                return 1;
+        }
+        return requested;
+    }
+
     public static SidFontCascadeSyncResult SyncFromLowerMultispeed(
         SidFontFile sourceFont,
         SidFontFile targetFont,
         Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator = null,
         bool forceReimport = false,
-        Action<int, int, string>? onProgress = null)
+        Action<int, int, string>? onProgress = null,
+        int maxDegreeOfParallelism = 1)
     {
         ArgumentNullException.ThrowIfNull(sourceFont);
         ArgumentNullException.ThrowIfNull(targetFont);
@@ -177,287 +203,39 @@ public static class SidFontCascadeSync
             workingEntries[entry.Id] = (entry, targetFont);
         }
 
-        int importedNew = 0;
-        int updatedInherited = 0;
-        int replacedNative = 0;
-        int skippedUnchanged = 0;
-        int keptBetter = 0;
-        int skippedLocked = 0;
-
         string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-        int totalEntries = sourceFont.Bank.Entries.Count;
-        int doneEntries = 0;
+        var sourceEntries = sourceFont.Bank.Entries;
+        int totalEntries = sourceEntries.Count;
+        int effectiveDop = ResolveEffectiveParallelism(sourceEntries, maxDegreeOfParallelism);
+        var outcomes = new EntrySyncOutcome[totalEntries];
 
-        foreach (var srcEntry in sourceFont.Bank.Entries)
+        if (effectiveDop > 1)
         {
-            doneEntries++;
-            onProgress?.Invoke(doneEntries, totalEntries, srcEntry.Name);
-            string? srcUpdatedUtc = !string.IsNullOrWhiteSpace(srcEntry.UpdatedUtc)
-                ? srcEntry.UpdatedUtc
-                : (!string.IsNullOrWhiteSpace(sourceFont.Manifest.UpdatedUtc) ? sourceFont.Manifest.UpdatedUtc : null);
-
-            if (!workingEntries.TryGetValue(srcEntry.Id, out var targetPair))
+            int doneEntries = 0;
+            Parallel.For(0, totalEntries, new ParallelOptions { MaxDegreeOfParallelism = effectiveDop }, i =>
             {
-                // Entirely new entry imported from lower-speed base font.
-                var newCells = new List<SidFontCell>(srcEntry.Cells.Count);
-                foreach (var srcCell in srcEntry.Cells)
-                {
-                    var importedTiers = new List<SidFontTier>(srcCell.Tiers.Count);
-                    foreach (var srcTier in srcCell.Tiers)
-                    {
-                        var candidate = BuildScaledInheritedTier(
-                            srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
-                        if (candidate is not null && IsPlausibleNewBackport(srcTier, candidate))
-                        {
-                            importedTiers.Add(candidate);
-                            importedNew++;
-                        }
-                    }
-
-                    if (importedTiers.Count > 0)
-                    {
-                        newCells.Add(srcCell with
-                        {
-                            TotalRestarts = 0,
-                            Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
-                        });
-                    }
-                }
-
-                if (newCells.Count > 0)
-                {
-                    var validKeys = new HashSet<string>(
-                        newCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
-                        StringComparer.OrdinalIgnoreCase);
-                    Dictionary<string, SidFontCellAlias>? keptAliases = srcEntry.Aliases is { Count: > 0 }
-                        ? srcEntry.Aliases
-                            .Where(kv => kv.Value.IsSilentProbe || validKeys.Contains(kv.Value.Target))
-                            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase)
-                        : null;
-                    var newEntry = srcEntry with
-                    {
-                        Cells = newCells,
-                        Aliases = keptAliases is { Count: > 0 } ? keptAliases : null,
-                        UpdatedUtc = nowUtc,
-                    };
-                    entryOrder.Add(newEntry.Id);
-                    workingEntries[newEntry.Id] = (newEntry, sourceFont);
-                }
-                continue;
-            }
-
-            var dstEntry = targetPair.Entry;
-            if (dstEntry.UserLocked)
+                var srcEntry = sourceEntries[i];
+                outcomes[i] = ProcessEntrySync(
+                    srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
+                    reevaluator, forceReimport, isDownscale: false);
+                int done = Interlocked.Increment(ref doneEntries);
+                onProgress?.Invoke(done, totalEntries, srcEntry.Name);
+            });
+        }
+        else
+        {
+            for (int i = 0; i < totalEntries; i++)
             {
-                skippedLocked++;
-                continue;
-            }
-
-            var dstCells = new List<SidFontCell>(dstEntry.Cells);
-            bool entryChanged = false;
-
-            foreach (var srcCell in srcEntry.Cells)
-            {
-                int dstCellIdx = dstCells.FindIndex(c => CellMatches(c, srcCell));
-                if (dstCellIdx < 0)
-                {
-                    var importedTiers = new List<SidFontTier>(srcCell.Tiers.Count);
-                    foreach (var srcTier in srcCell.Tiers)
-                    {
-                        var candidate = BuildScaledInheritedTier(
-                            srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
-                        if (candidate is not null && IsPlausibleNewBackport(srcTier, candidate))
-                        {
-                            importedTiers.Add(candidate);
-                            importedNew++;
-                        }
-                    }
-
-                    if (importedTiers.Count > 0)
-                    {
-                        // Remap VisualId later from sourceFont if dstEntry came from targetFont:
-                        // keep VisualId null on newly injected cells when target entry already owns visuals from targetFont
-                        // to avoid mismatched visual indices across archives.
-                        var cellToAdd = targetPair.VisualSource == sourceFont
-                            ? srcCell
-                            : srcCell with { VisualId = null };
-                        dstCells.Add(cellToAdd with
-                        {
-                            TotalRestarts = 0,
-                            Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
-                        });
-                        entryChanged = true;
-                    }
-                    continue;
-                }
-
-                var dstCell = dstCells[dstCellIdx];
-                var tierByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
-                foreach (var t in dstCell.Tiers)
-                    tierByKind[t.Kind] = t;
-
-                bool cellChanged = false;
-                foreach (var srcTier in srcCell.Tiers)
-                {
-                    tierByKind.TryGetValue(srcTier.Kind, out var existingTier);
-                    bool existingBroken = existingTier is not null
-                        && (SidFontArchive.TierHasNoWaveform(existingTier)
-                            || !float.IsFinite(existingTier.Loss)
-                            || existingTier.Loss <= 0f);
-
-                    if (!forceReimport
-                        && existingTier is not null
-                        && !existingBroken
-                        && existingTier.SourceMultispeed == sourceMs
-                        && IsSourceNotNewer(srcUpdatedUtc, existingTier.SourceUpdatedUtc))
-                    {
-                        skippedUnchanged++;
-                        continue;
-                    }
-
-                    var candidate = BuildScaledInheritedTier(
-                        srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
-                    if (candidate is null)
-                    {
-                        if (existingTier is not null)
-                            keptBetter++;
-                        continue;
-                    }
-
-                    if (existingTier is null)
-                    {
-                        if (IsPlausibleNewBackport(srcTier, candidate))
-                        {
-                            tierByKind[candidate.Kind] = candidate;
-                            importedNew++;
-                            cellChanged = true;
-                        }
-                    }
-                    else if (existingBroken)
-                    {
-                        if (IsPlausibleNewBackport(srcTier, candidate))
-                        {
-                            tierByKind[candidate.Kind] = candidate;
-                            if (existingTier.IsInherited)
-                                updatedInherited++;
-                            else
-                                replacedNative++;
-                            cellChanged = true;
-                        }
-                    }
-                    else if (existingTier.IsInherited)
-                    {
-                        if (IsPlausibleNewBackport(srcTier, candidate) && SidFontQualityGate.ShouldReplaceTier(existingTier, candidate))
-                        {
-                            tierByKind[candidate.Kind] = candidate;
-                            updatedInherited++;
-                            cellChanged = true;
-                        }
-                        else
-                        {
-                            keptBetter++;
-                        }
-                    }
-                    else
-                    {
-                        // Native or inherited_polished: strict Better-Wins protection.
-                        if (IsPlausibleNewBackport(srcTier, candidate) && SidFontQualityGate.ShouldReplaceTier(existingTier, candidate))
-                        {
-                            tierByKind[candidate.Kind] = candidate;
-                            replacedNative++;
-                            cellChanged = true;
-                        }
-                        else
-                        {
-                            keptBetter++;
-                        }
-                    }
-                }
-
-                if (cellChanged)
-                {
-                    dstCells[dstCellIdx] = dstCell with
-                    {
-                        Tiers = SidFontArchive.ParetoPruneTiers(tierByKind.Values),
-                    };
-                    entryChanged = true;
-                }
-            }
-
-            var metaFilled = BackfillOptionalMetadata(dstEntry, srcEntry, out bool metaChanged);
-            if (entryChanged || metaChanged)
-            {
-                IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = metaFilled.Aliases;
-                if (entryChanged && cleanedAliases is { Count: > 0 })
-                {
-                    var dstRealKeys = new HashSet<string>(
-                        dstCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
-                        StringComparer.OrdinalIgnoreCase);
-                    if (cleanedAliases.Keys.Any(k => dstRealKeys.Contains(k)))
-                    {
-                        var filtered = cleanedAliases
-                            .Where(kv => !dstRealKeys.Contains(kv.Key))
-                            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
-                        cleanedAliases = filtered.Count > 0 ? filtered : null;
-                    }
-                }
-                workingEntries[dstEntry.Id] = (
-                    metaFilled with
-                    {
-                        Cells = entryChanged ? dstCells : metaFilled.Cells,
-                        Aliases = cleanedAliases,
-                        UpdatedUtc = entryChanged ? nowUtc : metaFilled.UpdatedUtc,
-                    },
-                    targetPair.VisualSource);
+                var srcEntry = sourceEntries[i];
+                onProgress?.Invoke(i + 1, totalEntries, srcEntry.Name);
+                outcomes[i] = ProcessEntrySync(
+                    srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
+                    reevaluator, forceReimport, isDownscale: false);
             }
         }
 
-        var finalEntries = new List<SidFontEntry>(entryOrder.Count);
-        var finalVisuals = new List<SidFontVisualRecord>();
-        var hashToIndex = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (string id in entryOrder)
-        {
-            var (entry, visualSource) = workingEntries[id];
-            finalEntries.Add(SidFontArchive.CloneEntryWithRemappedVisuals(entry, visualSource.Visuals, finalVisuals, hashToIndex));
-        }
-
-        string activeProfile = targetFont.ResolveActiveProfile();
-        var syncedBank = new SidFontBank { Entries = finalEntries };
-        var syncedProfileBanks = PreserveSiblingProfileBanks(targetFont, activeProfile, syncedBank, finalVisuals, hashToIndex);
-        var activeCov = SidFontArchive.ComputeCoverage(finalEntries);
-        var updatedProfileCovs = targetFont.Manifest.ProfileCoverages is { } existingCovs
-            ? new Dictionary<string, SidFontCoverageInfo>(existingCovs, StringComparer.OrdinalIgnoreCase)
-            : new Dictionary<string, SidFontCoverageInfo>(StringComparer.OrdinalIgnoreCase);
-        updatedProfileCovs[activeProfile] = activeCov;
-
-        var syncedFile = new SidFontFile
-        {
-            Manifest = targetFont.Manifest with
-            {
-                FormatVersion = SidFontArchive.FormatVersion,
-                UpdatedUtc = nowUtc,
-                Coverage = activeCov,
-                ProfileCoverages = updatedProfileCovs,
-            },
-            Bank = syncedBank,
-            Visuals = finalVisuals,
-            ActiveProfile = activeProfile,
-            ProfileBanks = syncedProfileBanks,
-            IsPartialLoad = targetFont.IsPartialLoad,
-            SourcePath = targetFont.SourcePath,
-        };
-
-        return new SidFontCascadeSyncResult(
-            syncedFile,
-            new SidFontCascadeSyncStats(
-                sourceMs,
-                targetMs,
-                importedNew,
-                updatedInherited,
-                replacedNative,
-                skippedUnchanged,
-                keptBetter,
-                skippedLocked));
+        return FinalizeSyncResult(
+            targetFont, workingEntries, entryOrder, outcomes, sourceMs, targetMs, nowUtc);
     }
 
     private static SidFontTier? BuildScaledInheritedTier(
@@ -643,7 +421,8 @@ public static class SidFontCascadeSync
         SidFontFile targetFont,
         Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?> reevaluator,
         bool forceReimport = false,
-        Action<int, int, string>? onProgress = null)
+        Action<int, int, string>? onProgress = null,
+        int maxDegreeOfParallelism = 1)
     {
         ArgumentNullException.ThrowIfNull(sourceFont);
         ArgumentNullException.ThrowIfNull(targetFont);
@@ -666,6 +445,52 @@ public static class SidFontCascadeSync
             workingEntries[entry.Id] = (entry, targetFont);
         }
 
+        string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        var sourceEntries = sourceFont.Bank.Entries;
+        int totalEntries = sourceEntries.Count;
+        int effectiveDop = ResolveEffectiveParallelism(sourceEntries, maxDegreeOfParallelism);
+        var outcomes = new EntrySyncOutcome[totalEntries];
+
+        if (effectiveDop > 1)
+        {
+            int processed = 0;
+            Parallel.For(0, totalEntries, new ParallelOptions { MaxDegreeOfParallelism = effectiveDop }, i =>
+            {
+                var srcEntry = sourceEntries[i];
+                outcomes[i] = ProcessEntrySync(
+                    srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
+                    reevaluator, forceReimport, isDownscale: true);
+                int done = Interlocked.Increment(ref processed);
+                onProgress?.Invoke(done, totalEntries, srcEntry.Name);
+            });
+        }
+        else
+        {
+            for (int i = 0; i < totalEntries; i++)
+            {
+                var srcEntry = sourceEntries[i];
+                onProgress?.Invoke(i + 1, totalEntries, srcEntry.Name);
+                outcomes[i] = ProcessEntrySync(
+                    srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
+                    reevaluator, forceReimport, isDownscale: true);
+            }
+        }
+
+        return FinalizeSyncResult(
+            targetFont, workingEntries, entryOrder, outcomes, sourceMs, targetMs, nowUtc);
+    }
+
+    private static EntrySyncOutcome ProcessEntrySync(
+        SidFontEntry srcEntry,
+        SidFontFile sourceFont,
+        IReadOnlyDictionary<string, (SidFontEntry Entry, SidFontFile VisualSource)> targetLookup,
+        int sourceMs,
+        int targetMs,
+        string nowUtc,
+        Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator,
+        bool forceReimport,
+        bool isDownscale)
+    {
         int importedNew = 0;
         int updatedInherited = 0;
         int replacedNative = 0;
@@ -673,194 +498,247 @@ public static class SidFontCascadeSync
         int keptBetter = 0;
         int skippedLocked = 0;
 
-        string nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-        int totalEntries = sourceFont.Bank.Entries.Count;
-        int processed = 0;
+        string? srcUpdatedUtc = !string.IsNullOrWhiteSpace(srcEntry.UpdatedUtc)
+            ? srcEntry.UpdatedUtc
+            : (!string.IsNullOrWhiteSpace(sourceFont.Manifest.UpdatedUtc) ? sourceFont.Manifest.UpdatedUtc : null);
 
-        foreach (var srcEntry in sourceFont.Bank.Entries)
+        SidFontTier? BuildCandidate(SidFontCell srcCell, SidFontTier srcTier) => isDownscale
+            ? BuildDownscaledBackportTier(srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator!)
+            : BuildScaledInheritedTier(srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
+
+        if (!targetLookup.TryGetValue(srcEntry.Id, out var targetPair))
         {
-            processed++;
-            onProgress?.Invoke(processed, totalEntries, srcEntry.Name);
-
-            string? srcUpdatedUtc = string.IsNullOrWhiteSpace(srcEntry.UpdatedUtc)
-                ? sourceFont.Manifest.UpdatedUtc
-                : srcEntry.UpdatedUtc;
-
-            if (!workingEntries.TryGetValue(srcEntry.Id, out var targetPair))
+            var newCells = new List<SidFontCell>(srcEntry.Cells.Count);
+            foreach (var srcCell in srcEntry.Cells)
             {
-                var newCells = new List<SidFontCell>(srcEntry.Cells.Count);
-                foreach (var srcCell in srcEntry.Cells)
+                var importedTiers = new List<SidFontTier>(srcCell.Tiers.Count);
+                foreach (var srcTier in srcCell.Tiers)
                 {
-                    var evaluatedTiers = new List<SidFontTier>(srcCell.Tiers.Count);
-                    foreach (var srcTier in srcCell.Tiers)
+                    var candidate = BuildCandidate(srcCell, srcTier);
+                    if (candidate is not null && IsPlausibleNewBackport(srcTier, candidate))
                     {
-                        var candidate = BuildDownscaledBackportTier(
-                            srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
-                        if (candidate is not null && IsPlausibleNewBackport(srcTier, candidate))
-                        {
-                            evaluatedTiers.Add(candidate);
-                            importedNew++;
-                        }
-                    }
-
-                    if (evaluatedTiers.Count > 0)
-                    {
-                        newCells.Add(srcCell with
-                        {
-                            TotalRestarts = 0,
-                            Tiers = SidFontArchive.ParetoPruneTiers(evaluatedTiers),
-                        });
+                        importedTiers.Add(candidate);
+                        importedNew++;
                     }
                 }
 
-                if (newCells.Count > 0)
+                if (importedTiers.Count > 0)
                 {
-                    var injected = srcEntry with
+                    newCells.Add(srcCell with
+                    {
+                        TotalRestarts = 0,
+                        Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
+                    });
+                }
+            }
+
+            SidFontEntry? addedEntry = null;
+            if (newCells.Count > 0)
+            {
+                if (isDownscale)
+                {
+                    addedEntry = srcEntry with
                     {
                         Cells = newCells,
                         UserLocked = false,
                         UpdatedUtc = nowUtc,
                     };
-                    entryOrder.Add(injected.Id);
-                    workingEntries[injected.Id] = (injected, sourceFont);
+                }
+                else
+                {
+                    var validKeys = new HashSet<string>(
+                        newCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
+                        StringComparer.OrdinalIgnoreCase);
+                    Dictionary<string, SidFontCellAlias>? keptAliases = srcEntry.Aliases is { Count: > 0 }
+                        ? srcEntry.Aliases
+                            .Where(kv => kv.Value.IsSilentProbe || validKeys.Contains(kv.Value.Target))
+                            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+                        : null;
+                    addedEntry = srcEntry with
+                    {
+                        Cells = newCells,
+                        Aliases = keptAliases is { Count: > 0 } ? keptAliases : null,
+                        UpdatedUtc = nowUtc,
+                    };
+                }
+            }
+
+            return new EntrySyncOutcome(
+                srcEntry.Id, addedEntry, addedEntry is not null ? sourceFont : null,
+                IsNewEntry: addedEntry is not null,
+                importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, skippedLocked);
+        }
+
+        var dstEntry = targetPair.Entry;
+        if (dstEntry.UserLocked)
+        {
+            return new EntrySyncOutcome(
+                dstEntry.Id, null, null, IsNewEntry: false,
+                importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, SkippedLocked: 1);
+        }
+
+        var dstCells = new List<SidFontCell>(dstEntry.Cells);
+        bool entryChanged = false;
+
+        foreach (var srcCell in srcEntry.Cells)
+        {
+            int dstCellIdx = dstCells.FindIndex(c => CellMatches(c, srcCell));
+            if (dstCellIdx < 0)
+            {
+                var importedTiers = new List<SidFontTier>(srcCell.Tiers.Count);
+                foreach (var srcTier in srcCell.Tiers)
+                {
+                    var candidate = BuildCandidate(srcCell, srcTier);
+                    if (candidate is not null && IsPlausibleNewBackport(srcTier, candidate))
+                    {
+                        importedTiers.Add(candidate);
+                        importedNew++;
+                    }
+                }
+
+                if (importedTiers.Count > 0)
+                {
+                    var cellToAdd = targetPair.VisualSource == sourceFont
+                        ? srcCell
+                        : srcCell with { VisualId = null };
+                    dstCells.Add(cellToAdd with
+                    {
+                        TotalRestarts = 0,
+                        Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
+                    });
+                    entryChanged = true;
                 }
                 continue;
             }
 
-            var dstEntry = targetPair.Entry;
-            if (dstEntry.UserLocked)
-            {
-                skippedLocked++;
-                continue;
-            }
+            var dstCell = dstCells[dstCellIdx];
+            var tierByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
+            foreach (var t in dstCell.Tiers)
+                tierByKind[t.Kind] = t;
 
-            var dstCells = dstEntry.Cells.ToList();
-            bool entryChanged = false;
-
-            foreach (var srcCell in srcEntry.Cells)
+            bool cellChanged = false;
+            foreach (var srcTier in srcCell.Tiers)
             {
-                int dstCellIdx = dstCells.FindIndex(c => CellMatches(c, srcCell));
-                if (dstCellIdx < 0)
+                tierByKind.TryGetValue(srcTier.Kind, out var existingTier);
+                bool existingBroken = existingTier is not null
+                    && (SidFontArchive.TierHasNoWaveform(existingTier)
+                        || !float.IsFinite(existingTier.Loss)
+                        || existingTier.Loss <= 0f);
+
+                if (!forceReimport
+                    && existingTier is not null
+                    && !existingBroken
+                    && existingTier.SourceMultispeed == sourceMs
+                    && IsSourceNotNewer(srcUpdatedUtc, existingTier.SourceUpdatedUtc))
                 {
-                    var evaluatedTiers = new List<SidFontTier>(srcCell.Tiers.Count);
-                    foreach (var srcTier in srcCell.Tiers)
-                    {
-                        var candidate = BuildDownscaledBackportTier(
-                            srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
-                        if (candidate is not null && IsPlausibleNewBackport(srcTier, candidate))
-                        {
-                            evaluatedTiers.Add(candidate);
-                            importedNew++;
-                        }
-                    }
-
-                    if (evaluatedTiers.Count > 0)
-                    {
-                        var cellToAdd = targetPair.VisualSource == sourceFont
-                            ? srcCell
-                            : srcCell with { VisualId = null };
-                        dstCells.Add(cellToAdd with
-                        {
-                            TotalRestarts = 0,
-                            Tiers = SidFontArchive.ParetoPruneTiers(evaluatedTiers),
-                        });
-                        entryChanged = true;
-                    }
+                    skippedUnchanged++;
                     continue;
                 }
 
-                var dstCell = dstCells[dstCellIdx];
-                var tierByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
-                foreach (var t in dstCell.Tiers)
-                    tierByKind[t.Kind] = t;
-
-                bool cellChanged = false;
-                foreach (var srcTier in srcCell.Tiers)
+                var candidate = BuildCandidate(srcCell, srcTier);
+                if (candidate is null)
                 {
-                    tierByKind.TryGetValue(srcTier.Kind, out var existingTier);
-                    bool existingBroken = existingTier is not null
-                        && (SidFontArchive.TierHasNoWaveform(existingTier)
-                            || !float.IsFinite(existingTier.Loss)
-                            || existingTier.Loss <= 0f);
-
-                    if (!forceReimport
-                        && existingTier is not null
-                        && !existingBroken
-                        && existingTier.SourceMultispeed == sourceMs
-                        && IsSourceNotNewer(srcUpdatedUtc, existingTier.SourceUpdatedUtc))
-                    {
-                        skippedUnchanged++;
-                        continue;
-                    }
-
-                    var candidate = BuildDownscaledBackportTier(
-                        srcEntry, srcCell, srcTier, sourceMs, targetMs, srcUpdatedUtc, reevaluator);
-                    if (candidate is null)
-                    {
-                        if (existingTier is not null)
-                            keptBetter++;
-                        continue;
-                    }
-
-                    if (existingTier is null)
-                    {
-                        if (IsPlausibleNewBackport(srcTier, candidate))
-                        {
-                            tierByKind[candidate.Kind] = candidate;
-                            importedNew++;
-                            cellChanged = true;
-                        }
-                    }
-                    else if (IsPlausibleNewBackport(srcTier, candidate) && (existingBroken || SidFontQualityGate.ShouldReplaceTier(existingTier, candidate)))
-                    {
-                        tierByKind[candidate.Kind] = candidate;
-                        if (existingTier.IsInherited)
-                            updatedInherited++;
-                        else
-                            replacedNative++;
-                        cellChanged = true;
-                    }
-                    else
-                    {
+                    if (existingTier is not null)
                         keptBetter++;
-                    }
+                    continue;
                 }
 
-                if (cellChanged)
+                if (existingTier is null)
                 {
-                    dstCells[dstCellIdx] = dstCell with
+                    if (IsPlausibleNewBackport(srcTier, candidate))
                     {
-                        Tiers = SidFontArchive.ParetoPruneTiers(tierByKind.Values),
-                    };
-                    entryChanged = true;
+                        tierByKind[candidate.Kind] = candidate;
+                        importedNew++;
+                        cellChanged = true;
+                    }
+                }
+                else if (IsPlausibleNewBackport(srcTier, candidate) && (existingBroken || SidFontQualityGate.ShouldReplaceTier(existingTier, candidate)))
+                {
+                    tierByKind[candidate.Kind] = candidate;
+                    if (existingTier.IsInherited)
+                        updatedInherited++;
+                    else
+                        replacedNative++;
+                    cellChanged = true;
+                }
+                else
+                {
+                    keptBetter++;
                 }
             }
 
-            var metaFilled = BackfillOptionalMetadata(dstEntry, srcEntry, out bool metaChanged);
-            if (entryChanged || metaChanged)
+            if (cellChanged)
             {
-                IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = metaFilled.Aliases;
-                if (entryChanged && cleanedAliases is { Count: > 0 })
+                dstCells[dstCellIdx] = dstCell with
                 {
-                    var dstRealKeys = new HashSet<string>(
-                        dstCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
-                        StringComparer.OrdinalIgnoreCase);
-                    if (cleanedAliases.Keys.Any(k => dstRealKeys.Contains(k)))
-                    {
-                        var filtered = cleanedAliases
-                            .Where(kv => !dstRealKeys.Contains(kv.Key))
-                            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
-                        cleanedAliases = filtered.Count > 0 ? filtered : null;
-                    }
+                    Tiers = SidFontArchive.ParetoPruneTiers(tierByKind.Values),
+                };
+                entryChanged = true;
+            }
+        }
+
+        var metaFilled = BackfillOptionalMetadata(dstEntry, srcEntry, out bool metaChanged);
+        SidFontEntry? updatedEntry = null;
+        if (entryChanged || metaChanged)
+        {
+            IReadOnlyDictionary<string, SidFontCellAlias>? cleanedAliases = metaFilled.Aliases;
+            if (entryChanged && cleanedAliases is { Count: > 0 })
+            {
+                var dstRealKeys = new HashSet<string>(
+                    dstCells.Select(c => SidFontCellKey.Format(c.Register, c.Duration, c.VelocityBand, c.Articulation)),
+                    StringComparer.OrdinalIgnoreCase);
+                if (cleanedAliases.Keys.Any(k => dstRealKeys.Contains(k)))
+                {
+                    var filtered = cleanedAliases
+                        .Where(kv => !dstRealKeys.Contains(kv.Key))
+                        .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                    cleanedAliases = filtered.Count > 0 ? filtered : null;
                 }
-                workingEntries[dstEntry.Id] = (
-                    metaFilled with
-                    {
-                        Cells = entryChanged ? dstCells : metaFilled.Cells,
-                        Aliases = cleanedAliases,
-                        UpdatedUtc = entryChanged ? nowUtc : metaFilled.UpdatedUtc,
-                    },
-                    targetPair.VisualSource);
+            }
+            updatedEntry = metaFilled with
+            {
+                Cells = entryChanged ? dstCells : metaFilled.Cells,
+                Aliases = cleanedAliases,
+                UpdatedUtc = entryChanged ? nowUtc : metaFilled.UpdatedUtc,
+            };
+        }
+
+        return new EntrySyncOutcome(
+            dstEntry.Id, updatedEntry, updatedEntry is not null ? targetPair.VisualSource : null,
+            IsNewEntry: false,
+            importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, skippedLocked);
+    }
+
+    private static SidFontCascadeSyncResult FinalizeSyncResult(
+        SidFontFile targetFont,
+        Dictionary<string, (SidFontEntry Entry, SidFontFile VisualSource)> workingEntries,
+        List<string> entryOrder,
+        EntrySyncOutcome[] outcomes,
+        int sourceMs,
+        int targetMs,
+        string nowUtc)
+    {
+        int importedNew = 0;
+        int updatedInherited = 0;
+        int replacedNative = 0;
+        int skippedUnchanged = 0;
+        int keptBetter = 0;
+        int skippedLocked = 0;
+
+        foreach (var o in outcomes)
+        {
+            importedNew += o.ImportedNew;
+            updatedInherited += o.UpdatedInherited;
+            replacedNative += o.ReplacedNative;
+            skippedUnchanged += o.SkippedUnchanged;
+            keptBetter += o.KeptBetter;
+            skippedLocked += o.SkippedLocked;
+
+            if (o.UpdatedEntry is not null && o.VisualSource is not null)
+            {
+                if (o.IsNewEntry && !workingEntries.ContainsKey(o.EntryId))
+                    entryOrder.Add(o.EntryId);
+                workingEntries[o.EntryId] = (o.UpdatedEntry, o.VisualSource);
             }
         }
 

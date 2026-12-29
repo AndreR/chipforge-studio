@@ -1262,8 +1262,8 @@ public sealed partial class SidFontBuilderService
             throw new FileNotFoundException($"SoundFont not found: '{sf2Path}'", sf2Path);
 
         bool is6581 = string.Equals(chip, "6581", StringComparison.OrdinalIgnoreCase);
-        var drumCache = new Dictionary<string, (float[] Wav, NativeNoteSample Sample)>(StringComparer.Ordinal);
-        var melodicCache = new Dictionary<string, (float[][] Refs, NativeNoteSample[] Samples)>(StringComparer.Ordinal);
+        var drumCache = new ConcurrentDictionary<string, Lazy<(float[] Wav, NativeNoteSample Sample)>>(StringComparer.Ordinal);
+        var melodicCache = new ConcurrentDictionary<string, Lazy<(float[][] Refs, NativeNoteSample[] Samples)>>(StringComparer.Ordinal);
 
         var progRegCache = new ConcurrentDictionary<int, (int[] Anchors, Dictionary<string, int[]> Pitches, int[]? KeyRange)>();
         return (entry, cell, tier) =>
@@ -1275,13 +1275,17 @@ public sealed partial class SidFontBuilderService
 
             if (entry.GmPercNote is int percNote)
             {
-                if (!drumCache.TryGetValue(cacheKey, out var cached))
-                {
-                    float[] wav = RenderDynamicDrumProbe(sf2Path, percNote, sampleRate, gateSec: 0.14f, drumKit: entry.GmDrumKit ?? 0);
-                    var sample = new NativeNoteSample { MidiPitch = percNote, GateSec = 0.14f, VelocityDyn = 1.0f };
-                    cached = (wav, sample);
-                    drumCache[cacheKey] = cached;
-                }
+                int drumKit = entry.GmDrumKit ?? 0;
+                var cached = drumCache.GetOrAdd(
+                    cacheKey,
+                    _ => new Lazy<(float[] Wav, NativeNoteSample Sample)>(
+                        () =>
+                        {
+                            float[] wav = RenderDynamicDrumProbe(sf2Path, percNote, sampleRate, gateSec: 0.14f, drumKit: drumKit);
+                            var sample = new NativeNoteSample { MidiPitch = percNote, GateSec = 0.14f, VelocityDyn = 1.0f };
+                            return (wav, sample);
+                        },
+                        LazyThreadSafetyMode.ExecutionAndPublication)).Value;
 
                 float loss = EvalDrumTierLossEx(
                     cached.Wav, in cached.Sample, tier, sampleRate, is6581, targetMultispeed, enableAaDecimation: 1);
@@ -1304,29 +1308,32 @@ public sealed partial class SidFontBuilderService
                     || !SidFontDurationSpecs.Specs.TryGetValue(cell.Duration, out var durSpec))
                     return null;
 
-                if (!melodicCache.TryGetValue(cacheKey, out var cached))
-                {
-                    float gateSec = durSpec.GateSec;
-                    float totalSec = gateSec + 0.25f;
-                    var (midiVel, velDyn) = ParseVelocityBandOrDefault(cell.VelocityBand);
-
-                    var samples = new NativeNoteSample[pitches.Length];
-                    var refs = new float[pitches.Length][];
-                    for (int k = 0; k < pitches.Length; k++)
-                    {
-                        samples[k] = new NativeNoteSample
+                var cached = melodicCache.GetOrAdd(
+                    cacheKey,
+                    _ => new Lazy<(float[][] Refs, NativeNoteSample[] Samples)>(
+                        () =>
                         {
-                            MidiPitch = pitches[k],
-                            GateSec = gateSec,
-                            VelocityDyn = velDyn,
-                        };
-                        refs[k] = entry.ComboLayers is { Count: >= 2 } comboLayers
-                            ? RenderSf2ComboProbe(sf2Path, comboLayers, pitches[k], gateSec, totalSec, sampleRate, midiVel)
-                            : RenderSf2Probe(sf2Path, [entry.GmProgram!.Value], pitches[k], gateSec, totalSec, sampleRate, isPerc: false, midiVel);
-                    }
-                    cached = (refs, samples);
-                    melodicCache[cacheKey] = cached;
-                }
+                            float gateSec = durSpec.GateSec;
+                            float totalSec = gateSec + 0.25f;
+                            var (midiVel, velDyn) = ParseVelocityBandOrDefault(cell.VelocityBand);
+
+                            var samples = new NativeNoteSample[pitches.Length];
+                            var refs = new float[pitches.Length][];
+                            for (int k = 0; k < pitches.Length; k++)
+                            {
+                                samples[k] = new NativeNoteSample
+                                {
+                                    MidiPitch = pitches[k],
+                                    GateSec = gateSec,
+                                    VelocityDyn = velDyn,
+                                };
+                                refs[k] = entry.ComboLayers is { Count: >= 2 } comboLayers
+                                    ? RenderSf2ComboProbe(sf2Path, comboLayers, pitches[k], gateSec, totalSec, sampleRate, midiVel)
+                                    : RenderSf2Probe(sf2Path, [entry.GmProgram!.Value], pitches[k], gateSec, totalSec, sampleRate, isPerc: false, midiVel);
+                            }
+                            return (refs, samples);
+                        },
+                        LazyThreadSafetyMode.ExecutionAndPublication)).Value;
 
                 int voicesMode = ResolveTierVoicesMode(tier.Kind);
                 float loss = EvalMelodicTierLossEx(
