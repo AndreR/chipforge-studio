@@ -359,6 +359,20 @@ def build_chunk_prompt(
     return "\n".join(lines)
 
 
+def should_run_synthesis(
+    manifest: dict[str, Any],
+    reviewed_domains: set[str],
+    quota_exhausted: bool,
+    no_synthesis: bool,
+) -> bool:
+    """Return True when Stage 2 synthesis should run for cross-cutting or linked-issue checks."""
+    if quota_exhausted or no_synthesis:
+        return False
+    if manifest.get("linked_issues"):
+        return True
+    return bool(manifest.get("cross_cutting_needed") and len(reviewed_domains) >= 2)
+
+
 def build_synthesis_prompt(
     manifest: dict[str, Any],
     chunk_results: list[tuple[dict[str, Any], dict[str, Any]]],
@@ -383,17 +397,36 @@ def build_synthesis_prompt(
         for chunk, res in chunk_results
     ]
     data_summary = manifest.get("data_summary") or {}
+    linked_issues = manifest.get("linked_issues") or []
+    scope_focus = (
+        "pruefe uebergreifende Zusammenhaenge zwischen den Chunks sowie die Vollstaendigkeit gegenueber den verknuepften GitHub-Issues (`linked_issues`)."
+        if linked_issues
+        else "pruefe ausschliesslich uebergreifende Zusammenhaenge zwischen den Chunks."
+    )
     lines = [
         "Du bist der Cross-Cutting Synthesis Reviewer (Stage 2).",
-        "Keine Raw-Diff-Scans mehr: pruefe ausschliesslich uebergreifende Zusammenhaenge zwischen den Chunks.",
+        f"Keine Raw-Diff-Scans mehr: {scope_focus}",
         "Schwerpunkte: (1) CPU/GPU-Parity (loss.rs <-> resid_fp_loss.cu <-> cuda_backend.rs), "
         "(2) Core/Tools <-> GUI API-Grenzen & Safe-Code-Regel, "
         "(3) visuals.lock.json / manifest.json <-> .github/workflows/release.yml & pack-sidfonts.ps1, "
-        "(4) fehlende Tests/Regressionen ueber Modulgrenzen hinweg.",
+        "(4) fehlende Tests/Regressionen ueber Modulgrenzen hinweg"
+        + (
+            ", (5) Vollstaendigkeitspruefung gegenueber `linked_issues`: pruefe fuer jede Anforderung / jedes Akzeptanzkriterium der verknuepften Issues, ob sie durch den geprueften Diff und die Chunk-Ergebnisse tatsaechlich umgesetzt wurde; falls eine ausdruecklich geforderte Anforderung ausgelassen wurde, erstelle ein konkretes Arbeitspaket (mit `category = \"correctness\"` und Issue-/Diff-Beleg; falls unklar, `status = \"needs-verification\"`)."
+            if linked_issues
+            else "."
+        ),
         f"Data-Summary (sidfonts-src): {json.dumps(data_summary, ensure_ascii=False)}",
         "Chunk-Ergebnisse (JSON):",
         json.dumps(compact_summaries, ensure_ascii=False),
     ]
+    if linked_issues:
+        all_changed_files = [
+            f.get("path") for f in (manifest.get("changed_files") or []) if f.get("path")
+        ]
+        if all_changed_files:
+            lines.append(f"Alle geaenderten PR-Dateien: {json.dumps(all_changed_files, ensure_ascii=False)}")
+        lines.append("Verknuepfte GitHub-Issues (JSON):")
+        lines.append(json.dumps(linked_issues, ensure_ascii=False))
     if open_packages:
         lines.append("Bereits offene Arbeitspakete (nicht duplizieren):")
         lines.append(
@@ -402,11 +435,16 @@ def build_synthesis_prompt(
                 ensure_ascii=False,
             )
         )
+    closing_scope = (
+        "Melde nur echte domänenuebergreifende Probleme"
+        + (", ausgelassene Anforderungen aus verknuepften Issues" if linked_issues else "")
+        + " oder Luecken (setze `domain = \"cross-cutting\"` bei neuen Paketen). "
+    )
     lines.append(
-        "Melde nur echte domänenuebergreifende Probleme oder Luecken (setze `domain = \"cross-cutting\"` bei neuen Paketen). "
-        "Wenn nichts Uebergreifendes auffaellt, liefere `verdict = \"approve\"`, `work_packages = []`, `re_audit_updates = []`. "
-        "WICHTIG: Nutze KEINE Tools und KEINE Shell-Befehle (`run_command`, `read_file`) — alle Daten stehen vollstaendig in diesem Prompt. "
-        "Antworte ausschliesslich gemaess dem vorgegebenen JSON-Schema."
+        closing_scope
+        + "Wenn nichts Uebergreifendes auffaellt, liefere `verdict = \"approve\"`, `work_packages = []`, `re_audit_updates = []`. "
+        + "WICHTIG: Nutze KEINE Tools und KEINE Shell-Befehle (`run_command`, `read_file`) — alle Daten stehen vollstaendig in diesem Prompt. "
+        + "Antworte ausschliesslich gemaess dem vorgegebenen JSON-Schema."
     )
     return "\n".join(lines)
 
@@ -1088,7 +1126,7 @@ def main() -> int:
             raise RuntimeError(f"All {len(active_chunks)} review chunks failed: {chunk_errors}")
 
         reviewed_domains = {c["domain"] for c, _ in successful_pairs}
-        if not quota_exhausted and not args.no_synthesis and manifest.get("cross_cutting_needed") and len(reviewed_domains) >= 2:
+        if should_run_synthesis(manifest, reviewed_domains, quota_exhausted, args.no_synthesis):
             if chunk_delay > 0:
                 time.sleep(chunk_delay)
             synth_prompt = build_synthesis_prompt(manifest, successful_pairs, open_packages)
