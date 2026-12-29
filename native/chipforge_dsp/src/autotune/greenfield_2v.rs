@@ -18,11 +18,6 @@ static GREENFIELD_POOL_CACHE: OnceLock<Mutex<HashMap<PoolKey, PoolEntry>>> =
     OnceLock::new();
 
 #[inline]
-fn has_active_mod_sweep(g: &SidGenome) -> bool {
-    g.mod_sweep_ticks > 0 && g.mod_ratio_end > 0.01 && genome_has_mod_bits(g)
-}
-
-#[inline]
 fn sample_mod_sweep(rng: &mut SmallRng, g: &mut SidGenome, max_r: f32, multispeed: i32) {
     const MULTS: [f32; 6] = [0.50, 0.67, 0.75, 1.33, 1.50, 2.00];
     let ms_scale = if multispeed == 0 { 0.5f64 } else { multispeed.max(1) as f64 };
@@ -652,17 +647,8 @@ fn render_pool_patches(
     let spf = ((renderer.sr as f64 / renderer.eff_fps).round() as usize).max(16);
     let n_out = n_frames * spf;
     if let Some(cuda) = global_cuda_engine() {
-        // Route dynamic RM/Sync ratio-sweep patches to exact CPU rendering because
-        // `GpuNoteJob` / `resid_fp_batch.cu` only accept a static scalar `ring_mod_ratio`.
-        let mut gpu_indices: Vec<usize> = Vec::with_capacity(patches.len());
-        let mut cpu_indices: Vec<usize> = Vec::new();
         let mut jobs = Vec::with_capacity(patches.len());
-        for (idx, (g, f)) in patches.iter().enumerate() {
-            if has_active_mod_sweep(g) {
-                cpu_indices.push(idx);
-                continue;
-            }
-            gpu_indices.push(idx);
+        for (g, f) in patches.iter() {
             let vf = renderer.build_voice_frames_ex(
                 g,
                 anchor_pitch,
@@ -694,46 +680,28 @@ fn render_pool_patches(
                 voice_is_filtered,
                 trim_test_f0: vf.has_test_f0,
                 ring_mod_ratio: g.ring_mod_ratio,
+                mod_ratio_end: g.mod_ratio_end,
+                mod_sweep_ticks: g.mod_sweep_ticks,
             });
         }
-        let mut out: Vec<Option<AudioFeatures>> = vec![None; patches.len()];
-        if !jobs.is_empty() {
-            let pitches = vec![anchor_pitch; jobs.len()];
-            let gates = vec![Some(gate_sec); jobs.len()];
-            let gpu_feats = cuda
-                .render_fused_features_batch(
-                    &jobs,
-                    &pitches,
-                    &gates,
-                    None,
-                    crate::cuda_backend::FusedBatchConfig {
-                        sample_rate: renderer.sr,
-                        is_6581: renderer.is_6581,
-                        aa_decimation: false,
-                        n_frames,
-                        samples_per_frame: spf,
-                        n_out_samples: n_out,
-                        peak_norm: true,
-                    },
-                )
-                .ok()?;
-            for (orig_idx, feat) in gpu_indices.into_iter().zip(gpu_feats) {
-                out[orig_idx] = Some(feat);
-            }
-        }
-        if !cpu_indices.is_empty() {
-            let cpu_feats: Vec<AudioFeatures> = cpu_indices
-                .par_iter()
-                .map(|&idx| {
-                    let (ref g, ref f) = patches[idx];
-                    render_patch_features_cpu(g, f, anchor_pitch, gate_sec, total_sec, renderer)
-                })
-                .collect();
-            for (orig_idx, feat) in cpu_indices.into_iter().zip(cpu_feats) {
-                out[orig_idx] = Some(feat);
-            }
-        }
-        out.into_iter().collect()
+        let pitches = vec![anchor_pitch; jobs.len()];
+        let gates = vec![Some(gate_sec); jobs.len()];
+        cuda.render_fused_features_batch(
+            &jobs,
+            &pitches,
+            &gates,
+            None,
+            crate::cuda_backend::FusedBatchConfig {
+                sample_rate: renderer.sr,
+                is_6581: renderer.is_6581,
+                aa_decimation: false,
+                n_frames,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
+        )
+        .ok()
     } else {
         let feats: Vec<AudioFeatures> = patches
             .par_iter()
@@ -1422,15 +1390,8 @@ fn render_discover_features(
         return Some(Vec::new());
     }
     if let Some(cuda) = global_cuda_engine() {
-        let mut gpu_indices: Vec<usize> = Vec::with_capacity(patches.len());
-        let mut cpu_indices: Vec<usize> = Vec::new();
         let mut jobs = Vec::with_capacity(patches.len());
-        for (idx, (g, f)) in patches.iter().enumerate() {
-            if has_active_mod_sweep(g) {
-                cpu_indices.push(idx);
-                continue;
-            }
-            gpu_indices.push(idx);
+        for (g, f) in patches.iter() {
             let vf = renderer.build_voice_frames_ex(
                 g,
                 anchor_pitch,
@@ -1462,46 +1423,28 @@ fn render_discover_features(
                 voice_is_filtered,
                 trim_test_f0: vf.has_test_f0,
                 ring_mod_ratio: g.ring_mod_ratio,
+                mod_ratio_end: g.mod_ratio_end,
+                mod_sweep_ticks: g.mod_sweep_ticks,
             });
         }
-        let mut out: Vec<Option<AudioFeatures>> = vec![None; patches.len()];
-        if !jobs.is_empty() {
-            let pitches = vec![anchor_pitch; jobs.len()];
-            let gates = vec![Some(gate_sec); jobs.len()];
-            let gpu_feats = cuda
-                .render_fused_features_batch(
-                    &jobs,
-                    &pitches,
-                    &gates,
-                    None,
-                    crate::cuda_backend::FusedBatchConfig {
-                        sample_rate: sr,
-                        is_6581,
-                        aa_decimation: false,
-                        n_frames,
-                        samples_per_frame: spf,
-                        n_out_samples: n_out,
-                        peak_norm: true,
-                    },
-                )
-                .ok()?;
-            for (orig_idx, feat) in gpu_indices.into_iter().zip(gpu_feats) {
-                out[orig_idx] = Some(feat);
-            }
-        }
-        if !cpu_indices.is_empty() {
-            let cpu_feats: Vec<AudioFeatures> = cpu_indices
-                .par_iter()
-                .map(|&idx| {
-                    let (ref g, ref f) = patches[idx];
-                    render_patch_features_cpu(g, f, anchor_pitch, gate_sec, total_sec, renderer)
-                })
-                .collect();
-            for (orig_idx, feat) in cpu_indices.into_iter().zip(cpu_feats) {
-                out[orig_idx] = Some(feat);
-            }
-        }
-        out.into_iter().collect()
+        let pitches = vec![anchor_pitch; jobs.len()];
+        let gates = vec![Some(gate_sec); jobs.len()];
+        cuda.render_fused_features_batch(
+            &jobs,
+            &pitches,
+            &gates,
+            None,
+            crate::cuda_backend::FusedBatchConfig {
+                sample_rate: sr,
+                is_6581,
+                aa_decimation: false,
+                n_frames,
+                samples_per_frame: spf,
+                n_out_samples: n_out,
+                peak_norm: true,
+            },
+        )
+        .ok()
     } else {
         Some(
             patches
@@ -2129,6 +2072,8 @@ pub fn discover_drum_score_batch(
                 voice_is_filtered,
                 trim_test_f0: vf.has_test_f0,
                 ring_mod_ratio: g.ring_mod_ratio,
+                mod_ratio_end: g.mod_ratio_end,
+                mod_sweep_ticks: g.mod_sweep_ticks,
             });
         }
         match cuda.render_fused_features_batch(
@@ -2496,14 +2441,7 @@ mod mod_sweep_tests {
         g_swept.mod_sweep_ticks = 10;
 
         let f = FilterSpec::default();
-        assert!(!has_active_mod_sweep(&g_static));
-        assert!(has_active_mod_sweep(&g_swept));
         assert_ne!(hash_patch_64(&g_static, &f), hash_patch_64(&g_swept, &f));
-
-        // Non-RM/Sync patches must never trigger CPU sweep routing
-        let mut g_tri = g_swept;
-        g_tri.wt_wave[0] = 0x11;
-        assert!(!has_active_mod_sweep(&g_tri));
 
         let sr = 24000u32;
         let renderer = FastGt2SidRenderer::new(sr, false, 1);

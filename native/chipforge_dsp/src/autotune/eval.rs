@@ -198,6 +198,8 @@ pub(super) fn build_gpu_note_job_with_filter(
         voice_is_filtered,
         trim_test_f0: trim_test_f0 && vf.has_test_f0,
         ring_mod_ratio: genome.ring_mod_ratio,
+        mod_ratio_end: genome.mod_ratio_end,
+        mod_sweep_ticks: genome.mod_sweep_ticks,
     }
 }
 

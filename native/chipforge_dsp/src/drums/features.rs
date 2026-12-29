@@ -2060,6 +2060,8 @@ pub(super) fn eval_drum_cands(
                             voice_is_filtered,
                             trim_test_f0: vf.has_test_f0,
                             ring_mod_ratio: g.ring_mod_ratio,
+                            mod_ratio_end: g.mod_ratio_end,
+                            mod_sweep_ticks: g.mod_sweep_ticks,
                         };
                         (job, nf)
                     };

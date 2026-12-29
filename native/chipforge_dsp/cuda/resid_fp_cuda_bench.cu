@@ -176,7 +176,8 @@ static bool run_parity_suite(const ChipTablesGpu* d_t8580, const ChipTablesGpu* 
         // GPU Fused
         uint8_t *d_ctrl, *d_ad, *d_sr, *d_cut, *d_res, *d_fmode, *d_flags;
         uint16_t *d_freq, *d_pw;
-        float *d_rm, *d_out, *d_ep;
+        float *d_out, *d_ep;
+        ModParamsGpu *d_rm;
         CUDA_CHECK(cudaMalloc(&d_ctrl, max_frames));
         CUDA_CHECK(cudaMalloc(&d_freq, max_frames * sizeof(uint16_t)));
         CUDA_CHECK(cudaMalloc(&d_pw, max_frames * sizeof(uint16_t)));
@@ -186,10 +187,11 @@ static bool run_parity_suite(const ChipTablesGpu* d_t8580, const ChipTablesGpu* 
         CUDA_CHECK(cudaMalloc(&d_res, max_frames));
         CUDA_CHECK(cudaMalloc(&d_fmode, max_frames));
         CUDA_CHECK(cudaMalloc(&d_flags, 1));
-        CUDA_CHECK(cudaMalloc(&d_rm, sizeof(float)));
+        CUDA_CHECK(cudaMalloc(&d_rm, sizeof(ModParamsGpu)));
         CUDA_CHECK(cudaMalloc(&d_out, n_out * sizeof(float)));
         CUDA_CHECK(cudaMalloc(&d_ep, sizeof(float)));
 
+        ModParamsGpu mp = { rm_ratio, 0.0f, 0u, { 0u, 0u, 0u } };
         CUDA_CHECK(cudaMemcpy(d_ctrl, ctrl.data(), max_frames, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_freq, freq.data(), max_frames * sizeof(uint16_t), cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_pw, pw.data(), max_frames * sizeof(uint16_t), cudaMemcpyHostToDevice));
@@ -199,7 +201,7 @@ static bool run_parity_suite(const ChipTablesGpu* d_t8580, const ChipTablesGpu* 
         CUDA_CHECK(cudaMemcpy(d_res, res.data(), max_frames, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_fmode, fmode.data(), max_frames, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_flags, &flags, 1, cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(d_rm, &rm_ratio, sizeof(float), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_rm, &mp, sizeof(ModParamsGpu), cudaMemcpyHostToDevice));
 
         if (tc.aa != 0 && (flags & RESID_FLAG_IS_6581) == 0u) {
             resid_fp_render_fused_8580_aa<<<1, 1>>>(
@@ -273,14 +275,15 @@ static bool run_parity_suite(const ChipTablesGpu* d_t8580, const ChipTablesGpu* 
 
         uint8_t *d_ctrl, *d_ad, *d_sr, *d_cut, *d_res, *d_fmode, *d_flags_dry, *d_flags_grid;
         uint16_t *d_freq, *d_pw;
-        float *d_rm, *d_dry, *d_out;
+        float *d_dry, *d_out;
+        ModParamsGpu *d_rm;
         CUDA_CHECK(cudaMalloc(&d_ctrl, max_frames));
         CUDA_CHECK(cudaMalloc(&d_freq, max_frames * sizeof(uint16_t)));
         CUDA_CHECK(cudaMalloc(&d_pw, max_frames * sizeof(uint16_t)));
         CUDA_CHECK(cudaMalloc(&d_ad, max_frames));
         CUDA_CHECK(cudaMalloc(&d_sr, max_frames));
         CUDA_CHECK(cudaMalloc(&d_flags_dry, 1));
-        CUDA_CHECK(cudaMalloc(&d_rm, sizeof(float)));
+        CUDA_CHECK(cudaMalloc(&d_rm, sizeof(ModParamsGpu)));
         CUDA_CHECK(cudaMalloc(&d_dry, n_dry * sizeof(float)));
         CUDA_CHECK(cudaMalloc(&d_cut, grid_n * max_frames));
         CUDA_CHECK(cudaMalloc(&d_res, grid_n * max_frames));
@@ -289,13 +292,14 @@ static bool run_parity_suite(const ChipTablesGpu* d_t8580, const ChipTablesGpu* 
         CUDA_CHECK(cudaMalloc(&d_out, (size_t)grid_n * n_out * sizeof(float)));
 
         uint8_t flag0 = 0;
+        ModParamsGpu mp = { rm_ratio, 0.0f, 0u, { 0u, 0u, 0u } };
         CUDA_CHECK(cudaMemcpy(d_ctrl, ctrl.data(), max_frames, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_freq, freq.data(), max_frames * sizeof(uint16_t), cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_pw, pw.data(), max_frames * sizeof(uint16_t), cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_ad, ad.data(), max_frames, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_sr, sr.data(), max_frames, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_flags_dry, &flag0, 1, cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(d_rm, &rm_ratio, sizeof(float), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_rm, &mp, sizeof(ModParamsGpu), cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_cut, grid_cut.data(), grid_n * max_frames, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_res, grid_res.data(), grid_n * max_frames, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_fmode, grid_fmode.data(), grid_n * max_frames, cudaMemcpyHostToDevice));
@@ -394,7 +398,8 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
     // Pinned host buffers for realistic fast H2D + D2H measurement
     uint8_t *h_ctrl, *h_ad, *h_sr, *h_cut, *h_res, *h_fmode, *h_flags;
     uint16_t *h_freq, *h_pw;
-    float *h_rm, *h_out, *h_ep;
+    float *h_out, *h_ep;
+    ModParamsGpu *h_rm;
 
     CUDA_CHECK(cudaHostAlloc(&h_ctrl,  (size_t)max_n * max_frames, cudaHostAllocDefault));
     CUDA_CHECK(cudaHostAlloc(&h_freq,  (size_t)max_n * max_frames * sizeof(uint16_t), cudaHostAllocDefault));
@@ -405,13 +410,14 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
     CUDA_CHECK(cudaHostAlloc(&h_res,   (size_t)max_n * max_frames, cudaHostAllocDefault));
     CUDA_CHECK(cudaHostAlloc(&h_fmode, (size_t)max_n * max_frames, cudaHostAllocDefault));
     CUDA_CHECK(cudaHostAlloc(&h_flags, (size_t)max_n, cudaHostAllocDefault));
-    CUDA_CHECK(cudaHostAlloc(&h_rm,    (size_t)max_n * sizeof(float), cudaHostAllocDefault));
+    CUDA_CHECK(cudaHostAlloc(&h_rm,    (size_t)max_n * sizeof(ModParamsGpu), cudaHostAllocDefault));
     CUDA_CHECK(cudaHostAlloc(&h_out,   (size_t)max_n * n_out * sizeof(float), cudaHostAllocDefault));
     CUDA_CHECK(cudaHostAlloc(&h_ep,    (size_t)max_n * sizeof(float), cudaHostAllocDefault));
 
     uint8_t *d_ctrl, *d_ad, *d_sr, *d_cut, *d_res, *d_fmode, *d_flags;
     uint16_t *d_freq, *d_pw;
-    float *d_rm, *d_out, *d_ep;
+    float *d_out, *d_ep;
+    ModParamsGpu *d_rm;
 
     CUDA_CHECK(cudaMalloc(&d_ctrl,  (size_t)max_n * max_frames));
     CUDA_CHECK(cudaMalloc(&d_freq,  (size_t)max_n * max_frames * sizeof(uint16_t)));
@@ -422,7 +428,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
     CUDA_CHECK(cudaMalloc(&d_res,   (size_t)max_n * max_frames));
     CUDA_CHECK(cudaMalloc(&d_fmode, (size_t)max_n * max_frames));
     CUDA_CHECK(cudaMalloc(&d_flags, (size_t)max_n));
-    CUDA_CHECK(cudaMalloc(&d_rm,    (size_t)max_n * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_rm,    (size_t)max_n * sizeof(ModParamsGpu)));
     CUDA_CHECK(cudaMalloc(&d_out,   (size_t)max_n * n_out * sizeof(float)));
     CUDA_CHECK(cudaMalloc(&d_ep,    (size_t)max_n * sizeof(float)));
 
@@ -444,7 +450,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
             // Force all filtered for realistic full-pipeline load, clear trim_f0/peak_norm overhead variance
             fl = RESID_FLAG_VOICE_FILTERED | (use_6581 ? RESID_FLAG_IS_6581 : 0u);
             h_flags[n] = fl;
-            h_rm[n] = rm;
+            h_rm[n] = ModParamsGpu{ rm, 0.0f, 0u, { 0u, 0u, 0u } };
         }
     };
 
@@ -482,7 +488,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
                 CUDA_CHECK(cudaMemcpyAsync(d_res,   h_res,   (size_t)N * max_frames, cudaMemcpyHostToDevice));
                 CUDA_CHECK(cudaMemcpyAsync(d_fmode, h_fmode, (size_t)N * max_frames, cudaMemcpyHostToDevice));
                 CUDA_CHECK(cudaMemcpyAsync(d_flags, h_flags, (size_t)N, cudaMemcpyHostToDevice));
-                CUDA_CHECK(cudaMemcpyAsync(d_rm,    h_rm,    (size_t)N * sizeof(float), cudaMemcpyHostToDevice));
+                CUDA_CHECK(cudaMemcpyAsync(d_rm,    h_rm,    (size_t)N * sizeof(ModParamsGpu), cudaMemcpyHostToDevice));
             };
 
             auto launch_kernel = [&]() {
@@ -558,7 +564,8 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
         const int sat_max_n = 8192;
         uint8_t *s_ctrl, *s_ad, *s_sr, *s_cut, *s_res, *s_fmode, *s_flags;
         uint16_t *s_freq, *s_pw;
-        float *s_rm, *s_out, *s_ep;
+        float *s_out, *s_ep;
+        ModParamsGpu *s_rm;
         CUDA_CHECK(cudaMalloc(&s_ctrl,  (size_t)sat_max_n * max_frames));
         CUDA_CHECK(cudaMalloc(&s_freq,  (size_t)sat_max_n * max_frames * sizeof(uint16_t)));
         CUDA_CHECK(cudaMalloc(&s_pw,    (size_t)sat_max_n * max_frames * sizeof(uint16_t)));
@@ -568,7 +575,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
         CUDA_CHECK(cudaMalloc(&s_res,   (size_t)sat_max_n * max_frames));
         CUDA_CHECK(cudaMalloc(&s_fmode, (size_t)sat_max_n * max_frames));
         CUDA_CHECK(cudaMalloc(&s_flags, (size_t)sat_max_n));
-        CUDA_CHECK(cudaMalloc(&s_rm,    (size_t)sat_max_n * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(&s_rm,    (size_t)sat_max_n * sizeof(ModParamsGpu)));
         CUDA_CHECK(cudaMalloc(&s_out,   (size_t)sat_max_n * n_out * sizeof(float)));
         CUDA_CHECK(cudaMalloc(&s_ep,    (size_t)sat_max_n * sizeof(float)));
         populate_workload(false);
@@ -582,7 +589,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
             CUDA_CHECK(cudaMemcpy(s_res   + (size_t)off * max_frames, h_res,   (size_t)max_n * max_frames, cudaMemcpyHostToDevice));
             CUDA_CHECK(cudaMemcpy(s_fmode + (size_t)off * max_frames, h_fmode, (size_t)max_n * max_frames, cudaMemcpyHostToDevice));
             CUDA_CHECK(cudaMemcpy(s_flags + off, h_flags, (size_t)max_n, cudaMemcpyHostToDevice));
-            CUDA_CHECK(cudaMemcpy(s_rm    + off, h_rm,    (size_t)max_n * sizeof(float), cudaMemcpyHostToDevice));
+            CUDA_CHECK(cudaMemcpy(s_rm    + off, h_rm,    (size_t)max_n * sizeof(ModParamsGpu), cudaMemcpyHostToDevice));
         }
         for (int N : sat_sizes) {
             int bdim = 32;
@@ -626,7 +633,7 @@ static void run_gpu_benchmarks(const ChipTablesGpu* d_t8580, const ChipTablesGpu
         CUDA_CHECK(cudaMemcpy(d_ad,    h_ad,    max_frames, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_sr,    h_sr,    max_frames, cudaMemcpyHostToDevice));
         CUDA_CHECK(cudaMemcpy(d_flags, h_flags, 1, cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(d_rm,    h_rm,    sizeof(float), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(d_rm,    h_rm,    sizeof(ModParamsGpu), cudaMemcpyHostToDevice));
         resid_fp_render_dry_batch<<<1, 1>>>(
             d_t8580, d_t6581, d_ctrl, d_freq, d_pw, d_ad, d_sr, d_flags, d_rm, nullptr,
             d_dry, nullptr, 1, max_frames, spf * 4, n_dry, sr_hz * 4, n_dry, 1

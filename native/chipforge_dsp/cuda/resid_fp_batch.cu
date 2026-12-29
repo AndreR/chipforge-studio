@@ -729,6 +729,18 @@ struct ButterworthStateDev {
 // Dry Voice Step Helper (1-Voice + Modulator, Zero-FP64 Bresenham & Zero-Load 8580)
 // ============================================================================
 
+__device__ __forceinline__ float eval_mod_ratio(const ModParamsGpu& mp, int32_t frame_idx) {
+    const float rm_start = (mp.ring_mod_ratio > 0.01f) ? mp.ring_mod_ratio : 1.0f;
+    if (mp.mod_sweep_ticks == 0u || !(mp.mod_ratio_end > 0.01f) || frame_idx <= 0) {
+        return rm_start;
+    }
+    if (frame_idx >= (int32_t)mp.mod_sweep_ticks) {
+        return mp.mod_ratio_end;
+    }
+    const float t = (float)frame_idx / (float)mp.mod_sweep_ticks;
+    return rm_start + (mp.mod_ratio_end - rm_start) * t;
+}
+
 struct DryVoiceDev {
     WaveformGeneratorDev wave;
     EnvelopeGeneratorDev env;
@@ -1088,7 +1100,7 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
     const uint8_t* __restrict__ frames_res,
     const uint8_t* __restrict__ frames_fmode,
     const uint8_t* __restrict__ note_flags,
-    const float* __restrict__ ring_mod_ratio,
+    const ModParamsGpu* __restrict__ mod_params,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
@@ -1165,7 +1177,7 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
     const int32_t n_dry_samples = n_out_samples * os;
 
     DryVoiceDev voice;
-    voice.init(synth_sr, ring_mod_ratio[note_idx], need_mod, last_noise_frame >= 0);
+    voice.init(synth_sr, mod_params[note_idx].ring_mod_ratio, need_mod, last_noise_frame >= 0);
 
     FilterDev filter;
     filter.init(is_6581);
@@ -1225,6 +1237,9 @@ __device__ __forceinline__ void resid_fp_render_fused_impl(
             float dry_next = dry_curr;
             if (next_i < n_dry_samples) {
                 if (next_i == i_end && (f + 1) < n_frames) {
+                    if (need_mod) {
+                        voice.rm_ratio = eval_mod_ratio(mod_params[note_idx], f + 1);
+                    }
                     voice.write_frame_regs<CHIP_MODE>(
                         n_ctrl[f + 1], n_freq[f + 1], n_pw[f + 1], n_ad[f + 1], n_sr[f + 1], tables
                     );
@@ -1369,7 +1384,7 @@ extern "C" __global__ void resid_fp_render_fused_batch(
     const uint8_t* __restrict__ frames_res,
     const uint8_t* __restrict__ frames_fmode,
     const uint8_t* __restrict__ note_flags,
-    const float* __restrict__ ring_mod_ratio,
+    const ModParamsGpu* __restrict__ mod_params,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
@@ -1386,7 +1401,7 @@ extern "C" __global__ void resid_fp_render_fused_batch(
     resid_fp_render_fused_impl<0, 0>(
         tables_8580, tables_6581,
         frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
-        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out, raw_peak_out,
+        note_flags, mod_params, note_n_frames, out_samples, env_peak_out, raw_peak_out,
         batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, aa_decimation,
         out_note_stride, out_sample_stride
     );
@@ -1405,7 +1420,7 @@ extern "C" __global__ void resid_fp_render_fused_8580_aa(
     const uint8_t* __restrict__ frames_res,
     const uint8_t* __restrict__ frames_fmode,
     const uint8_t* __restrict__ note_flags,
-    const float* __restrict__ ring_mod_ratio,
+    const ModParamsGpu* __restrict__ mod_params,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
@@ -1422,7 +1437,7 @@ extern "C" __global__ void resid_fp_render_fused_8580_aa(
     resid_fp_render_fused_impl<1, 1>(
         tables_8580, tables_6581,
         frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
-        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out, raw_peak_out,
+        note_flags, mod_params, note_n_frames, out_samples, env_peak_out, raw_peak_out,
         batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, aa_decimation,
         out_note_stride, out_sample_stride
     );
@@ -1441,7 +1456,7 @@ extern "C" __global__ void resid_fp_render_fused_6581_aa(
     const uint8_t* __restrict__ frames_res,
     const uint8_t* __restrict__ frames_fmode,
     const uint8_t* __restrict__ note_flags,
-    const float* __restrict__ ring_mod_ratio,
+    const ModParamsGpu* __restrict__ mod_params,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
@@ -1458,7 +1473,7 @@ extern "C" __global__ void resid_fp_render_fused_6581_aa(
     resid_fp_render_fused_impl<2, 1>(
         tables_8580, tables_6581,
         frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
-        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out, raw_peak_out,
+        note_flags, mod_params, note_n_frames, out_samples, env_peak_out, raw_peak_out,
         batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, aa_decimation,
         out_note_stride, out_sample_stride
     );
@@ -1477,7 +1492,7 @@ extern "C" __global__ __launch_bounds__(128, 5) void resid_fp_render_fused_8580_
     const uint8_t* __restrict__ frames_res,
     const uint8_t* __restrict__ frames_fmode,
     const uint8_t* __restrict__ note_flags,
-    const float* __restrict__ ring_mod_ratio,
+    const ModParamsGpu* __restrict__ mod_params,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
@@ -1494,7 +1509,7 @@ extern "C" __global__ __launch_bounds__(128, 5) void resid_fp_render_fused_8580_
     resid_fp_render_fused_impl<1, 2>(
         tables_8580, tables_6581,
         frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
-        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out, raw_peak_out,
+        note_flags, mod_params, note_n_frames, out_samples, env_peak_out, raw_peak_out,
         batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, 0,
         out_note_stride, out_sample_stride
     );
@@ -1513,7 +1528,7 @@ extern "C" __global__ void resid_fp_render_fused_6581_1x(
     const uint8_t* __restrict__ frames_res,
     const uint8_t* __restrict__ frames_fmode,
     const uint8_t* __restrict__ note_flags,
-    const float* __restrict__ ring_mod_ratio,
+    const ModParamsGpu* __restrict__ mod_params,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ out_samples,
     float* __restrict__ env_peak_out,
@@ -1530,7 +1545,7 @@ extern "C" __global__ void resid_fp_render_fused_6581_1x(
     resid_fp_render_fused_impl<2, 0>(
         tables_8580, tables_6581,
         frames_ctrl, frames_freq, frames_pw, frames_ad, frames_sr, frames_cut, frames_res, frames_fmode,
-        note_flags, ring_mod_ratio, note_n_frames, out_samples, env_peak_out, raw_peak_out,
+        note_flags, mod_params, note_n_frames, out_samples, env_peak_out, raw_peak_out,
         batch_size, max_frames, samples_per_frame, n_out_samples, sample_rate, 0,
         out_note_stride, out_sample_stride
     );
@@ -1549,7 +1564,7 @@ extern "C" __global__ void resid_fp_render_dry_batch(
     const uint8_t* __restrict__ frames_ad,
     const uint8_t* __restrict__ frames_sr,
     const uint8_t* __restrict__ note_flags,
-    const float* __restrict__ ring_mod_ratio,
+    const ModParamsGpu* __restrict__ mod_params,
     const int32_t* __restrict__ note_n_frames,
     float* __restrict__ dry_out,
     float* __restrict__ env_peak_out,
@@ -1587,14 +1602,18 @@ extern "C" __global__ void resid_fp_render_dry_batch(
         if ((c & 0x80u) != 0u) has_noise = true;
     }
 
+    const ModParamsGpu mp = mod_params[note_idx];
     DryVoiceDev voice;
-    voice.init(synth_sr, ring_mod_ratio[note_idx], need_mod, has_noise);
+    voice.init(synth_sr, mp.ring_mod_ratio, need_mod, has_noise);
 
     float env_peak_raw = 0.0f;
     float* dst = dry_out + (size_t)note_idx * (size_t)dry_note_stride;
 
     int32_t idx = 0;
     for (int32_t f = 0; f < n_frames; ++f) {
+        if (need_mod) {
+            voice.rm_ratio = eval_mod_ratio(mp, f);
+        }
         voice.write_frame_regs<0>(n_ctrl[f], n_freq[f], n_pw[f], n_ad[f], n_sr[f], tables);
         int32_t n_end = idx + spf_dry;
         if (n_end > n_dry_samples) n_end = n_dry_samples;

@@ -651,7 +651,8 @@ impl CudaResidEngine {
             hs.ad.resize_pinned(&self.api, total_frames, 0);
             hs.sr.resize_pinned(&self.api, total_frames, 0);
             hs.flags.resize_pinned(&self.api, batch_size, 0);
-            hs.rm.resize_pinned(&self.api, batch_size, 1.0);
+            hs.mod_params
+                .resize_pinned(&self.api, batch_size, ModParamsGpu::default());
             hs.n_frames.resize_pinned(&self.api, batch_size, max_frames as i32);
             for (i, job) in jobs.iter().enumerate() {
                 let base = i * max_frames;
@@ -662,7 +663,12 @@ impl CudaResidEngine {
                 pack_slice_padded(&mut hs.ad[base..end], &job.frame_ad, 0);
                 pack_slice_padded(&mut hs.sr[base..end], &job.frame_sr, 0);
                 hs.flags[i] = if cfg.is_6581 { RESID_FLAG_IS_6581 } else { 0 };
-                hs.rm[i] = job.ring_mod_ratio;
+                hs.mod_params[i] = ModParamsGpu {
+                    ring_mod_ratio: job.ring_mod_ratio,
+                    mod_ratio_end: job.mod_ratio_end,
+                    mod_sweep_ticks: job.mod_sweep_ticks,
+                    _pad: [0; 3],
+                };
                 hs.n_frames[i] = job.frame_ctrl.len().max(1).min(max_frames) as i32;
             }
         }
@@ -673,7 +679,10 @@ impl CudaResidEngine {
         let d_ad = slot.dev_scratch.ad.ensure(&self.api, total_frames)?;
         let d_sr = slot.dev_scratch.sr.ensure(&self.api, total_frames)?;
         let d_flags = slot.dev_scratch.flags.ensure(&self.api, batch_size)?;
-        let d_rm = slot.dev_scratch.rm.ensure(&self.api, batch_size * 4)?;
+        let d_mod_params = slot.dev_scratch.mod_params.ensure(
+            &self.api,
+            batch_size * std::mem::size_of::<ModParamsGpu>(),
+        )?;
         let d_n_frames = slot.dev_scratch.n_frames.ensure(&self.api, batch_size * 4)?;
 
         let dry_bytes = total_dry * std::mem::size_of::<f32>();
@@ -699,7 +708,13 @@ impl CudaResidEngine {
             self.htod_async(d_ad, hs.ad.as_ptr() as *const c_void, total_frames, stream, "htod(ad)")?;
             self.htod_async(d_sr, hs.sr.as_ptr() as *const c_void, total_frames, stream, "htod(sr)")?;
             self.htod_async(d_flags, hs.flags.as_ptr() as *const c_void, batch_size, stream, "htod(flags)")?;
-            self.htod_async(d_rm, hs.rm.as_ptr() as *const c_void, batch_size * 4, stream, "htod(rm)")?;
+            self.htod_async(
+                d_mod_params,
+                hs.mod_params.as_ptr() as *const c_void,
+                batch_size * std::mem::size_of::<ModParamsGpu>(),
+                stream,
+                "htod(mod_params)",
+            )?;
             self.htod_async(d_n_frames, hs.n_frames.as_ptr() as *const c_void, batch_size * 4, stream, "htod(n_frames)")?;
 
             let mut arg_t8580 = self.d_tables_8580;
@@ -710,7 +725,7 @@ impl CudaResidEngine {
             let mut arg_ad = d_ad;
             let mut arg_sr = d_sr;
             let mut arg_flags = d_flags;
-            let mut arg_rm = d_rm;
+            let mut arg_mod_params = d_mod_params;
             let mut arg_nf = d_n_frames;
             let mut arg_dry = d_dry;
             let mut arg_ep = d_ep;
@@ -731,7 +746,7 @@ impl CudaResidEngine {
                 (&mut arg_ad) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_sr) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_flags) as *mut CUdeviceptr as *mut c_void,
-                (&mut arg_rm) as *mut CUdeviceptr as *mut c_void,
+                (&mut arg_mod_params) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_nf) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_dry) as *mut CUdeviceptr as *mut c_void,
                 (&mut arg_ep) as *mut CUdeviceptr as *mut c_void,

@@ -243,6 +243,8 @@ fn main() -> Result<(), String> {
                 voice_is_filtered: fm != 0,
                 trim_test_f0: false,
                 ring_mod_ratio: 1.0,
+                mod_ratio_end: 0.0,
+                mod_sweep_ticks: 0,
             });
             pitches.push(pitch);
             gates.push(Some((gate_end as f64) * 0.020));
