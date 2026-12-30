@@ -285,7 +285,6 @@ export function createLibraryController(deps) {
     badgeHvsc: document.getElementById("lib-badge-hvsc"),
     search: document.getElementById("lib-search"),
     searchClear: document.getElementById("lib-search-clear"),
-    filters: Array.from(document.querySelectorAll(".lib-filter")),
     localBar: document.getElementById("lib-local-bar"),
     localName: document.getElementById("lib-local-name"),
     btnLocalPick: document.getElementById("lib-btn-local-pick"),
@@ -295,7 +294,7 @@ export function createLibraryController(deps) {
     hvscBar: document.getElementById("lib-hvsc-bar"),
     hvscStatus: document.getElementById("lib-hvsc-status"),
     toolbar: document.getElementById("lib-toolbar"),
-    filtersWrap: document.getElementById("lib-filters"),
+    multiFilter: document.getElementById("lib-filter-multi"),
     breadcrumbs: document.getElementById("lib-breadcrumbs"),
     btnHvscRefresh: document.getElementById("lib-btn-hvsc-refresh"),
     btnHvscClear: document.getElementById("lib-btn-hvsc-clear"),
@@ -315,12 +314,15 @@ export function createLibraryController(deps) {
 
   if (dom.disclaimerLink) dom.disclaimerLink.href = HVSC_DISCLAIMER_URL;
 
+  const mobileMq = window.matchMedia ? window.matchMedia("(max-width: 720px)") : null;
+  const isMobileLayout = () => Boolean(mobileMq?.matches);
+
   const state = {
     db: null,
     open: false,
     activeTab: "builtin", // "builtin" | "local" | "hvsc"
     query: "",
-    category: "ALL", // "ALL" | "MUSICIANS" | "GAMES" | "DEMOS" | "MULTI"
+    multiOnly: false,
     dirPrefix: "",
     busy: false,
     builtinEntries: demos.map((d) => ({
@@ -438,16 +440,14 @@ export function createLibraryController(deps) {
     const showTree = tab !== "builtin" && !isEmptyHvsc && !isEmptyLocal;
 
     if (dom.toolbar) dom.toolbar.hidden = !showToolbar;
-    if (dom.filtersWrap) dom.filtersWrap.hidden = tab === "builtin";
+    if (dom.multiFilter) {
+      dom.multiFilter.hidden = tab === "builtin";
+      dom.multiFilter.classList.toggle("active", state.multiOnly);
+      dom.multiFilter.setAttribute("aria-pressed", String(state.multiOnly));
+    }
     if (dom.breadcrumbs) dom.breadcrumbs.hidden = tab === "builtin" || isEmptyHvsc || isEmptyLocal;
     if (dom.body) dom.body.hidden = isEmptyHvsc;
     if (dom.tree) dom.tree.hidden = !showTree;
-
-    for (const b of dom.filters) {
-      const on = b.dataset.libCat === state.category;
-      b.classList.toggle("active", on);
-      b.setAttribute("aria-pressed", String(on));
-    }
   }
 
   function activeEntries() {
@@ -475,7 +475,6 @@ export function createLibraryController(deps) {
       btn.type = "button";
       btn.onclick = () => {
         state.dirPrefix = prefix;
-        syncCategoryFromPrefix();
         updateHeaderBars();
         applyFilters();
       };
@@ -491,16 +490,6 @@ export function createLibraryController(deps) {
         ? formatComposerName(parts[i])
         : parts[i].replace(/_/g, " ");
       addCrumb(lbl, acc, i === parts.length - 1);
-    }
-  }
-
-  function syncCategoryFromPrefix() {
-    if (state.category === "MULTI") return;
-    const top = state.dirPrefix ? state.dirPrefix.split("/")[0].toUpperCase() : "";
-    if (top === "MUSICIANS" || top === "GAMES" || top === "DEMOS") {
-      state.category = top;
-    } else {
-      state.category = "ALL";
     }
   }
 
@@ -541,18 +530,13 @@ export function createLibraryController(deps) {
     const src = activeEntries();
     const q = state.query.trim().toLowerCase();
     const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
-    const cat = state.category;
     const prefix = state.dirPrefix;
     const prefixLower = prefix ? `${prefix.toLowerCase()}/` : "";
     const out = [];
 
     for (let i = 0; i < src.length; i++) {
       const item = src[i];
-      if (cat === "MULTI") {
-        if (!item.isMultiSid) continue;
-      } else if (cat !== "ALL") {
-        if (item.category !== cat) continue;
-      }
+      if (state.multiOnly && !item.isMultiSid) continue;
       if (prefixLower) {
         const rp = item.relPath.toLowerCase();
         if (!rp.startsWith(prefixLower) && rp !== prefix.toLowerCase()) continue;
@@ -572,16 +556,14 @@ export function createLibraryController(deps) {
 
     state.filtered = out;
 
-    // Build structured display rows:
+    // Master-detail separation (zero duplication):
     // - Built-in: plain list of the 2 demo tracks
-    // - Search or Multi-SID filter: grouped by composer/folder with section headers
-    // - Browse mode (no query): child folders first, then direct files under a single header
+    // - Desktop (>720px): left tree = folders only; right pane = tracks ONLY (grouped by composer/folder)
+    // - Mobile (<=720px, no tree pane): drill-down folder rows when browsing without search/Multi-SID filter
     let rows = [];
     if (state.activeTab === "builtin") {
       rows = out.map((entry) => ({ kind: "track", entry, hideSub: false }));
-    } else if (tokens.length > 0 || cat === "MULTI") {
-      rows = buildGroupedRows(out, true);
-    } else {
+    } else if (isMobileLayout() && tokens.length === 0 && !state.multiOnly) {
       const depth = prefix ? prefix.split("/").length : 0;
       const folderCounts = new Map();
       const directFiles = [];
@@ -612,17 +594,13 @@ export function createLibraryController(deps) {
         const headLabel = prefix
           ? formatFolderLabel(prefix.split("/").pop(), prefix.split("/").slice(0, -1).join("/"))
           : "Tracks";
-        rows.push({
-          kind: "header",
-          label: headLabel,
-          sub: prefix,
-          count: directFiles.length,
-          dir: ""
-        });
+        rows.push({ kind: "header", label: headLabel, sub: prefix, count: directFiles.length, dir: "" });
         for (let i = 0; i < directFiles.length; i++) {
           rows.push({ kind: "track", entry: directFiles[i], hideSub: true });
         }
       }
+    } else {
+      rows = buildGroupedRows(out, true);
     }
 
     state.displayRows = rows;
@@ -685,7 +663,6 @@ export function createLibraryController(deps) {
       }
       btn.onclick = () => {
         state.dirPrefix = prefix;
-        syncCategoryFromPrefix();
         updateHeaderBars();
         applyFilters();
       };
@@ -730,7 +707,6 @@ export function createLibraryController(deps) {
     btn.appendChild(buildEl("span", "lib-folder-chev", "›"));
     btn.onclick = () => {
       state.dirPrefix = rowData.prefix;
-      syncCategoryFromPrefix();
       updateHeaderBars();
       applyFilters();
     };
@@ -748,7 +724,6 @@ export function createLibraryController(deps) {
         state.query = "";
         if (dom.search) dom.search.value = "";
         if (dom.searchClear) dom.searchClear.hidden = true;
-        syncCategoryFromPrefix();
         updateHeaderBars();
         applyFilters();
       };
@@ -1304,19 +1279,14 @@ export function createLibraryController(deps) {
   for (const btn of dom.tabs) {
     btn.addEventListener("click", () => switchTab(btn.dataset.libTab));
   }
-  for (const btn of dom.filters) {
-    btn.addEventListener("click", () => {
-      const cat = btn.dataset.libCat || "ALL";
-      state.category = cat;
-      if (cat === "ALL") {
-        state.dirPrefix = "";
-      } else if (cat === "MUSICIANS" || cat === "GAMES" || cat === "DEMOS") {
-        state.dirPrefix = cat;
-      }
-      updateHeaderBars();
-      applyFilters();
-    });
-  }
+  dom.multiFilter?.addEventListener("click", () => {
+    state.multiOnly = !state.multiOnly;
+    updateHeaderBars();
+    applyFilters();
+  });
+  mobileMq?.addEventListener?.("change", () => {
+    if (state.open) applyFilters();
+  });
   dom.search?.addEventListener("input", () => {
     const val = dom.search.value;
     if (dom.searchClear) dom.searchClear.hidden = !val;

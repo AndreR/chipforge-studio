@@ -299,17 +299,13 @@
     </div>
 
     <div class="lib-toolbar" id="lib-toolbar">
-      <div class="lib-search-wrap">
-        <svg class="ico lib-search-ico"><use href="#i-search"/></svg>
-        <input id="lib-search" class="lib-search" type="search" placeholder="Search composer, title, path…" autocomplete="off" spellcheck="false" aria-label="Search songs">
-        <button id="lib-search-clear" class="lib-search-clear" type="button" aria-label="Clear search" hidden><svg class="ico"><use href="#i-close"/></svg></button>
-      </div>
-      <div class="lib-filters" id="lib-filters" role="group" aria-label="Category filter">
-        <button class="chip lib-filter active" type="button" data-lib-cat="ALL" aria-pressed="true">All</button>
-        <button class="chip lib-filter" type="button" data-lib-cat="MUSICIANS" aria-pressed="false">MUSICIANS</button>
-        <button class="chip lib-filter" type="button" data-lib-cat="GAMES" aria-pressed="false">GAMES</button>
-        <button class="chip lib-filter" type="button" data-lib-cat="DEMOS" aria-pressed="false">DEMOS</button>
-        <button class="chip lib-filter" type="button" data-lib-cat="MULTI" aria-pressed="false">Multi-SID</button>
+      <div class="lib-toolbar-row">
+        <div class="lib-search-wrap">
+          <svg class="ico lib-search-ico"><use href="#i-search"/></svg>
+          <input id="lib-search" class="lib-search" type="search" placeholder="Search composer, title, path…" autocomplete="off" spellcheck="false" aria-label="Search songs">
+          <button id="lib-search-clear" class="lib-search-clear" type="button" aria-label="Clear search" hidden><svg class="ico"><use href="#i-close"/></svg></button>
+        </div>
+        <button class="chip lib-filter" id="lib-filter-multi" type="button" data-lib-cat="MULTI" aria-pressed="false" title="Show only Multi-SID (_2SID–_15SID) tunes">Multi-SID</button>
       </div>
     </div>
 
