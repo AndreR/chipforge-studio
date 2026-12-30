@@ -12,8 +12,7 @@ const HVSC_SONGLENGTHS_URL = "https://www.hvsc.c64.org/download/C64Music/DOCUMEN
 const HVSC_DISCLAIMER_URL = "https://www.hvsc.c64.org/download/C64Music/DOCUMENTS/Disclaimer.txt";
 const LRU_MAX_ENTRIES = 64;
 const LRU_MAX_BYTES = 2 * 1024 * 1024;
-const ROW_HEIGHT = 38;
-const OVERSCAN = 8;
+const MAX_PAGE_TRACKS = 250;
 const SONG_EXT_RE = /\.(sng|sid|psid|rsid)$/i;
 const HVSC_EXT_RE = /\.(sid|psid|rsid)$/i;
 const MULTI_SID_RE = /_([2-9]|1[0-5])SID\b/i;
@@ -356,11 +355,10 @@ export function createLibraryController(deps) {
     // Online HVSC state
     hvscEntries: [],
     hvscMeta: null, // { fetchedAt, etag, lastModified, entryCount }
-    // Filtered & virtualized state
+    // Filtered & paginated state
     filtered: [],
     displayRows: [],
-    renderStart: -1,
-    renderEnd: -1,
+    trackLimit: MAX_PAGE_TRACKS,
     searchTimer: 0,
     prevFocus: null
   };
@@ -475,6 +473,7 @@ export function createLibraryController(deps) {
       btn.type = "button";
       btn.onclick = () => {
         state.dirPrefix = prefix;
+        state.trackLimit = MAX_PAGE_TRACKS;
         updateHeaderBars();
         applyFilters();
       };
@@ -556,14 +555,18 @@ export function createLibraryController(deps) {
 
     state.filtered = out;
 
-    // Master-detail separation (zero duplication):
-    // - Built-in: plain list of the 2 demo tracks
-    // - Desktop (>720px): left tree = folders only; right pane = tracks ONLY (grouped by composer/folder)
-    // - Mobile (<=720px, no tree pane): drill-down folder rows when browsing without search/Multi-SID filter
+    // Build clean, bounded display rows (no 2.6M px virtual scroll / no duplicated folders):
+    // - Built-in: plain list of demo tracks
+    // - Mobile (<=720px) browsing without search/Multi-SID: drill-down folder rows + direct files
+    // - Desktop (>720px) browsing without search/Multi-SID:
+    //     * direct files in the selected folder (if any), OR
+    //     * a calm summary/quick-jump card when the folder only contains subfolders
+    // - Search or Multi-SID filter: grouped by composer/folder, paginated in chunks of MAX_PAGE_TRACKS
     let rows = [];
+    const hasFilter = tokens.length > 0 || state.multiOnly;
     if (state.activeTab === "builtin") {
       rows = out.map((entry) => ({ kind: "track", entry, hideSub: false }));
-    } else if (isMobileLayout() && tokens.length === 0 && !state.multiOnly) {
+    } else if (!hasFilter) {
       const depth = prefix ? prefix.split("/").length : 0;
       const folderCounts = new Map();
       const directFiles = [];
@@ -576,40 +579,55 @@ export function createLibraryController(deps) {
           directFiles.push(out[i]);
         }
       }
-      const sortedFolders = Array.from(folderCounts.entries()).sort((a, b) =>
-        a[0].localeCompare(b[0], undefined, { numeric: true })
-      );
-      for (let i = 0; i < sortedFolders.length; i++) {
-        const [name, cnt] = sortedFolders[i];
-        const nextPrefix = prefix ? `${prefix}/${name}` : name;
-        rows.push({
-          kind: "folder",
-          name,
-          label: formatFolderLabel(name, prefix),
-          prefix: nextPrefix,
-          count: cnt
-        });
+      if (isMobileLayout()) {
+        const sortedFolders = Array.from(folderCounts.entries()).sort((a, b) =>
+          a[0].localeCompare(b[0], undefined, { numeric: true })
+        );
+        for (let i = 0; i < sortedFolders.length; i++) {
+          const [name, cnt] = sortedFolders[i];
+          const nextPrefix = prefix ? `${prefix}/${name}` : name;
+          rows.push({
+            kind: "folder",
+            name,
+            label: formatFolderLabel(name, prefix),
+            prefix: nextPrefix,
+            count: cnt
+          });
+        }
       }
       if (directFiles.length) {
         const headLabel = prefix
           ? formatFolderLabel(prefix.split("/").pop(), prefix.split("/").slice(0, -1).join("/"))
           : "Tracks";
+        const visibleDirect = directFiles.slice(0, state.trackLimit);
         rows.push({ kind: "header", label: headLabel, sub: prefix, count: directFiles.length, dir: "" });
-        for (let i = 0; i < directFiles.length; i++) {
-          rows.push({ kind: "track", entry: directFiles[i], hideSub: true });
+        for (let i = 0; i < visibleDirect.length; i++) {
+          rows.push({ kind: "track", entry: visibleDirect[i], hideSub: true });
         }
+        if (directFiles.length > visibleDirect.length) {
+          rows.push({ kind: "more", remaining: directFiles.length - visibleDirect.length });
+        }
+      } else if (!isMobileLayout() && out.length > 0) {
+        rows.push({
+          kind: "guide",
+          folderCount: folderCounts.size,
+          trackCount: out.length,
+          label: prefix ? formatFolderLabel(prefix.split("/").pop(), prefix.split("/").slice(0, -1).join("/")) : "Library"
+        });
       }
     } else {
-      rows = buildGroupedRows(out, true);
+      const visible = out.slice(0, state.trackLimit);
+      rows = buildGroupedRows(visible, true);
+      if (out.length > visible.length) {
+        rows.push({ kind: "more", remaining: out.length - visible.length });
+      }
     }
 
     state.displayRows = rows;
-    state.renderStart = -1;
-    state.renderEnd = -1;
     renderBreadcrumbs();
     renderTree(src);
     if (dom.listWrap) dom.listWrap.scrollTop = 0;
-    renderVirtualList(true);
+    renderList();
     updateFooter();
   }
 
@@ -663,6 +681,7 @@ export function createLibraryController(deps) {
       }
       btn.onclick = () => {
         state.dirPrefix = prefix;
+        state.trackLimit = MAX_PAGE_TRACKS;
         updateHeaderBars();
         applyFilters();
       };
@@ -707,6 +726,7 @@ export function createLibraryController(deps) {
     btn.appendChild(buildEl("span", "lib-folder-chev", "›"));
     btn.onclick = () => {
       state.dirPrefix = rowData.prefix;
+      state.trackLimit = MAX_PAGE_TRACKS;
       updateHeaderBars();
       applyFilters();
     };
@@ -722,6 +742,7 @@ export function createLibraryController(deps) {
       head.onclick = () => {
         state.dirPrefix = rowData.dir;
         state.query = "";
+        state.trackLimit = MAX_PAGE_TRACKS;
         if (dom.search) dom.search.value = "";
         if (dom.searchClear) dom.searchClear.hidden = true;
         updateHeaderBars();
@@ -796,8 +817,60 @@ export function createLibraryController(deps) {
     return row;
   }
 
-  function renderVirtualList(force = false) {
+  function makeGuideCard(rowData) {
+    const card = buildEl("div", "lib-guide");
+    card.appendChild(buildEl("div", "lib-guide-title", rowData.label));
+    card.appendChild(
+      buildEl(
+        "div",
+        "lib-guide-sub",
+        `${rowData.trackCount.toLocaleString()} tracks in ${rowData.folderCount.toLocaleString()} subfolders — pick a folder on the left or search above.`
+      )
+    );
+    if (!state.dirPrefix && state.activeTab === "hvsc") {
+      const quick = buildEl("div", "lib-guide-chips");
+      for (const term of ["Hubbard", "Galway", "Tel", "Huelsbeck", "Daglish"]) {
+        const chip = buildEl("button", "chip", term);
+        chip.type = "button";
+        chip.onclick = () => {
+          state.query = term;
+          state.trackLimit = MAX_PAGE_TRACKS;
+          if (dom.search) dom.search.value = term;
+          if (dom.searchClear) dom.searchClear.hidden = false;
+          applyFilters();
+        };
+        quick.appendChild(chip);
+      }
+      card.appendChild(quick);
+    }
+    return card;
+  }
+
+  function makeMoreButton(remaining) {
+    const step = Math.min(MAX_PAGE_TRACKS, remaining);
+    const btn = buildEl(
+      "button",
+      "lib-more-btn",
+      `Show ${step.toLocaleString()} more (${remaining.toLocaleString()} remaining)`
+    );
+    btn.type = "button";
+    btn.onclick = () => {
+      const prevTop = dom.listWrap ? dom.listWrap.scrollTop : 0;
+      state.trackLimit += MAX_PAGE_TRACKS;
+      applyFiltersKeepingScroll(prevTop);
+    };
+    return btn;
+  }
+
+  function applyFiltersKeepingScroll(scrollTop) {
+    applyFilters();
+    if (dom.listWrap) dom.listWrap.scrollTop = scrollTop;
+  }
+
+  function renderList() {
     if (!dom.listWrap || !dom.listViewport || !dom.listSpacerTop || !dom.listSpacerBot) return;
+    dom.listSpacerTop.style.height = "0px";
+    dom.listSpacerBot.style.height = "0px";
     const total = state.displayRows.length;
     if (dom.emptyMsg) {
       dom.emptyMsg.hidden = total > 0 || (state.activeTab === "hvsc" && !state.hvscEntries.length);
@@ -812,30 +885,17 @@ export function createLibraryController(deps) {
       }
     }
     if (!total) {
-      dom.listSpacerTop.style.height = "0px";
-      dom.listSpacerBot.style.height = "0px";
       dom.listViewport.textContent = "";
-      state.renderStart = 0;
-      state.renderEnd = 0;
       return;
     }
 
-    const viewH = dom.listWrap.clientHeight || 400;
-    const scrollTop = dom.listWrap.scrollTop || 0;
-    const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-    const end = Math.min(total, Math.ceil((scrollTop + viewH) / ROW_HEIGHT) + OVERSCAN);
-    if (!force && start === state.renderStart && end === state.renderEnd) return;
-
-    state.renderStart = start;
-    state.renderEnd = end;
-    dom.listSpacerTop.style.height = `${start * ROW_HEIGHT}px`;
-    dom.listSpacerBot.style.height = `${Math.max(0, (total - end) * ROW_HEIGHT)}px`;
-
     const frag = document.createDocumentFragment();
-    for (let i = start; i < end; i++) {
+    for (let i = 0; i < total; i++) {
       const r = state.displayRows[i];
       if (r.kind === "folder") frag.appendChild(makeFolderRow(r));
       else if (r.kind === "header") frag.appendChild(makeGroupHeaderRow(r));
+      else if (r.kind === "guide") frag.appendChild(makeGuideCard(r));
+      else if (r.kind === "more") frag.appendChild(makeMoreButton(r.remaining));
       else frag.appendChild(makeRowElement(r.entry, r.hideSub));
     }
     dom.listViewport.textContent = "";
@@ -1200,6 +1260,7 @@ export function createLibraryController(deps) {
     if (tab !== "builtin" && tab !== "local" && tab !== "hvsc") return;
     state.activeTab = tab;
     state.dirPrefix = "";
+    state.trackLimit = MAX_PAGE_TRACKS;
     updateHeaderBars();
     applyFilters();
   }
@@ -1281,6 +1342,7 @@ export function createLibraryController(deps) {
   }
   dom.multiFilter?.addEventListener("click", () => {
     state.multiOnly = !state.multiOnly;
+    state.trackLimit = MAX_PAGE_TRACKS;
     updateHeaderBars();
     applyFilters();
   });
@@ -1293,6 +1355,7 @@ export function createLibraryController(deps) {
     if (state.searchTimer) clearTimeout(state.searchTimer);
     state.searchTimer = setTimeout(() => {
       state.query = val;
+      state.trackLimit = MAX_PAGE_TRACKS;
       applyFilters();
     }, 60);
   });
@@ -1300,10 +1363,10 @@ export function createLibraryController(deps) {
     if (dom.search) dom.search.value = "";
     dom.searchClear.hidden = true;
     state.query = "";
+    state.trackLimit = MAX_PAGE_TRACKS;
     applyFilters();
     dom.search?.focus();
   });
-  dom.listWrap?.addEventListener("scroll", () => renderVirtualList(false), { passive: true });
   dom.btnLocalPick?.addEventListener("click", () => pickLocalFolder());
   dom.btnLocalReconnect?.addEventListener("click", () => reconnectLocalFolder());
   dom.btnLocalDisconnect?.addEventListener("click", () => disconnectLocalFolder());
@@ -1315,9 +1378,6 @@ export function createLibraryController(deps) {
   dom.optinBtn?.addEventListener("click", () => loadOnlineHvscIndex(false));
   dom.btnHvscRefresh?.addEventListener("click", () => loadOnlineHvscIndex(true));
   dom.btnHvscClear?.addEventListener("click", () => clearOnlineHvscIndex());
-  window.addEventListener("resize", () => {
-    if (state.open) renderVirtualList(true);
-  });
 
   return {
     init,
