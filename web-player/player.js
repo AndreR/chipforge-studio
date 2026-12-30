@@ -2309,10 +2309,68 @@ function stepTrackOrSubtune(delta) {
 }
 
 // ---------- master volume, playlist & shareable links ----------
-function applyNormGain() {
+const NORM_CACHE_KEY = "cf_norm_cache";
+const NORM_CACHE_MAX = 64;
+const normPendingResolvers = new Map();
+
+function loadNormCache() {
+  try {
+    const raw = localStorage.getItem(NORM_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveNormCache(cache) {
+  try {
+    const keys = Object.keys(cache);
+    if (keys.length > NORM_CACHE_MAX) {
+      for (const k of keys.slice(0, keys.length - NORM_CACHE_MAX)) delete cache[k];
+    }
+    localStorage.setItem(NORM_CACHE_KEY, JSON.stringify(cache));
+  } catch { /* ignore quota or privacy-mode denial */ }
+}
+
+function hashSngBytes(bytes) {
+  // Fast FNV-1a 64-bit hash (BigInt not needed; two independent 32-bit lanes avoid collisions).
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= b + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_${bytes.length}`;
+}
+
+function buildNormCacheKey(bytes, subtune) {
+  let chipMask = 0;
+  for (let c = 0; c < 3; c++) if (chipIs6581[c]) chipMask |= (1 << c);
+  const ms = Number(el.selMs.value);
+  const ntsc = ntscUserOverride ? (isNtsc ? 1 : 0) : -1;
+  return {
+    key: `${hashSngBytes(bytes)}|${subtune}|${chipMask}|${ms}|${ntsc}|${savedStereoMode}`,
+    chipMask,
+    ms,
+    ntsc,
+    stereo: savedStereoMode
+  };
+}
+
+function applyNormGain(immediate = false) {
   const lin = normEnabled ? Math.pow(10, normGainDb / 20) : 1.0;
   if (normGainNode && audioCtx) {
-    normGainNode.gain.setTargetAtTime(lin, audioCtx.currentTime, 0.08);
+    if (immediate) {
+      normGainNode.gain.cancelScheduledValues(audioCtx.currentTime);
+      normGainNode.gain.setValueAtTime(lin, audioCtx.currentTime);
+    } else {
+      normGainNode.gain.setTargetAtTime(lin, audioCtx.currentTime, 0.8);
+    }
   }
   el.togNorm.classList.toggle("active", normEnabled);
   el.togNorm.setAttribute("aria-pressed", String(normEnabled));
@@ -2332,13 +2390,28 @@ function ensureNormWorker() {
     normWorker.onmessage = (ev) => {
       const m = ev.data;
       if (!m) return;
-      if (m.type === "result" && m.jobId === normJobSeq) {
-        normLastReport = m;
-        normGainDb = Number.isFinite(m.gainDb) ? m.gainDb : 0;
-        applyNormGain();
+      if (m.type === "result") {
+        const resolver = normPendingResolvers.get(m.jobId);
+        if (resolver) {
+          normPendingResolvers.delete(m.jobId);
+          resolver(m);
+        }
+        if (m.jobId === normJobSeq) {
+          normLastReport = m;
+          normGainDb = Number.isFinite(m.gainDb) ? m.gainDb : 0;
+          applyNormGain(false);
+        }
+      } else if (m.type === "error") {
+        const resolver = normPendingResolvers.get(m.jobId);
+        if (resolver) {
+          normPendingResolvers.delete(m.jobId);
+          resolver(null);
+        }
       }
     };
     normWorker.onerror = () => {
+      for (const resolve of normPendingResolvers.values()) resolve(null);
+      normPendingResolvers.clear();
       normWorker = null;
     };
     normWorker.postMessage({ type: "init", wasmBytes: wasmBytes.slice(0) });
@@ -2347,32 +2420,57 @@ function ensureNormWorker() {
   }
 }
 
-function requestLoudnessScan() {
-  if (!currentSngBytes || !currentMeta) return;
+function scanLoudnessForBytes(bytes, subtune, immediate = false) {
+  const { key, chipMask, ms, ntsc, stereo } = buildNormCacheKey(bytes, subtune);
   const jobId = ++normJobSeq;
-  normLastReport = null;
-  normGainDb = 0;
-  applyNormGain();
-  if (!normEnabled) return;
+  const cache = loadNormCache();
+  const cached = cache[key];
+  if (cached && Number.isFinite(cached.gainDb)) {
+    normLastReport = cached;
+    normGainDb = cached.gainDb;
+    applyNormGain(immediate);
+    return Promise.resolve(cached);
+  }
   ensureNormWorker();
-  if (!normWorker) return;
-  let chipMask = 0;
-  for (let c = 0; c < 3; c++) if (chipIs6581[c]) chipMask |= (1 << c);
-  const stereo = (currentMeta.numSids || 1) >= 2 ? savedStereoMode : 0;
-  const bytesCopy = currentSngBytes.slice(0);
-  normWorker.postMessage(
-    {
-      type: "analyze",
-      jobId,
-      bytes: bytesCopy,
-      subtune: currentMeta.subtuneIndex || 0,
-      chipMask,
-      ms: Number(el.selMs.value),
-      ntsc: ntscUserOverride ? (isNtsc ? 1 : 0) : -1,
-      stereo
-    },
-    [bytesCopy.buffer]
-  );
+  if (!normWorker) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    normPendingResolvers.set(jobId, (res) => {
+      if (res && Number.isFinite(res.gainDb)) {
+        const updated = loadNormCache();
+        updated[key] = {
+          lufs: res.lufs,
+          peakDb: res.peakDb,
+          gainDb: res.gainDb,
+          durationSec: res.durationSec
+        };
+        saveNormCache(updated);
+      }
+      resolve(res);
+    });
+    const bytesCopy = bytes.slice(0);
+    normWorker.postMessage(
+      { type: "analyze", jobId, bytes: bytesCopy, subtune, chipMask, ms, ntsc, stereo },
+      [bytesCopy.buffer]
+    );
+  });
+}
+
+function requestLoudnessScan(immediate = false) {
+  if (!currentSngBytes || !currentMeta) return;
+  if (!normEnabled) {
+    normJobSeq++;
+    applyNormGain(immediate);
+    return;
+  }
+  const { key } = buildNormCacheKey(currentSngBytes, currentMeta.subtuneIndex || 0);
+  const cached = loadNormCache()[key];
+  if (cached && Number.isFinite(cached.gainDb)) {
+    normLastReport = cached;
+    normGainDb = cached.gainDb;
+    applyNormGain(immediate);
+    return;
+  }
+  scanLoudnessForBytes(currentSngBytes, currentMeta.subtuneIndex || 0, immediate);
 }
 
 function applyMasterVolume() {
@@ -2646,7 +2744,7 @@ function handleWorkletMessage(msg) {
       el.selStereo.title = isMultiSid
         ? t("stereoTip", "Stereo panning across multiple SID chips")
         : t("stereoMonoTip", "1-SID songs always play centered (Mono)");
-      requestLoudnessScan();
+      requestLoudnessScan(true);
       el.btnRestart.disabled = false;
       el.btnStop.disabled = false;
       el.btnShare.hidden = false;
@@ -2875,6 +2973,25 @@ async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) 
     playlistIdx: source.playlistIdx ?? -1,
     isLocalUpload
   };
+  if (normEnabled && wantPlay) {
+    const { key } = buildNormCacheKey(pendingLoad.bytes, 0);
+    const cached = loadNormCache()[key];
+    if (cached && Number.isFinite(cached.gainDb)) {
+      normLastReport = cached;
+      normGainDb = cached.gainDb;
+      applyNormGain(true);
+    } else {
+      setStatus("busy", "Normalizing…");
+      const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 4000));
+      const res = await Promise.race([scanLoudnessForBytes(pendingLoad.bytes, 0, true), timeout]);
+      if (!pendingLoad || pendingLoad.loadId !== loadId) return;
+      if (res && Number.isFinite(res.gainDb)) {
+        normLastReport = res;
+        normGainDb = res.gainDb;
+        applyNormGain(true);
+      }
+    }
+  }
   setStatus("busy", "Parsing .sng…");
   workletNode.port.postMessage({ type: "load", loadId, seq, bytes: arrayBuffer, subtune: 0, autoPlay: wantPlay });
 }
