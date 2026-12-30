@@ -276,11 +276,11 @@
               "filter": {
                 "enabled": 1,
                 "mode": 144,
-                "cutoff": 10,
+                "cutoff": 4,
                 "res": 2,
                 "voice_mask": 1,
                 "env_start": 67,
-                "env_ticks": 10,
+                "env_ticks": 7,
                 "env_step": -9,
                 "env_delta": 0,
                 "lfo_ticks": 0,
