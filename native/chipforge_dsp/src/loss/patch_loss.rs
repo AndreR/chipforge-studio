@@ -252,6 +252,8 @@ fn eval_headroom_loss(
     let max_att_frac = 0.30_f64.max(ref_att_frac);
     let att_lag_ex = ((cand_att_ms / eff_gate_ms) - max_att_frac).max(0.0);
     let att_lag_w = 4.5;
+    // Unscaled by vel_dyn: SID oscillators always render at full chip amplitude before mix scaling,
+    // so peak_floor catches severe LP insertion loss (#99) on soft velocity layers too.
     let peak_floor = (ref_f.raw_peak as f64).min(0.32);
     let peak_deficit = (peak_floor / (cand_f.raw_peak as f64).max(1e-4)).ln().max(0.0);
     // Gentle continuous reference-relative headroom penalty above max(ref.raw_peak, 1.65)

@@ -178,14 +178,17 @@ public sealed class TableEmitter
             byte ftCutFloor = is6581 ? (byte)0x34 : (byte)0x04;
             bool applyKt = (f.FiltRes >> 4) > 0 && midiPitch != 60;
             var rawRows = new List<(byte L, byte R)>(len);
-            int? rawLoop = null;
+            int? loopIdx = (f.FtLoop >= 0 && f.FtLoop < len) ? f.FtLoop : null;
             int? curCut = null;
+            bool loopStartsWithReset = false;
+            bool loopAnyReset = false;
+            bool loopSweepBeforeReset = false;
+            int loopNetDelta = 0;
             for (int i = 0; i < len; i++)
             {
-                if (f.FtLoop >= 0 && f.FtLoop == i)
-                    rawLoop = rawRows.Count;
                 byte l = f.FtL[i];
                 byte r = f.FtR[i];
+                bool inLoop = loopIdx.HasValue && i >= loopIdx.Value;
                 if (l == 0x00)
                 {
                     if (applyKt)
@@ -194,30 +197,54 @@ public sealed class TableEmitter
                         r = GenomeTables.ApplyFilterKeytrack(r, midiPitch, f.FiltRes, is6581);
                     }
                     curCut = r;
-                    rawRows.Add((l, r));
-                }
-                else if (l >= 0x01 && l <= 0x7F && r != 0x00 && curCut.HasValue)
-                {
-                    int step = unchecked((sbyte)r);
-                    int maxTicks = step > 0
-                        ? (0xFF - curCut.Value) / step
-                        : (curCut.Value - ftCutFloor) / (-step);
-                    int safeTicks = Math.Min((int)l, maxTicks);
-                    if (safeTicks > 0)
+                    if (inLoop)
                     {
-                        curCut = curCut.Value + safeTicks * step;
-                        rawRows.Add(((byte)safeTicks, r));
+                        loopAnyReset = true;
+                        if (!loopSweepBeforeReset)
+                            loopStartsWithReset = true;
+                    }
+                    rawRows.Add((0x00, r));
+                }
+                else if (l >= 0x01 && l <= 0x7F && r != 0x00)
+                {
+                    if (inLoop && !loopStartsWithReset)
+                        loopSweepBeforeReset = true;
+                    if (curCut.HasValue)
+                    {
+                        int step = unchecked((sbyte)r);
+                        int maxTicks = step > 0
+                            ? (0xFF - curCut.Value) / step
+                            : (curCut.Value - ftCutFloor) / (-step);
+                        int safeTicks = Math.Min((int)l, Math.Max(maxTicks, 0));
+                        if (safeTicks > 0)
+                        {
+                            curCut = curCut.Value + safeTicks * step;
+                            rawRows.Add(((byte)safeTicks, r));
+                            if (inLoop)
+                                loopNetDelta += safeTicks * step;
+                        }
+                        else
+                        {
+                            // Zero-step hold preserves row count and ft_loop indices without wrapping.
+                            rawRows.Add((l, 0x00));
+                        }
+                    }
+                    else
+                    {
+                        rawRows.Add((l, r));
+                        if (inLoop)
+                            loopNetDelta += l * unchecked((sbyte)r);
                     }
                 }
                 else
                 {
-                    if (l >= 0x80 && l <= 0xEF)
-                        curCut = null;
+                    // Mode/res rows (>= 0x80) without a following 0x00 keep prior filt_cutoff in exec_ftbl.
                     rawRows.Add((l, r));
                 }
             }
-            if (rawLoop.HasValue && rawLoop.Value >= rawRows.Count)
-                rawLoop = null;
+            int? rawLoop = (loopIdx.HasValue && (loopStartsWithReset || (!loopAnyReset && loopNetDelta == 0)))
+                ? loopIdx
+                : null;
             string rawKey = BuildTableKey(rawRows, rawLoop);
             if (_ftCache.TryGetValue(rawKey, out int rawCached))
                 return rawCached;

@@ -605,7 +605,7 @@ public class AutotuneExportTests
         Assert.Equal((byte)11, tablesDn.FtL[ptrDn + 2]); // (160 - 4) / 14 = 11
         Assert.InRange(160 - tablesDn.FtL[ptrDn + 2] * 14, 0x04, 0xFF);
 
-        // Already at ceiling with positive step -> sweep row omitted cleanly (no wrap)
+        // Already at ceiling with positive step -> sweep row omitted cleanly (next row is terminator 0xFF!)
         var fAtMax = fUp;
         fAtMax.FiltEnvStart = 0xFF;
         var tablesMx = new SongTables();
@@ -616,10 +616,12 @@ public class AutotuneExportTests
         int ptrMx = instsMx[0].FtPtr - 1;
         Assert.Equal((byte)0x00, tablesMx.FtL[ptrMx + 1]);
         Assert.Equal((byte)0xFF, tablesMx.FtR[ptrMx + 1]);
+        Assert.Equal((byte)0xFF, tablesMx.FtL[ptrMx + 2]); // terminator (no sweep row emitted!)
+        Assert.Equal((byte)0x00, tablesMx.FtR[ptrMx + 2]);
 
         // Keytracking-pushed wrap (FiltRes=0x42 -> 100% KT at midiPitch=96)
         var fKt = fUp;
-        fKt.FiltEnvStart = 120;
+        fKt.FiltEnvStart = 200;
         fKt.FiltEnvTicks = 20;
         fKt.FiltEnvStep = 10;
         fKt.FiltRes = 0x42;
@@ -629,10 +631,12 @@ public class AutotuneExportTests
         int? idKt = GenomeTables.ExportGenomeAsInstrument(instsKt, tablesKt, emitterKt, in g, "wrap_kt", perNoteFilter: fKt, midiPitch: 96, is6581: false);
         Assert.NotNull(idKt);
         int ptrKt = instsKt[0].FtPtr - 1;
-        if (tablesKt.FtL[ptrKt + 1] == 0x00 && ptrKt + 2 < tablesKt.FtL.Count && tablesKt.FtL[ptrKt + 2] >= 0x01 && tablesKt.FtL[ptrKt + 2] <= 0x7F)
-        {
-            Assert.InRange(tablesKt.FtR[ptrKt + 1] + tablesKt.FtL[ptrKt + 2] * unchecked((sbyte)tablesKt.FtR[ptrKt + 2]), 0x04, 0xFF);
-        }
+        byte ktRow1L = tablesKt.FtL[ptrKt + 1];
+        byte ktRow1R = tablesKt.FtR[ptrKt + 1];
+        byte ktRow2L = tablesKt.FtL[ptrKt + 2];
+        byte ktRow2R = tablesKt.FtR[ptrKt + 2];
+        Assert.Equal((byte)0x00, ktRow1L);
+        Assert.True(ktRow2L == 0xFF || (ktRow2L >= 0x01 && ktRow2L <= 0x7F && ktRow1R + ktRow2L * unchecked((sbyte)ktRow2R) <= 0xFF));
 
         // FiltEnvDelta cap
         var fDelta = new NativeFilterSpec
@@ -654,33 +658,87 @@ public class AutotuneExportTests
         Assert.Equal((byte)3, tablesDl.FtL[ptrDl + 2]); // (255 - 220) / 10 = 3
         Assert.InRange(220 + tablesDl.FtL[ptrDl + 2] * 10, 0x04, 0xFF);
 
-        // Raw FtLen > 0 path with keytracking-induced sweep wrap
+        // Raw FtLen > 0 path with 0x80 mode row (no 0x00 after it -> must preserve prior curCut!)
         var fRaw = new NativeFilterSpec
         {
             FiltEnabled = 1,
             FiltMode = Gt2Constants.FilterLp,
-            FiltCutoff = 180,
-            FiltRes = 0x42,
+            FiltCutoff = 200,
+            FiltRes = 0x02,
             FiltVoiceMask = 0x01,
             FtLen = 4,
             FtLoop = -1,
         };
         unsafe
         {
-            fRaw.FtL[0] = 0x90; fRaw.FtR[0] = 0x21;
-            fRaw.FtL[1] = 0x00; fRaw.FtR[1] = 180;
-            fRaw.FtL[2] = 20;   fRaw.FtR[2] = 10; // would wrap past 255 after KT
+            fRaw.FtL[0] = 0x00; fRaw.FtR[0] = 200;
+            fRaw.FtL[1] = 0x90; fRaw.FtR[1] = 0x21; // mode/res without 0x00 -> keeps curCut=200!
+            fRaw.FtL[2] = 20;   fRaw.FtR[2] = 10;   // 200 + 20*10 = 400 -> capped to 5 ticks (250)
             fRaw.FtL[3] = 0x00; fRaw.FtR[3] = 250;
         }
         var tablesRw = new SongTables();
         var emitterRw = new TableEmitter(tablesRw);
         var instsRw = new List<InstrumentDef>();
-        int? idRw = GenomeTables.ExportGenomeAsInstrument(instsRw, tablesRw, emitterRw, in g, "wrap_raw", perNoteFilter: fRaw, midiPitch: 96, is6581: false);
+        int? idRw = GenomeTables.ExportGenomeAsInstrument(instsRw, tablesRw, emitterRw, in g, "wrap_raw", perNoteFilter: fRaw, midiPitch: 60, is6581: false);
         Assert.NotNull(idRw);
         int ptrRw = instsRw[0].FtPtr - 1;
-        if (tablesRw.FtL[ptrRw + 2] >= 0x01 && tablesRw.FtL[ptrRw + 2] <= 0x7F)
+        Assert.Equal((byte)5, tablesRw.FtL[ptrRw + 2]); // (255 - 200) / 10 = 5
+        Assert.Equal((byte)10, tablesRw.FtR[ptrRw + 2]);
+
+        // Raw FtLen > 0 drifting loop (no 0x00 reset in loop, net delta != 0) -> loop disabled (0x00), row preserved as hold
+        var fLoopDrift = new NativeFilterSpec
         {
-            Assert.InRange(tablesRw.FtR[ptrRw + 1] + tablesRw.FtL[ptrRw + 2] * unchecked((sbyte)tablesRw.FtR[ptrRw + 2]), 0x04, 0xFF);
+            FiltEnabled = 1,
+            FtLen = 3,
+            FtLoop = 1,
+        };
+        unsafe
+        {
+            fLoopDrift.FtL[0] = 0x00; fLoopDrift.FtR[0] = 100;
+            fLoopDrift.FtL[1] = 6;    fLoopDrift.FtR[1] = 4;
+            fLoopDrift.FtL[2] = 6;    fLoopDrift.FtR[2] = unchecked((byte)(sbyte)-2); // net delta = +12 != 0
         }
+        var tablesLd = new SongTables();
+        var emitterLd = new TableEmitter(tablesLd);
+        var instsLd = new List<InstrumentDef>();
+        int? idLd = GenomeTables.ExportGenomeAsInstrument(instsLd, tablesLd, emitterLd, in g, "wrap_loop_drift", perNoteFilter: fLoopDrift, midiPitch: 60, is6581: false);
+        Assert.NotNull(idLd);
+        int ptrLd = instsLd[0].FtPtr - 1;
+        Assert.Equal((byte)0xFF, tablesLd.FtL[ptrLd + 3]);
+        Assert.Equal((byte)0x00, tablesLd.FtR[ptrLd + 3]); // drifting loop safely terminated
+        // Raw symmetric loop (net delta == 0) keeps its loop target intact!
+        var fLoopSym = fLoopDrift;
+        unsafe { fLoopSym.FtR[2] = unchecked((byte)(sbyte)-4); }
+        var tablesLs = new SongTables();
+        var emitterLs = new TableEmitter(tablesLs);
+        var instsLs = new List<InstrumentDef>();
+        int? idLs = GenomeTables.ExportGenomeAsInstrument(instsLs, tablesLs, emitterLs, in g, "wrap_loop_sym", perNoteFilter: fLoopSym, midiPitch: 60, is6581: false);
+        Assert.NotNull(idLs);
+        int ptrLs = instsLs[0].FtPtr - 1;
+        Assert.Equal((byte)0xFF, tablesLs.FtL[ptrLs + 3]);
+        Assert.Equal((byte)(ptrLs + 2), tablesLs.FtR[ptrLs + 3]); // 1-based ptr to row 1 preserved!
+
+        // Sweep inside loop BEFORE first 0x00 reset must disable loop (prevents iter-2 wrap)
+        var fLoopPreReset = new NativeFilterSpec
+        {
+            FiltEnabled = 1,
+            FtLen = 4,
+            FtLoop = 1,
+        };
+        unsafe
+        {
+            fLoopPreReset.FtL[0] = 0x90; fLoopPreReset.FtR[0] = 0x21;
+            fLoopPreReset.FtL[1] = 10;   fLoopPreReset.FtR[1] = 20;
+            fLoopPreReset.FtL[2] = 0x00; fLoopPreReset.FtR[2] = 0xF0;
+            fLoopPreReset.FtL[3] = 10;   fLoopPreReset.FtR[3] = 5;
+        }
+        var tablesPr = new SongTables();
+        var emitterPr = new TableEmitter(tablesPr);
+        var instsPr = new List<InstrumentDef>();
+        int? idPr = GenomeTables.ExportGenomeAsInstrument(instsPr, tablesPr, emitterPr, in g, "wrap_loop_prereset", perNoteFilter: fLoopPreReset, midiPitch: 60, is6581: false);
+        Assert.NotNull(idPr);
+        int ptrPr = instsPr[0].FtPtr - 1;
+        Assert.Equal((byte)0xFF, tablesPr.FtL[ptrPr + 4]);
+        Assert.Equal((byte)0x00, tablesPr.FtR[ptrPr + 4]);
     }
 }

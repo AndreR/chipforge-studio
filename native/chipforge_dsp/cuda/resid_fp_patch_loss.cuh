@@ -81,6 +81,7 @@ __device__ __forceinline__ float dev_loss_headroom(
     const float max_att_frac = fmaxf(0.30f, ref_att_frac);
     const float att_lag_ex = fmaxf((cand_att_ms / eff_gate_ms) - max_att_frac, 0.0f);
     const float att_lag_w = 4.5f;
+    // Unscaled by vel_dyn: mirrors patch_loss.rs (SID renders at full chip amplitude).
     const float peak_floor = fminf(rf->raw_peak, 0.32f);
     const float peak_deficit = fmaxf(logf(peak_floor / fmaxf(cand_raw_peak, 1e-4f)), 0.0f);
     const float peak_ceil = fmaxf(rf->raw_peak, 1.65f);

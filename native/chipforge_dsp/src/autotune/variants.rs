@@ -2862,7 +2862,7 @@ pub(crate) fn refine_filtered_1v_ex(
                 }
             }
             enforce_nohr_noise_invariant(&mut ng, ms);
-            crate::shared_opt::sanitize_filter_spec(&mut nf);
+            crate::shared_opt::sanitize_filter_spec_for_chip(&mut nf, renderer.is_6581);
             if nf.filt_enabled == 0 {
                 continue;
             }
@@ -3058,7 +3058,7 @@ pub(crate) fn refine_filtered_1v_ex(
                             tf.ft_l[4] = 0x00; tf.ft_r[4] = c1;
                         }
                     }
-                    crate::shared_opt::sanitize_filter_spec(&mut tf);
+                    crate::shared_opt::sanitize_filter_spec_for_chip(&mut tf, renderer.is_6581);
                 }
                 if tg == cur_fg && tf == cur_ff {
                     continue;
@@ -3933,7 +3933,7 @@ pub fn refine_instrument_variants_ex(
                             tf.ft_l[4] = 0x00; tf.ft_r[4] = c1;
                         }
                     }
-                    crate::shared_opt::sanitize_filter_spec(&mut tf);
+                    crate::shared_opt::sanitize_filter_spec_for_chip(&mut tf, renderer.is_6581);
                 }
                 if tg == cur_fg && tf == cur_ff {
                     continue;
