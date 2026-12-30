@@ -975,7 +975,7 @@ public sealed class SidFontWorkflowTests : IDisposable
             var oboeEntry = allEntries.First(e => e.Entry.GmProgram == 68);
             vm.SidFont.SelectEntry(oboeEntry);
             Dispatcher.UIThread.RunJobs();
-            SelectFirstCellWithTier(vm.SidFont, oboeEntry.Entry, SidFontTierKinds.SameChip2v);
+            SelectFirstCellWithTier(vm.SidFont, oboeEntry.Entry, SidFontTierKinds.SameChip2v, minLayers: 2);
             vm.SidFont.SelectTierCard(SidFontTierKinds.SameChip2v);
             vm.Synth.ImportFromSidFont(vm.SidFont, replaceSelected: false, asVariant: false);
             Dispatcher.UIThread.RunJobs();
@@ -1099,7 +1099,7 @@ public sealed class SidFontWorkflowTests : IDisposable
             var oboeEntry = allEntries.First(e => e.Entry.GmProgram == 68);
             vm.SidFont.SelectEntry(oboeEntry);
             Dispatcher.UIThread.RunJobs();
-            SelectFirstCellWithTier(vm.SidFont, oboeEntry.Entry, SidFontTierKinds.SameChip2v);
+            SelectFirstCellWithTier(vm.SidFont, oboeEntry.Entry, SidFontTierKinds.SameChip2v, minLayers: 2);
             vm.SidFont.SelectTierCard(SidFontTierKinds.SameChip2v);
             vm.Synth.ImportFromSidFont(vm.SidFont, replaceSelected: false, asVariant: false);
             Dispatcher.UIThread.RunJobs();
@@ -1359,9 +1359,10 @@ public sealed class SidFontWorkflowTests : IDisposable
         }
     }
 
-    private static void SelectFirstCellWithTier(SidFontViewModel sf, SidFontEntry entry, string tierKind)
+    private static void SelectFirstCellWithTier(SidFontViewModel sf, SidFontEntry entry, string tierKind, int minLayers = 1)
     {
-        var cell = entry.Cells.First(c => c.Tiers.Any(t => string.Equals(t.Kind, tierKind, StringComparison.OrdinalIgnoreCase)));
+        var cell = entry.Cells.First(c => c.Tiers.Any(t =>
+            string.Equals(t.Kind, tierKind, StringComparison.OrdinalIgnoreCase) && t.Layers.Count >= minLayers));
         int ri = Array.IndexOf(sf.RegisterOptions, cell.Register);
         int vi = Array.IndexOf(sf.VelocityOptions, cell.VelocityBand);
         int di = Array.IndexOf(sf.DurationOptions, cell.Duration);
