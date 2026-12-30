@@ -584,7 +584,10 @@ export function createLibraryController(deps) {
 
     if (tab === "playlists") {
       const pl = getActivePlaylist();
-      if (dom.plName && pl) dom.plName.textContent = `${pl.name} · ${pl.items.length} tracks`;
+      if (dom.plName && pl) {
+        const n = pl.items.length;
+        dom.plName.textContent = `${pl.name} · ${n} ${n === 1 ? "track" : "tracks"}`;
+      }
       if (dom.btnPlPlay) dom.btnPlPlay.hidden = !pl || pl.items.length === 0;
       if (dom.btnPlSaveQ) {
         const qLen = typeof getQueueEntries === "function" ? getQueueEntries().length : 0;
@@ -844,7 +847,7 @@ export function createLibraryController(deps) {
     } else if (state.activeTab === "playlists") {
       const pl = getActivePlaylist();
       dom.footStatus.textContent = pl
-        ? `${pl.name}: ${state.filtered.length} tracks saved locally`
+        ? `${pl.name}: ${state.filtered.length} ${state.filtered.length === 1 ? "track" : "tracks"} saved locally`
         : "No playlist selected.";
     } else if (state.activeTab === "local") {
       if (state.localNeedsReconnect) {
