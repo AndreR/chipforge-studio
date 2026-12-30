@@ -508,12 +508,49 @@ let gainNode = null;
 let masterVolume = 1.0;
 let masterMuted = false;
 let normEnabled = false;
-try { normEnabled = localStorage.getItem("cf_norm") === "1"; } catch { /* ignore */ }
 let normGainDb = 0;
 let normLastReport = null;
 let normWorker = null;
 let normJobSeq = 0;
 let savedStereoMode = 2;
+
+const PREFS_KEY = "cf_prefs";
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+const savedPrefs = loadPrefs();
+if (typeof savedPrefs.norm === "boolean") normEnabled = savedPrefs.norm;
+if (typeof savedPrefs.volume === "number" && Number.isFinite(savedPrefs.volume)) {
+  masterVolume = clamp(savedPrefs.volume, 0, 1);
+}
+if (typeof savedPrefs.stereo === "number" && Number.isInteger(savedPrefs.stereo) && savedPrefs.stereo >= 0 && savedPrefs.stereo <= 2) {
+  savedStereoMode = savedPrefs.stereo;
+}
+
+function savePrefs() {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      norm: normEnabled,
+      bus: showBusPanel,
+      roll: showRollPanel,
+      rta: showRtaPanel,
+      regs: showRegsPanel,
+      swap23: swapSid23,
+      stereo: savedStereoMode,
+      volume: Number(masterVolume.toFixed(3)),
+      loop: loopEnabled,
+      rawTempo: showRawTempo,
+      wakeLock: wakeLockWanted
+    }));
+  } catch { /* ignore storage quota or privacy-mode denial */ }
+}
 let bridgeAudio = null;
 let bridgeAudioUrl = null;
 let lastMediaPosStamp = 0;
@@ -546,7 +583,7 @@ let rollHeadLine = null;
 let smoothPlaySec = 0;
 let lastFrameNow = 0;
 let rollDirty = true;
-let wakeLockWanted = false;
+let wakeLockWanted = Boolean(savedPrefs.wakeLock);
 let wakeLockSentinel = null;
 let playing = false;
 let songEnded = false;
@@ -559,7 +596,7 @@ let rollDragMoved = false;
 let rollSeekThrottleTimer = 0;
 let rollWheelSettleTimer = 0;
 let rollLastSentRow = -1;
-let loopEnabled = true;
+let loopEnabled = typeof savedPrefs.loop === "boolean" ? savedPrefs.loop : true;
 let loopA = 0;
 let loopB = 0;
 let currentRow = 0;
@@ -595,12 +632,12 @@ let soloVoice = -1;
 const chipIs6581 = [false, false, false];
 let isNtsc = false;
 let ntscUserOverride = false;
-let showRawTempo = false;
-let showBusPanel = true;
-let showRollPanel = true;
-let showRtaPanel = true;
-let showRegsPanel = true;
-let swapSid23 = false;
+let showRawTempo = Boolean(savedPrefs.rawTempo);
+let showBusPanel = typeof savedPrefs.bus === "boolean" ? savedPrefs.bus : true;
+let showRollPanel = typeof savedPrefs.roll === "boolean" ? savedPrefs.roll : true;
+let showRtaPanel = typeof savedPrefs.rta === "boolean" ? savedPrefs.rta : true;
+let showRegsPanel = typeof savedPrefs.regs === "boolean" ? savedPrefs.regs : true;
+let swapSid23 = Boolean(savedPrefs.swap23);
 let mobileTab = "mix";
 const mobileMq = window.matchMedia("(max-width: 760px)");
 const activeMobileTab = () => (mobileMq.matches ? mobileTab : null);
@@ -951,6 +988,7 @@ function updateTempoDisplay() {
 function toggleTempoDisplayMode() {
   showRawTempo = !showRawTempo;
   updateTempoDisplay();
+  savePrefs();
 }
 
 function updateHwSummary() {
@@ -2927,6 +2965,7 @@ function stop() {
 function toggleLoop() {
   loopEnabled = !loopEnabled;
   updateLoopUi();
+  savePrefs();
 }
 
 function setLoopA() {
@@ -2968,6 +3007,7 @@ el.volSlider.addEventListener("input", () => {
   masterVolume = clamp(Number(el.volSlider.value) / 100, 0, 1);
   if (masterVolume > 0 && masterMuted) masterMuted = false;
   applyMasterVolume();
+  savePrefs();
 });
 el.btnDemo.onclick = () => {
   if (currentDemoId && playlist.length > 1) {
@@ -3036,6 +3076,7 @@ el.selStereo.onchange = () => {
   workletNode?.port.postMessage({ type: "stereo", mode: savedStereoMode });
   trackOnce("/player/event/hw_used/stereo");
   requestLoudnessScan();
+  savePrefs();
 };
 
 el.fileInput.onchange = () => {
@@ -3151,20 +3192,24 @@ el.tmPeakBtn.addEventListener("keydown", (e) => {
     setVfd(el.tmPeak, "---.-", VFD_AMBER);
   }
 });
-el.togBus.onclick = () => { showBusPanel = !showBusPanel; applyStagePanelVisibility(); };
-el.togRoll.onclick = () => { showRollPanel = !showRollPanel; applyStagePanelVisibility(); };
-el.togRta.onclick = () => { showRtaPanel = !showRtaPanel; applyStagePanelVisibility(); };
-el.togRegs.onclick = () => { showRegsPanel = !showRegsPanel; applyStagePanelVisibility(); };
+el.togBus.onclick = () => { showBusPanel = !showBusPanel; applyStagePanelVisibility(); savePrefs(); };
+el.togRoll.onclick = () => { showRollPanel = !showRollPanel; applyStagePanelVisibility(); savePrefs(); };
+el.togRta.onclick = () => { showRtaPanel = !showRtaPanel; applyStagePanelVisibility(); savePrefs(); };
+el.togRegs.onclick = () => { showRegsPanel = !showRegsPanel; applyStagePanelVisibility(); savePrefs(); };
 el.togNorm.onclick = () => {
   normEnabled = !normEnabled;
-  try { localStorage.setItem("cf_norm", normEnabled ? "1" : "0"); } catch { /* ignore */ }
+  savePrefs();
   if (normEnabled) {
     trackOnce("/player/event/hw_used/norm");
     if (!normLastReport) requestLoudnessScan();
   }
   applyNormGain();
 };
-el.togSwap23.onclick = () => { swapSid23 = !swapSid23; applyStagePanelVisibility(); };
+el.togSwap23.onclick = () => { swapSid23 = !swapSid23; applyStagePanelVisibility(); savePrefs(); };
+el.volSlider.value = String(Math.round(masterVolume * 100));
+applyMasterVolume();
+applyStagePanelVisibility();
+updateLoopUi();
 applyNormGain();
 
 // Draggable A/B loop boundary handles on the timeline
@@ -3351,12 +3396,15 @@ document.querySelectorAll("canvas.strip-line").forEach((n) => {
 });
 if ("wakeLock" in navigator) {
   el.btnWakeLock.hidden = false;
+  el.btnWakeLock.classList.toggle("active", wakeLockWanted);
+  el.btnWakeLock.setAttribute("aria-pressed", String(wakeLockWanted));
   el.btnWakeLock.onclick = () => {
     wakeLockWanted = !wakeLockWanted;
     el.btnWakeLock.classList.toggle("active", wakeLockWanted);
     el.btnWakeLock.setAttribute("aria-pressed", String(wakeLockWanted));
     if (wakeLockWanted) trackOnce("/player/event/hw_used/wakelock");
     syncWakeLock();
+    savePrefs();
   };
   document.addEventListener("visibilitychange", () => syncWakeLock());
 }
