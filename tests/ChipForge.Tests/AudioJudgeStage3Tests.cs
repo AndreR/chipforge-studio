@@ -192,6 +192,60 @@ public sealed class AudioJudgeStage3Tests
     }
 
     [Fact]
+    public void VitalityDiff_AllowsTransientCrestDropWhenConvergingToSf2Parity()
+    {
+        static AudioJudgeSnapshot MakeCrestSnap(float sidCrest, float refCrest, float crestRatio) =>
+            AudioJudgeSnapshot.FromSingle(new AudioJudgeReport
+            {
+                Mode = "ab",
+                SourceName = "smb_medley.mid",
+                SampleRate = 48000,
+                DurationSec = 10.0,
+                ActiveStartSec = 0.0,
+                ActiveEndSec = 10.0,
+                LufsRaw = -16.0f,
+                TruePeakDbtp = -1.2f,
+                DcOffset = 0.0f,
+                SubRumbleDb = -80.0f,
+                ClippedSamples = 0,
+                AbMetrics = new AbVitalityMetrics
+                {
+                    BrightnessRetention = 1.0f,
+                    SidHighErbShare = 0.10f,
+                    RefHighErbShare = 0.10f,
+                    VoicedDutyCycle = 1.0f,
+                    SidActiveVoiceSec = 3.0f,
+                    RefActiveVoiceSec = 3.0f,
+                    TransientCrestRatio = crestRatio,
+                    SidTransientCrest = sidCrest,
+                    RefTransientCrest = refCrest,
+                },
+                Clusters = [],
+            });
+
+        // Real SMB Medley scenario: Ref=1.404, W6=2.175 (1.55x, CrestChopped) -> W8=1.482 (1.06x, CrestOk).
+        var baseline = MakeCrestSnap(2.175f, 1.404f, 1.550f);
+        var healed = MakeCrestSnap(1.482f, 1.404f, 1.056f);
+        var okDiff = AudioJudgeDiffer.Compare(baseline, healed);
+        Assert.True(okDiff.VitalityPassed);
+        Assert.Equal(0, okDiff.ExitCode);
+
+        // Collapsing below 0.85x SF2 crest parity must still fail.
+        var collapsed = MakeCrestSnap(1.15f, 1.404f, 0.819f);
+        var failDiff = AudioJudgeDiffer.Compare(baseline, collapsed);
+        Assert.False(failDiff.VitalityPassed);
+        Assert.Equal(3, failDiff.ExitCode);
+        Assert.Contains(failDiff.VitalityBreaches, b => b.Guardrail.Contains("TransientCrest"));
+
+        // Drifting further away from 1.0x SF2 parity (1.10x -> 0.86x, -21.8%) must still fail.
+        var slightlyOver = MakeCrestSnap(1.544f, 1.404f, 1.100f);
+        var driftedAway = MakeCrestSnap(1.207f, 1.404f, 0.860f);
+        var awayDiff = AudioJudgeDiffer.Compare(slightlyOver, driftedAway);
+        Assert.False(awayDiff.VitalityPassed);
+        Assert.Contains(awayDiff.VitalityBreaches, b => b.Guardrail.Contains("TransientCrest"));
+    }
+
+    [Fact]
     public void CorpusSummary_IsUltraCompactFor20Songs()
     {
         var songs = Enumerable.Range(1, 20)
