@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -0.4,
-      "visual_id": 1027,
+      "visual_id": 1236,
       "total_restarts": 1,
       "effort": "thorough",
       "tiers": [
@@ -19,17 +19,17 @@
           "needs_filter": false,
           "loss": 5.8969893,
           "loudness_db": -3.5,
-          "spec_delta_db": 12.15,
-          "spec_corr_2d": 0.836,
+          "spec_delta_db": 12.18,
+          "spec_corr_2d": 0.8353,
           "quality_profile": {
-            "attack_slope_err": 0.10773067,
-            "sustain_dropout_frac": 0,
+            "attack_slope_err": 0.028122276,
+            "sustain_dropout_frac": 0.107778214,
             "erb_attack": 0.4849006,
-            "erb_early_sustain": 0.53208816,
-            "erb_late_sustain": 0.62271327,
-            "erb_release": 2.079521,
+            "erb_early_sustain": 0.71487975,
+            "erb_late_sustain": 2.196833,
+            "erb_release": 2.7712116,
             "roughness_excess": 0.014636865,
-            "dc_drift_excess": 0.055100974,
+            "dc_drift_excess": 0.054810878,
             "filter_resonance": 0
           },
           "table_cost": {
@@ -40,7 +40,7 @@
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "09ac0709020000040408ff0061f650f2f2f506f20000000000000000c266a68e1808802200000000000000007b0207f70000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "09ac0709020000040408ff0061f650f2f2f506f20000000000000000c266a68e1808802200000000000000007b0207f70000000077bebf3f9a99993effffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 9,
                 "sr": 172,
@@ -92,7 +92,7 @@
                 "pt_lfo_ticks": 0,
                 "pt_lfo_speed": 0,
                 "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
+                "max_gate_sec": 0.3,
                 "dur_rows": -1
               },
               "detune_cents": 0,
@@ -111,17 +111,17 @@
           "needs_filter": true,
           "loss": 5.093948,
           "loudness_db": -0.4,
-          "spec_delta_db": 11.86,
-          "spec_corr_2d": 0.8494,
+          "spec_delta_db": 11.9,
+          "spec_corr_2d": 0.8487,
           "quality_profile": {
-            "attack_slope_err": 0.144328,
-            "sustain_dropout_frac": 0.0023264766,
+            "attack_slope_err": 0.22982514,
+            "sustain_dropout_frac": 0.08933713,
             "erb_attack": 0.5118706,
-            "erb_early_sustain": 0.47062123,
-            "erb_late_sustain": 0.49177468,
-            "erb_release": 1.9359754,
+            "erb_early_sustain": 0.5914178,
+            "erb_late_sustain": 1.9734738,
+            "erb_release": 2.7712116,
             "roughness_excess": 0,
-            "dc_drift_excess": 0.06742866,
+            "dc_drift_excess": 0.06713626,
             "filter_resonance": 0
           },
           "table_cost": {
@@ -132,7 +132,7 @@
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "2b9e0709020000040409ff0061f650f2f2f50602f200000000000000c266a694180880802200000000000000a20307f70000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "2b9e0709020000040409ff0061f650f2f2f50602f200000000000000c266a694180880802200000000000000a20307f70000000077bebf3f9a99993effffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 43,
                 "sr": 158,
@@ -188,7 +188,7 @@
                 "pt_lfo_ticks": 0,
                 "pt_lfo_speed": 0,
                 "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
+                "max_gate_sec": 0.3,
                 "dur_rows": -1
               },
               "filter": {
@@ -218,5 +218,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-23T09:35:16.2408536Z"
+  "updated_utc": "2026-12-29T17:03:53.0407705Z"
 }

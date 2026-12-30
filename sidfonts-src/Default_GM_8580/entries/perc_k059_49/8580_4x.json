@@ -5,9 +5,9 @@
       "duration": "short",
       "velocity_band": "mid",
       "articulation": "retrigger",
-      "loudness_db": -2.7,
-      "visual_id": 793,
-      "total_restarts": 1,
+      "loudness_db": -3.5,
+      "visual_id": 754,
+      "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
         {
@@ -17,19 +17,19 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 2.4200082,
-          "loudness_db": -2.7,
-          "spec_delta_db": 6.74,
-          "spec_corr_2d": 0.9718,
+          "loss": 2.5613449,
+          "loudness_db": -3.5,
+          "spec_delta_db": 8.79,
+          "spec_corr_2d": 0.9609,
           "quality_profile": {
-            "attack_slope_err": 0.09366439,
+            "attack_slope_err": 0.078576446,
             "sustain_dropout_frac": 0,
-            "erb_attack": 0.8433832,
-            "erb_early_sustain": 0.6648449,
-            "erb_late_sustain": 0.46346894,
-            "erb_release": 0.87443656,
-            "roughness_excess": 0.16627783,
-            "dc_drift_excess": 0.09125447,
+            "erb_attack": 0.8784671,
+            "erb_early_sustain": 0.6677181,
+            "erb_late_sustain": 1.0171273,
+            "erb_release": 1.1032188,
+            "roughness_excess": 0.18442297,
+            "dc_drift_excess": 0.10587557,
             "filter_resonance": 0
           },
           "table_cost": {
@@ -40,7 +40,7 @@
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "0548070902000002060bff0081110211f611040305f5f60000000000c0a4809a498f8080800b8a0000000000000500000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "0548070902000002060bff0081110211f611040305f5f60000000000c0a4809a498f8080800b8a0000000000000500000000000077bebf3fcdcc0c3fffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 5,
                 "sr": 72,
@@ -104,7 +104,7 @@
                 "pt_lfo_ticks": 0,
                 "pt_lfo_speed": 0,
                 "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
+                "max_gate_sec": 0.55,
                 "dur_rows": -1
               },
               "detune_cents": 0,
@@ -117,5 +117,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-23T09:40:00.5253183Z"
+  "updated_utc": "2026-12-29T17:13:46.4444977Z"
 }

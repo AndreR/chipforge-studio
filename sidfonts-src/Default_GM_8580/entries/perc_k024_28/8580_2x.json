@@ -17,16 +17,16 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 7.29393,
+          "loss": 7.2747555,
           "quality_profile": {
-            "attack_slope_err": 0.3648722,
+            "attack_slope_err": 0.36618438,
             "sustain_dropout_frac": 0,
-            "erb_attack": 0.54352134,
-            "erb_early_sustain": 0.548194,
-            "erb_late_sustain": 0.5572818,
-            "erb_release": 0.6899448,
-            "roughness_excess": 0,
-            "dc_drift_excess": 0.015750958,
+            "erb_attack": 0.5427156,
+            "erb_early_sustain": 0.52007127,
+            "erb_late_sustain": 0.45965877,
+            "erb_release": 0.41634834,
+            "roughness_excess": 0.04776575,
+            "dc_drift_excess": 0.015757605,
             "filter_resonance": 0
           },
           "table_cost": {
@@ -37,7 +37,7 @@
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "091804ff020000040402000081810000000000000000000000000000d9da0000000000000000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "091804ff020000040402000081810000000000000000000000000000d9da0000000000000000000000000000000400000000000077bebf3fcdcccc3effffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 9,
                 "sr": 24,
@@ -65,7 +65,7 @@
                 "pt_lfo_ticks": 0,
                 "pt_lfo_speed": 0,
                 "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
+                "max_gate_sec": 0.4,
                 "dur_rows": -1
               },
               "detune_cents": 0,
@@ -74,7 +74,7 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-23T09:35:01.2482708Z"
+          "source_updated_utc": "2026-12-29T14:12:38.0074884Z"
         },
         {
           "kind": "filtered_1v",
@@ -166,5 +166,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-24T01:59:32.1212414Z"
+  "updated_utc": "2026-12-29T14:21:18.7262871Z"
 }

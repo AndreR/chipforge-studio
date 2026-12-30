@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 5.4,
-      "visual_id": 478,
+      "visual_id": 485,
       "total_restarts": 1,
       "effort": "thorough",
       "tiers": [
@@ -22,7 +22,7 @@
           "spec_delta_db": 13.34,
           "spec_corr_2d": 0.8377,
           "quality_profile": {
-            "attack_slope_err": 0.085674435,
+            "attack_slope_err": 0.0047354996,
             "sustain_dropout_frac": 0,
             "erb_attack": 1.331313,
             "erb_early_sustain": 1.1014293,
@@ -90,7 +90,7 @@
           "spec_delta_db": 12.94,
           "spec_corr_2d": 0.8281,
           "quality_profile": {
-            "attack_slope_err": 0.051122837,
+            "attack_slope_err": 0.11852577,
             "sustain_dropout_frac": 0,
             "erb_attack": 0.94885796,
             "erb_early_sustain": 0.81863767,
@@ -166,5 +166,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-23T09:33:01.5114474Z"
+  "updated_utc": "2026-12-29T17:04:10.4589755Z"
 }

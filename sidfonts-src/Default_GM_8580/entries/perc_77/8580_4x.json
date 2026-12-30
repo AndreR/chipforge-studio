@@ -6,9 +6,9 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 9.7,
-      "visual_id": 478,
-      "total_restarts": 12,
-      "effort": "exhaustive",
+      "visual_id": 485,
+      "total_restarts": 14,
+      "effort": "thorough",
       "tiers": [
         {
           "kind": "dry_1v",
@@ -22,7 +22,7 @@
           "spec_delta_db": 11.21,
           "spec_corr_2d": 0.8285,
           "quality_profile": {
-            "attack_slope_err": 0.076929554,
+            "attack_slope_err": 0.06715459,
             "sustain_dropout_frac": 0,
             "erb_attack": 0.70686597,
             "erb_early_sustain": 0.6840349,
@@ -105,12 +105,12 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 3.5346482,
+          "loss": 3.4799857,
           "loudness_db": 8.5,
           "spec_delta_db": 14.69,
           "spec_corr_2d": 0.7398,
           "quality_profile": {
-            "attack_slope_err": 0.062021088,
+            "attack_slope_err": 0.13400996,
             "sustain_dropout_frac": 0.00015079566,
             "erb_attack": 0.98785824,
             "erb_early_sustain": 0.9218599,
@@ -224,7 +224,7 @@
           "spec_delta_db": 13.21,
           "spec_corr_2d": 0.7801,
           "quality_profile": {
-            "attack_slope_err": 0.09081949,
+            "attack_slope_err": 0.24965763,
             "sustain_dropout_frac": 0.024899216,
             "erb_attack": 0.91307014,
             "erb_early_sustain": 0.929597,
@@ -391,12 +391,12 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 3.0948606,
+          "loss": 3.093172,
           "loudness_db": 9.7,
           "spec_delta_db": 13.17,
           "spec_corr_2d": 0.7816,
           "quality_profile": {
-            "attack_slope_err": 0.09097087,
+            "attack_slope_err": 0.2496576,
             "sustain_dropout_frac": 0.024899201,
             "erb_attack": 0.86742026,
             "erb_early_sustain": 0.85763055,
@@ -614,5 +614,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-23T07:53:40.3803145Z"
+  "updated_utc": "2026-12-29T17:01:20.1076192Z"
 }

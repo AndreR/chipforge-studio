@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -1.8,
-      "visual_id": 410,
+      "visual_id": 411,
       "total_restarts": 0,
       "effort": "exhaustive",
       "tiers": [
@@ -83,10 +83,21 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 5.7630053,
+          "loss": 6.4219995,
           "loudness_db": -1.8,
           "spec_delta_db": 14.41,
           "spec_corr_2d": 0.6714,
+          "quality_profile": {
+            "attack_slope_err": 0.083631024,
+            "sustain_dropout_frac": 0.00044587275,
+            "erb_attack": 0.72902423,
+            "erb_early_sustain": 0.6744904,
+            "erb_late_sustain": 0.88374376,
+            "erb_release": 1.3819442,
+            "roughness_excess": 0.18052076,
+            "dc_drift_excess": 0,
+            "filter_resonance": 12
+          },
           "table_cost": {
             "wt_rows": 3,
             "pt_rows": 3,
@@ -154,5 +165,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-24T01:59:32.1212414Z"
+  "updated_utc": "2026-12-29T17:52:16.8262447Z"
 }

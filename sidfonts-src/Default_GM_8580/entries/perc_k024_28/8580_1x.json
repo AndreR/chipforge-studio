@@ -17,16 +17,16 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 7.358265,
+          "loss": 7.343297,
           "quality_profile": {
-            "attack_slope_err": 0.3601498,
+            "attack_slope_err": 0.35772625,
             "sustain_dropout_frac": 0,
-            "erb_attack": 0.5386697,
-            "erb_early_sustain": 0.5578534,
-            "erb_late_sustain": 0.55510354,
-            "erb_release": 0.6808594,
-            "roughness_excess": 0,
-            "dc_drift_excess": 0.016233517,
+            "erb_attack": 0.53802127,
+            "erb_early_sustain": 0.5175476,
+            "erb_late_sustain": 0.45444128,
+            "erb_release": 0.41385636,
+            "roughness_excess": 0.049395103,
+            "dc_drift_excess": 0.016171183,
             "filter_resonance": 0
           },
           "table_cost": {
@@ -37,7 +37,7 @@
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "091802ff020000040401000081000000000000000000000000000000da000000000000000000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "091802ff020000040401000081000000000000000000000000000000da000000000000000000000000000000000400000000000077bebf3fcdcccc3effffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 9,
                 "sr": 24,
@@ -61,7 +61,7 @@
                 "pt_lfo_ticks": 0,
                 "pt_lfo_speed": 0,
                 "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
+                "max_gate_sec": 0.4,
                 "dur_rows": -1
               },
               "detune_cents": 0,
@@ -69,11 +69,11 @@
             }
           ],
           "origin": "inherited",
-          "source_multispeed": 4,
-          "source_updated_utc": "2026-12-23T09:35:01.2482708Z"
+          "source_multispeed": 2,
+          "source_updated_utc": "2026-12-29T14:21:18.7262871Z"
         }
       ]
     }
   ],
-  "updated_utc": "2026-12-24T02:22:41.1771793Z"
+  "updated_utc": "2026-12-29T14:26:57.2113719Z"
 }
