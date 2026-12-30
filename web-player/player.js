@@ -2310,7 +2310,7 @@ function stepTrackOrSubtune(delta) {
 
 // ---------- master volume, playlist & shareable links ----------
 const NORM_CACHE_KEY = "cf_norm_cache";
-const NORM_CACHE_MAX = 64;
+const NORM_CACHE_MAX = 640;
 const normPendingResolvers = new Map();
 
 function loadNormCache() {
