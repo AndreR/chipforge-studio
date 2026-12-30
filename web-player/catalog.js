@@ -1,0 +1,1164 @@
+// ChipForge Web Player — Unified Song Selector (Built-in demos, Local folders, Opt-in HVSC Online).
+// Strict XSS safety: every dynamic string is rendered via textContent/DOM APIs, never innerHTML.
+
+const LIB_DB_NAME = "cf_library_db";
+const LIB_DB_VERSION = 1;
+const STORE_HANDLES = "handles";
+const STORE_CATALOGS = "catalogs";
+const STORE_LRU = "lru";
+const HANDLE_KEY_LOCAL_DIR = "localDir";
+const CATALOG_KEY_HVSC = "hvsc_online";
+const HVSC_SONGLENGTHS_URL = "https://www.hvsc.c64.org/download/C64Music/DOCUMENTS/Songlengths.md5";
+const HVSC_DISCLAIMER_URL = "https://www.hvsc.c64.org/download/C64Music/DOCUMENTS/Disclaimer.txt";
+const LRU_MAX_ENTRIES = 64;
+const LRU_MAX_BYTES = 2 * 1024 * 1024;
+const ROW_HEIGHT = 38;
+const OVERSCAN = 8;
+const SONG_EXT_RE = /\.(sng|sid|psid|rsid)$/i;
+const HVSC_EXT_RE = /\.(sid|psid|rsid)$/i;
+const MULTI_SID_RE = /_([2-9]|1[0-5])SID\b/i;
+
+function formatComposerName(raw) {
+  if (!raw) return "";
+  const cleaned = raw.replace(/_/g, " ").trim();
+  const comma = cleaned.indexOf(" ");
+  if (raw.includes("_") && /^[A-Za-z0-9'\- ]+_[A-Za-z0-9'\- ]+$/.test(raw)) {
+    const parts = raw.split("_");
+    if (parts.length === 2 && parts[0] && parts[1]) {
+      return `${parts[1]} ${parts[0]}`;
+    }
+  }
+  return comma >= 0 ? cleaned : cleaned;
+}
+
+function formatDuration(sec) {
+  if (!(sec > 0) || !Number.isFinite(sec)) return "";
+  const s = Math.round(sec);
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
+
+function parseSonglengthTime(tok) {
+  const m = /^(\d+):(\d{1,2})(?:\.(\d+))?(?:\([A-Za-z]+\))?$/.exec(tok);
+  if (!m) return 0;
+  const mins = Number(m[1]);
+  const secs = Number(m[2]);
+  const frac = m[3] ? Number(`0.${m[3]}`) : 0;
+  return mins * 60 + secs + frac;
+}
+
+function normalizeRelPath(raw) {
+  if (typeof raw !== "string") return "";
+  let p = raw.replace(/\\/g, "/").trim().replace(/^\/+/, "");
+  if (/^c64music\//i.test(p)) p = p.slice("c64music/".length);
+  return p;
+}
+
+function deriveEntryMeta(relPath, source, md5 = "", durationsSec = null) {
+  const normalized = normalizeRelPath(relPath);
+  const segments = normalized.split("/").filter(Boolean);
+  const fileName = segments.length ? segments[segments.length - 1] : normalized;
+  const dotIdx = fileName.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? fileName.slice(dotIdx + 1).toLowerCase() : "";
+  const stem = dotIdx >= 0 ? fileName.slice(0, dotIdx) : fileName;
+  const displayName = stem.replace(/_/g, " ").trim() || fileName;
+  const top = segments[0] ? segments[0].toUpperCase() : "";
+  const category =
+    top === "MUSICIANS" || top === "GAMES" || top === "DEMOS" ? top : "OTHER";
+
+  let composer = "";
+  if (category === "MUSICIANS" && segments.length >= 4) {
+    composer = formatComposerName(segments[2]);
+  } else if (segments.length >= 2) {
+    composer = segments.slice(0, -1).join(" / ");
+  }
+
+  const dir = segments.length > 1 ? segments.slice(0, -1).join("/") : "";
+  const isMultiSid = MULTI_SID_RE.test(stem);
+  const totalSec = Array.isArray(durationsSec) && durationsSec.length ? durationsSec[0] || 0 : 0;
+  const subtuneCount = Array.isArray(durationsSec) && durationsSec.length ? durationsSec.length : 0;
+  const searchKey = `${normalized} ${composer} ${displayName}`.toLowerCase();
+
+  return {
+    id: `${source}:${normalized}`,
+    source,
+    relPath: normalized,
+    dir,
+    fileName,
+    displayName,
+    composer,
+    category,
+    ext,
+    md5,
+    totalSec,
+    subtuneCount,
+    durationsSec: Array.isArray(durationsSec) ? durationsSec : null,
+    isMultiSid,
+    isHvscCompatible:
+      (category === "MUSICIANS" || category === "GAMES" || category === "DEMOS") &&
+      HVSC_EXT_RE.test(fileName),
+    searchKey
+  };
+}
+
+/**
+ * Fast line-by-line parser for HVSC Songlengths.md5.
+ * Returns { entries, md5Map, hvscCount }.
+ */
+export function parseHvscCatalogFromMd5(text, source = "hvsc") {
+  const entries = [];
+  const md5Map = new Map();
+  let pendingPath = "";
+  const lines = String(text || "").split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || line.charCodeAt(0) === 91) continue; // skip empty and '[' headers
+    if (line.charCodeAt(0) === 59) {
+      // '; /MUSICIANS/H/Hubbard_Rob/Commando.sid'
+      const candidate = line.slice(1).trim();
+      const rel = normalizeRelPath(candidate);
+      if (rel && HVSC_EXT_RE.test(rel)) {
+        pendingPath = rel;
+      }
+      continue;
+    }
+    const eq = line.indexOf("=");
+    if (eq !== 32) {
+      pendingPath = "";
+      continue;
+    }
+    const md5 = line.slice(0, 32).toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(md5)) {
+      pendingPath = "";
+      continue;
+    }
+    const tokStr = line.slice(eq + 1).trim();
+    const tokens = tokStr ? tokStr.split(/\s+/) : [];
+    const durations = [];
+    let hasPositive = false;
+    for (let j = 0; j < tokens.length; j++) {
+      const sec = parseSonglengthTime(tokens[j]);
+      durations.push(sec);
+      if (sec > 0) hasPositive = true;
+    }
+    if (hasPositive) {
+      md5Map.set(md5, durations);
+    }
+    if (pendingPath) {
+      entries.push(deriveEntryMeta(pendingPath, source, md5, durations));
+      pendingPath = "";
+    }
+  }
+
+  entries.sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true }));
+  return { entries, md5Map, hvscCount: entries.length };
+}
+
+function openLibraryDb() {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(LIB_DB_NAME, LIB_DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_HANDLES)) db.createObjectStore(STORE_HANDLES);
+        if (!db.objectStoreNames.contains(STORE_CATALOGS)) db.createObjectStore(STORE_CATALOGS);
+        if (!db.objectStoreNames.contains(STORE_LRU)) db.createObjectStore(STORE_LRU);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function idbGet(db, storeName, key) {
+  if (!db) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    try {
+      const req = db.transaction(storeName, "readonly").objectStore(storeName).get(key);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(undefined);
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
+function idbPut(db, storeName, key, value) {
+  if (!db) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, "readwrite");
+      tx.objectStore(storeName).put(value, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function idbDelete(db, storeName, key) {
+  if (!db) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, "readwrite");
+      tx.objectStore(storeName).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function idbGetAllEntries(db, storeName) {
+  if (!db) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    try {
+      const out = [];
+      const req = db.transaction(storeName, "readonly").objectStore(storeName).openCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) {
+          resolve(out);
+          return;
+        }
+        out.push([cur.key, cur.value]);
+        cur.continue();
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+function buildEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined && text !== null) el.textContent = String(text);
+  return el;
+}
+
+function buildSvgIcon(id) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ico");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(ns, "use");
+  use.setAttribute("href", `#${id}`);
+  svg.appendChild(use);
+  return svg;
+}
+
+export function createLibraryController(deps) {
+  const {
+    demos = [],
+    maxMd5Bytes = 16 * 1024 * 1024,
+    maxSongBytes = 2 * 1024 * 1024,
+    fetchTimeoutMs = 15000,
+    normalizeHvscPath,
+    readResponseWithLimit,
+    onSonglengthsParsed,
+    onPlayEntry,
+    onQueueEntry,
+    onShareHvsc,
+    onStatus,
+    onError,
+    trackEvent,
+    trackOnce
+  } = deps;
+
+  const dom = {
+    backdrop: document.getElementById("lib-backdrop"),
+    drawer: document.getElementById("lib-drawer"),
+    closeBtn: document.getElementById("lib-close"),
+    tabs: Array.from(document.querySelectorAll(".lib-tab")),
+    badgeBuiltin: document.getElementById("lib-badge-builtin"),
+    badgeLocal: document.getElementById("lib-badge-local"),
+    badgeHvsc: document.getElementById("lib-badge-hvsc"),
+    search: document.getElementById("lib-search"),
+    searchClear: document.getElementById("lib-search-clear"),
+    filters: Array.from(document.querySelectorAll(".lib-filter")),
+    localBar: document.getElementById("lib-local-bar"),
+    localName: document.getElementById("lib-local-name"),
+    btnLocalPick: document.getElementById("lib-btn-local-pick"),
+    btnLocalReconnect: document.getElementById("lib-btn-local-reconnect"),
+    btnLocalDisconnect: document.getElementById("lib-btn-local-disconnect"),
+    dirInput: document.getElementById("dir-file-input"),
+    hvscBar: document.getElementById("lib-hvsc-bar"),
+    hvscStatus: document.getElementById("lib-hvsc-status"),
+    toolbar: document.querySelector(".lib-toolbar"),
+    btnHvscRefresh: document.getElementById("lib-btn-hvsc-refresh"),
+    btnHvscClear: document.getElementById("lib-btn-hvsc-clear"),
+    optin: document.getElementById("lib-optin"),
+    optinBtn: document.getElementById("lib-btn-load-hvsc"),
+    optinMeta: document.getElementById("lib-optin-meta"),
+    body: document.getElementById("lib-body"),
+    tree: document.getElementById("lib-tree"),
+    listWrap: document.getElementById("lib-list-wrap"),
+    listSpacerTop: document.getElementById("lib-spacer-top"),
+    listViewport: document.getElementById("lib-list-rows"),
+    listSpacerBot: document.getElementById("lib-spacer-bot"),
+    emptyMsg: document.getElementById("lib-empty-msg"),
+    footStatus: document.getElementById("lib-foot-status"),
+    disclaimerLink: document.getElementById("lib-disclaimer-link")
+  };
+
+  if (dom.disclaimerLink) dom.disclaimerLink.href = HVSC_DISCLAIMER_URL;
+
+  const state = {
+    db: null,
+    open: false,
+    activeTab: "builtin", // "builtin" | "local" | "hvsc"
+    query: "",
+    category: "ALL", // "ALL" | "MUSICIANS" | "GAMES" | "DEMOS" | "MULTI"
+    dirPrefix: "",
+    busy: false,
+    builtinEntries: demos.map((d) => ({
+      id: `builtin:${d.id}`,
+      source: "builtin",
+      demoId: d.id,
+      relPath: d.url,
+      dir: "",
+      fileName: d.name,
+      displayName: d.name,
+      composer: "ChipForge Studio",
+      category: "OTHER",
+      ext: "sng",
+      md5: "",
+      totalSec: 0,
+      subtuneCount: 0,
+      durationsSec: null,
+      isMultiSid: /2-SID|3-SID/i.test(d.name),
+      isHvscCompatible: false,
+      searchKey: `${d.name} ${d.id} chipforge demo`.toLowerCase()
+    })),
+    // Local folder state
+    localDirHandle: null,
+    localDirName: "",
+    localNeedsReconnect: false,
+    localEntries: [],
+    localFileMap: new Map(), // relPath -> File (webkitdirectory or scanned fallback)
+    localFileMapLower: new Map(), // lower(relPath) -> { relPath, file }
+    localRelPathLower: new Map(), // lower(relPath) -> relPath (for Songlengths fast-path)
+    localFastPath: false,
+    // Online HVSC state
+    hvscEntries: [],
+    hvscMeta: null, // { fetchedAt, etag, lastModified, entryCount }
+    // Filtered & virtualized state
+    filtered: [],
+    renderStart: -1,
+    renderEnd: -1,
+    searchTimer: 0,
+    prevFocus: null
+  };
+
+  function hasLocalConnected() {
+    return state.localEntries.length > 0 && !state.localNeedsReconnect;
+  }
+
+  function indexLocalRelPaths() {
+    state.localRelPathLower.clear();
+    for (let i = 0; i < state.localEntries.length; i++) {
+      const rp = state.localEntries[i].relPath;
+      state.localRelPathLower.set(rp.toLowerCase(), rp);
+    }
+  }
+
+  function setBusy(isBusy, message = "") {
+    state.busy = isBusy;
+    if (dom.optinBtn) dom.optinBtn.disabled = isBusy;
+    if (dom.btnLocalPick) dom.btnLocalPick.disabled = isBusy;
+    if (dom.btnHvscRefresh) dom.btnHvscRefresh.disabled = isBusy;
+    if (message && dom.footStatus) dom.footStatus.textContent = message;
+  }
+
+  function updateBadges() {
+    if (dom.badgeBuiltin) dom.badgeBuiltin.textContent = String(state.builtinEntries.length);
+    if (dom.badgeLocal) {
+      dom.badgeLocal.textContent = state.localEntries.length
+        ? state.localEntries.length.toLocaleString()
+        : state.localNeedsReconnect
+          ? "!"
+          : "0";
+    }
+    if (dom.badgeHvsc) {
+      dom.badgeHvsc.textContent = state.hvscEntries.length
+        ? state.hvscEntries.length.toLocaleString()
+        : "0";
+    }
+  }
+
+  function updateHeaderBars() {
+    const tab = state.activeTab;
+    for (const btn of dom.tabs) {
+      const active = btn.dataset.libTab === tab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+    if (dom.localBar) dom.localBar.hidden = tab !== "local";
+    if (dom.hvscBar) dom.hvscBar.hidden = tab !== "hvsc" || state.hvscEntries.length === 0;
+    if (dom.optin) dom.optin.hidden = tab !== "hvsc" || state.hvscEntries.length > 0;
+
+    if (dom.localName) {
+      if (state.localNeedsReconnect && state.localDirName) {
+        dom.localName.textContent = `${state.localDirName} (click Reconnect)`;
+      } else if (state.localDirName) {
+        const mode = state.localFastPath ? "HVSC fast-index" : "folder scan";
+        dom.localName.textContent = `${state.localDirName} · ${state.localEntries.length.toLocaleString()} songs (${mode})`;
+      } else {
+        dom.localName.textContent = "No folder selected — works with C64Music or any .sid/.sng folder";
+      }
+    }
+    if (dom.btnLocalReconnect) dom.btnLocalReconnect.hidden = !state.localNeedsReconnect;
+    if (dom.btnLocalDisconnect) {
+      dom.btnLocalDisconnect.hidden = !state.localDirHandle && state.localEntries.length === 0;
+    }
+    if (dom.hvscStatus && state.hvscMeta) {
+      const dt = state.hvscMeta.fetchedAt
+        ? new Date(state.hvscMeta.fetchedAt).toLocaleDateString()
+        : "";
+      dom.hvscStatus.textContent = `Cached ${state.hvscEntries.length.toLocaleString()} HVSC SIDs${dt ? ` · ${dt}` : ""}`;
+    }
+
+    const showSplit = !(tab === "hvsc" && state.hvscEntries.length === 0);
+    if (dom.toolbar) dom.toolbar.hidden = !showSplit;
+    if (dom.body) dom.body.hidden = !showSplit;
+    if (dom.tree) dom.tree.hidden = tab === "builtin";
+  }
+
+  function activeEntries() {
+    if (state.activeTab === "builtin") return state.builtinEntries;
+    if (state.activeTab === "local") return state.localEntries;
+    return state.hvscEntries;
+  }
+
+  function applyFilters() {
+    const src = activeEntries();
+    const q = state.query.trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const cat = state.category;
+    const prefix = state.dirPrefix;
+    const prefixLower = prefix ? `${prefix.toLowerCase()}/` : "";
+    const out = [];
+
+    for (let i = 0; i < src.length; i++) {
+      const item = src[i];
+      if (cat === "MULTI") {
+        if (!item.isMultiSid) continue;
+      } else if (cat !== "ALL") {
+        if (item.category !== cat) continue;
+      }
+      if (prefixLower) {
+        const rp = item.relPath.toLowerCase();
+        if (!rp.startsWith(prefixLower) && rp !== prefix.toLowerCase()) continue;
+      }
+      if (tokens.length) {
+        let ok = true;
+        for (let t = 0; t < tokens.length; t++) {
+          if (!item.searchKey.includes(tokens[t])) {
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) continue;
+      }
+      out.push(item);
+    }
+
+    state.filtered = out;
+    state.renderStart = -1;
+    state.renderEnd = -1;
+    renderTree(src);
+    if (dom.listWrap) dom.listWrap.scrollTop = 0;
+    renderVirtualList(true);
+    updateFooter();
+  }
+
+  function updateFooter() {
+    if (!dom.footStatus || state.busy) return;
+    if (state.activeTab === "builtin") {
+      dom.footStatus.textContent = `${state.filtered.length} built-in demo tracks`;
+    } else if (state.activeTab === "local") {
+      if (state.localNeedsReconnect) {
+        dom.footStatus.textContent = "Click Reconnect to grant read access to your saved folder.";
+      } else if (!state.localEntries.length) {
+        dom.footStatus.textContent = "Select a local C64Music or .sng/.sid folder.";
+      } else {
+        dom.footStatus.textContent = `${state.filtered.length.toLocaleString()} / ${state.localEntries.length.toLocaleString()} local tracks${state.dirPrefix ? ` · ${state.dirPrefix}` : ""}`;
+      }
+    } else {
+      if (!state.hvscEntries.length) {
+        dom.footStatus.textContent = "Online HVSC index not loaded (opt-in required).";
+      } else {
+        dom.footStatus.textContent = `${state.filtered.length.toLocaleString()} / ${state.hvscEntries.length.toLocaleString()} HVSC tracks${hasLocalConnected() ? " · local-first active" : ""}`;
+      }
+    }
+  }
+
+  function renderTree(src) {
+    if (!dom.tree || state.activeTab === "builtin") return;
+    dom.tree.textContent = "";
+    if (!src.length) return;
+
+    const counts = new Map();
+    const curPrefix = state.dirPrefix;
+    const depth = curPrefix ? curPrefix.split("/").length : 0;
+    const matchPrefix = curPrefix ? `${curPrefix.toLowerCase()}/` : "";
+
+    for (let i = 0; i < src.length; i++) {
+      const rp = src[i].relPath;
+      if (matchPrefix && !rp.toLowerCase().startsWith(matchPrefix)) continue;
+      const parts = rp.split("/");
+      if (parts.length <= depth + 1) continue;
+      const child = parts[depth];
+      counts.set(child, (counts.get(child) || 0) + 1);
+    }
+
+    const addNode = (label, prefix, count, isActive, isUp = false) => {
+      const btn = buildEl("button", `lib-tree-item${isActive ? " active" : ""}${isUp ? " up" : ""}`);
+      btn.type = "button";
+      const nameSpan = buildEl("span", "lib-tree-name", label);
+      btn.appendChild(nameSpan);
+      if (count !== null) {
+        btn.appendChild(buildEl("span", "lib-tree-count", count.toLocaleString()));
+      }
+      btn.onclick = () => {
+        state.dirPrefix = prefix;
+        applyFilters();
+      };
+      dom.tree.appendChild(btn);
+    };
+
+    addNode("All folders", "", src.length, !curPrefix, false);
+    if (curPrefix) {
+      const parentParts = curPrefix.split("/");
+      parentParts.pop();
+      addNode(`↩ ${curPrefix.split("/").pop()}`, parentParts.join("/"), null, false, true);
+    }
+
+    const sorted = Array.from(counts.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0], undefined, { numeric: true })
+    );
+    const limit = 250;
+    for (let i = 0; i < Math.min(sorted.length, limit); i++) {
+      const [name, cnt] = sorted[i];
+      const nextPrefix = curPrefix ? `${curPrefix}/${name}` : name;
+      addNode(name, nextPrefix, cnt, false, false);
+    }
+    if (sorted.length > limit) {
+      dom.tree.appendChild(
+        buildEl("div", "lib-tree-more", `+${sorted.length - limit} more — use search`)
+      );
+    }
+  }
+
+  function hasLocalMatch(relPath) {
+    if (!hasLocalConnected() || !relPath) return false;
+    return state.localRelPathLower.has(relPath.toLowerCase());
+  }
+
+  function makeRowElement(entry) {
+    const row = buildEl("div", "lib-row");
+    row.setAttribute("role", "option");
+
+    const playArea = buildEl("button", "lib-row-main");
+    playArea.type = "button";
+    playArea.title = entry.relPath;
+    playArea.onclick = () => handlePlayEntry(entry);
+
+    const titleWrap = buildEl("div", "lib-row-titles");
+    titleWrap.appendChild(buildEl("span", "lib-row-title", entry.displayName));
+    if (entry.composer) {
+      titleWrap.appendChild(buildEl("span", "lib-row-sub", entry.composer));
+    }
+    playArea.appendChild(titleWrap);
+
+    const meta = buildEl("div", "lib-row-meta");
+    if (entry.subtuneCount > 1) {
+      meta.appendChild(buildEl("span", "lib-pill", `${entry.subtuneCount}×`));
+    }
+    if (entry.isMultiSid) {
+      meta.appendChild(buildEl("span", "lib-pill lib-pill-amber", "MULTI"));
+    }
+    if (entry.totalSec > 0) {
+      meta.appendChild(buildEl("span", "lib-row-dur", formatDuration(entry.totalSec)));
+    }
+    const isLocalHit = entry.source === "local" || (entry.source === "hvsc" && hasLocalMatch(entry.relPath));
+    const badgeLabel = entry.source === "builtin" ? "DEMO" : isLocalHit ? "LOCAL" : "HVSC";
+    const badgeCls = entry.source === "builtin" ? "lib-badge-demo" : isLocalHit ? "lib-badge-local" : "lib-badge-hvsc";
+    meta.appendChild(buildEl("span", `lib-src-badge ${badgeCls}`, badgeLabel));
+    playArea.appendChild(meta);
+    row.appendChild(playArea);
+
+    const actions = buildEl("div", "lib-row-actions");
+    const addBtn = buildEl("button", "lib-icon-btn");
+    addBtn.type = "button";
+    addBtn.title = "Add to playlist";
+    addBtn.setAttribute("aria-label", `Add ${entry.displayName} to playlist`);
+    addBtn.appendChild(buildSvgIcon("i-plus"));
+    addBtn.onclick = (e) => {
+      e.stopPropagation();
+      onQueueEntry?.(entry);
+    };
+    actions.appendChild(addBtn);
+
+    if (entry.isHvscCompatible || entry.source === "builtin") {
+      const shareBtn = buildEl("button", "lib-icon-btn");
+      shareBtn.type = "button";
+      shareBtn.title = entry.source === "builtin" ? "Copy demo link" : "Copy ?hvsc= link";
+      shareBtn.setAttribute("aria-label", `Copy share link for ${entry.displayName}`);
+      shareBtn.appendChild(buildSvgIcon("i-share"));
+      shareBtn.onclick = (e) => {
+        e.stopPropagation();
+        onShareHvsc?.(entry);
+      };
+      actions.appendChild(shareBtn);
+    }
+
+    row.appendChild(actions);
+    return row;
+  }
+
+  function renderVirtualList(force = false) {
+    if (!dom.listWrap || !dom.listViewport || !dom.listSpacerTop || !dom.listSpacerBot) return;
+    const total = state.filtered.length;
+    if (dom.emptyMsg) {
+      dom.emptyMsg.hidden = total > 0 || (state.activeTab === "hvsc" && !state.hvscEntries.length);
+      if (total === 0) {
+        if (state.activeTab === "local" && !state.localEntries.length) {
+          dom.emptyMsg.textContent = state.localNeedsReconnect
+            ? "Saved folder needs permission — click Reconnect above."
+            : "No local folder connected yet.";
+        } else {
+          dom.emptyMsg.textContent = "No matching tracks found.";
+        }
+      }
+    }
+    if (!total) {
+      dom.listSpacerTop.style.height = "0px";
+      dom.listSpacerBot.style.height = "0px";
+      dom.listViewport.textContent = "";
+      state.renderStart = 0;
+      state.renderEnd = 0;
+      return;
+    }
+
+    const viewH = dom.listWrap.clientHeight || 400;
+    const scrollTop = dom.listWrap.scrollTop || 0;
+    const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+    const end = Math.min(total, Math.ceil((scrollTop + viewH) / ROW_HEIGHT) + OVERSCAN);
+    if (!force && start === state.renderStart && end === state.renderEnd) return;
+
+    state.renderStart = start;
+    state.renderEnd = end;
+    dom.listSpacerTop.style.height = `${start * ROW_HEIGHT}px`;
+    dom.listSpacerBot.style.height = `${Math.max(0, (total - end) * ROW_HEIGHT)}px`;
+
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      frag.appendChild(makeRowElement(state.filtered[i]));
+    }
+    dom.listViewport.textContent = "";
+    dom.listViewport.appendChild(frag);
+  }
+
+  async function resolveHandleByRelPath(rootHandle, relPath) {
+    const parts = normalizeRelPath(relPath).split("/").filter(Boolean);
+    if (!parts.length) return null;
+    let cur = rootHandle;
+    for (let i = 0; i < parts.length - 1; i++) {
+      cur = await cur.getDirectoryHandle(parts[i]);
+    }
+    const fh = await cur.getFileHandle(parts[parts.length - 1]);
+    return fh.getFile();
+  }
+
+  async function tryGetChildFile(dirHandle, names) {
+    for (const name of names) {
+      try {
+        const fh = await dirHandle.getFileHandle(name);
+        return await fh.getFile();
+      } catch { /* try next */ }
+    }
+    return null;
+  }
+
+  async function tryGetChildDir(dirHandle, names) {
+    for (const name of names) {
+      try {
+        return await dirHandle.getDirectoryHandle(name);
+      } catch { /* try next */ }
+    }
+    return null;
+  }
+
+  async function tryResolveLocalHvsc(relPath) {
+    if (!hasLocalConnected() || !relPath) return null;
+    const norm = normalizeRelPath(relPath);
+    const exactKey = state.localRelPathLower.get(norm.toLowerCase()) || norm;
+    const memHit = state.localFileMap.get(exactKey) || state.localFileMapLower.get(norm.toLowerCase())?.file;
+    if (memHit) return memHit;
+    if (state.localDirHandle) {
+      try {
+        return await resolveHandleByRelPath(state.localDirHandle, exactKey);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  async function readLocalEntryFile(entry) {
+    if (entry.source === "local") {
+      const f = await tryResolveLocalHvsc(entry.relPath);
+      if (f) return f;
+      throw new Error(`Could not read local file: ${entry.relPath}`);
+    }
+    return null;
+  }
+
+  async function pruneLruCache(db) {
+    const rows = await idbGetAllEntries(db, STORE_LRU);
+    if (!rows.length) return;
+    let totalBytes = 0;
+    for (const [, val] of rows) totalBytes += val?.bytes?.byteLength || 0;
+    if (rows.length <= LRU_MAX_ENTRIES && totalBytes <= LRU_MAX_BYTES) return;
+    rows.sort((a, b) => (a[1]?.ts || 0) - (b[1]?.ts || 0));
+    while (rows.length > 0 && (rows.length > LRU_MAX_ENTRIES || totalBytes > LRU_MAX_BYTES)) {
+      const [key, val] = rows.shift();
+      totalBytes -= val?.bytes?.byteLength || 0;
+      await idbDelete(db, STORE_LRU, key);
+    }
+  }
+
+  async function readOnlineHvscBytes(relPath) {
+    const normalized = normalizeHvscPath ? normalizeHvscPath(relPath) : null;
+    if (!normalized) {
+      throw new Error("Invalid HVSC path.");
+    }
+    const cached = await idbGet(state.db, STORE_LRU, normalized.relPath);
+    if (cached?.bytes instanceof ArrayBuffer && cached.bytes.byteLength > 0) {
+      idbPut(state.db, STORE_LRU, normalized.relPath, { bytes: cached.bytes, ts: Date.now() });
+      return { buf: cached.bytes.slice(0), url: normalized.url, relPath: normalized.relPath, fromCache: true };
+    }
+    const fetchOpts = { referrerPolicy: "no-referrer" };
+    if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
+      fetchOpts.signal = AbortSignal.timeout(fetchTimeoutMs);
+    }
+    const resp = await fetch(normalized.url, fetchOpts);
+    if (!resp.ok) throw new Error(`Could not fetch HVSC song (${resp.status})`);
+    const buf = await readResponseWithLimit(resp, maxSongBytes);
+    if (buf.byteLength <= LRU_MAX_BYTES / 2) {
+      idbPut(state.db, STORE_LRU, normalized.relPath, { bytes: buf.slice(0), ts: Date.now() }).then(() =>
+        pruneLruCache(state.db)
+      );
+    }
+    return { buf, url: normalized.url, relPath: normalized.relPath, fromCache: false };
+  }
+
+  async function handlePlayEntry(entry) {
+    try {
+      await onPlayEntry?.(entry);
+    } catch (e) {
+      onError?.(String(e));
+    }
+  }
+
+  async function scanDirectoryHandle(dirHandle) {
+    setBusy(true, `Scanning ${dirHandle.name}…`);
+    state.localFileMap.clear();
+    state.localFileMapLower.clear();
+    state.localFastPath = false;
+
+    try {
+      // Fast-path: if this is an HVSC root (has DOCUMENTS/Songlengths.md5), parse only that file!
+      const docsDir = await tryGetChildDir(dirHandle, ["DOCUMENTS", "documents", "Documents"]);
+      if (docsDir) {
+        const md5File = await tryGetChildFile(docsDir, ["Songlengths.md5", "songlengths.md5"]);
+        if (md5File && md5File.size <= maxMd5Bytes) {
+          const text = await md5File.text();
+          const parsed = parseHvscCatalogFromMd5(text, "local");
+          if (parsed.entries.length > 0) {
+            state.localEntries = parsed.entries;
+            state.localDirHandle = dirHandle;
+            state.localDirName = dirHandle.name;
+            state.localNeedsReconnect = false;
+            state.localFastPath = true;
+            indexLocalRelPaths();
+            onSonglengthsParsed?.(parsed.md5Map, text);
+            setBusy(false);
+            updateBadges();
+            updateHeaderBars();
+            applyFilters();
+            onStatus?.("ok", `Connected local HVSC (${parsed.entries.length.toLocaleString()} entries)`);
+            trackOnce?.("/player/event/library_local_hvsc");
+            return;
+          }
+        }
+      }
+
+      // Generic recursive scan for arbitrary local .sid/.sng folders
+      const entries = [];
+      let scanned = 0;
+      const walk = async (handle, prefix) => {
+        for await (const [name, child] of handle.entries()) {
+          const rel = prefix ? `${prefix}/${name}` : name;
+          if (child.kind === "directory") {
+            if (name === ".git" || name === "node_modules") continue;
+            await walk(child, rel);
+          } else if (child.kind === "file") {
+            if (SONG_EXT_RE.test(name)) {
+              entries.push(deriveEntryMeta(rel, "local"));
+            } else if (/^songlengths\.md5$/i.test(name)) {
+              try {
+                const mf = await child.getFile();
+                if (mf.size <= maxMd5Bytes) {
+                  const text = await mf.text();
+                  const parsed = parseHvscCatalogFromMd5(text, "local");
+                  onSonglengthsParsed?.(parsed.md5Map, text);
+                }
+              } catch { /* ignore */ }
+            }
+            scanned++;
+            if (scanned % 250 === 0 && dom.footStatus) {
+              dom.footStatus.textContent = `Scanning… ${entries.length.toLocaleString()} songs found (${scanned.toLocaleString()} files)`;
+              await new Promise((r) => setTimeout(r, 0));
+            }
+          }
+        }
+      };
+
+      await walk(dirHandle, "");
+      entries.sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true }));
+      state.localEntries = entries;
+      state.localDirHandle = dirHandle;
+      state.localDirName = dirHandle.name;
+      state.localNeedsReconnect = false;
+      indexLocalRelPaths();
+      onStatus?.("ok", `Connected local folder (${entries.length.toLocaleString()} songs)`);
+      trackOnce?.("/player/event/library_local_folder");
+    } finally {
+      setBusy(false);
+      updateBadges();
+      updateHeaderBars();
+      applyFilters();
+    }
+  }
+
+  async function pickLocalFolder() {
+    if (typeof window.showDirectoryPicker === "function") {
+      try {
+        const handle = await window.showDirectoryPicker({ mode: "read" });
+        await idbPut(state.db, STORE_HANDLES, HANDLE_KEY_LOCAL_DIR, handle);
+        await scanDirectoryHandle(handle);
+        return;
+      } catch (e) {
+        if (e?.name === "AbortError") return;
+        onError?.(String(e));
+        return;
+      }
+    }
+    // Cross-browser fallback (Firefox / Safari / Mobile)
+    dom.dirInput?.click();
+  }
+
+  async function reconnectLocalFolder() {
+    if (!state.localDirHandle) {
+      await pickLocalFolder();
+      return;
+    }
+    try {
+      const perm = await state.localDirHandle.requestPermission({ mode: "read" });
+      if (perm !== "granted") {
+        onStatus?.("idle", "Folder read permission declined");
+        return;
+      }
+      await scanDirectoryHandle(state.localDirHandle);
+    } catch (e) {
+      onError?.(String(e));
+    }
+  }
+
+  async function disconnectLocalFolder() {
+    state.localDirHandle = null;
+    state.localDirName = "";
+    state.localNeedsReconnect = false;
+    state.localEntries = [];
+    state.localFileMap.clear();
+    state.localFileMapLower.clear();
+    state.localRelPathLower.clear();
+    state.localFastPath = false;
+    state.dirPrefix = "";
+    await idbDelete(state.db, STORE_HANDLES, HANDLE_KEY_LOCAL_DIR);
+    updateBadges();
+    updateHeaderBars();
+    applyFilters();
+    onStatus?.("idle", "Local folder disconnected");
+  }
+
+  async function importWebkitDirectoryFiles(fileList) {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    setBusy(true, "Indexing selected folder…");
+    state.localDirHandle = null;
+    state.localNeedsReconnect = false;
+    state.localFileMap.clear();
+    state.localFileMapLower.clear();
+    state.localFastPath = false;
+
+    try {
+      const firstRel = files[0].webkitRelativePath || files[0].name;
+      const rootName = firstRel.includes("/") ? firstRel.split("/")[0] : "Local folder";
+      const stripRoot = (f) => {
+        const raw = (f.webkitRelativePath || f.name).replace(/\\/g, "/");
+        if (raw.startsWith(`${rootName}/`)) return normalizeRelPath(raw.slice(rootName.length + 1));
+        return normalizeRelPath(raw);
+      };
+
+      let md5File = null;
+      const entries = [];
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const rel = stripRoot(f);
+        if (!rel) continue;
+        if (/^songlengths\.md5$/i.test(f.name) && (!md5File || /documents\//i.test(rel))) {
+          md5File = f;
+        }
+        if (SONG_EXT_RE.test(f.name)) {
+          state.localFileMap.set(rel, f);
+          state.localFileMapLower.set(rel.toLowerCase(), { relPath: rel, file: f });
+          entries.push(deriveEntryMeta(rel, "local"));
+        }
+      }
+
+      if (md5File && md5File.size <= maxMd5Bytes) {
+        const text = await md5File.text();
+        const parsed = parseHvscCatalogFromMd5(text, "local");
+        onSonglengthsParsed?.(parsed.md5Map, text);
+        // Enrich matching local entries with durations & MD5
+        const metaByLower = new Map();
+        for (const pe of parsed.entries) metaByLower.set(pe.relPath.toLowerCase(), pe);
+        for (let i = 0; i < entries.length; i++) {
+          const hit = metaByLower.get(entries[i].relPath.toLowerCase());
+          if (hit) {
+            entries[i].md5 = hit.md5;
+            entries[i].durationsSec = hit.durationsSec;
+            entries[i].totalSec = hit.totalSec;
+            entries[i].subtuneCount = hit.subtuneCount;
+          }
+        }
+      }
+
+      entries.sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true }));
+      state.localEntries = entries;
+      state.localDirName = rootName;
+      indexLocalRelPaths();
+      onStatus?.("ok", `Indexed ${entries.length.toLocaleString()} local songs`);
+      trackOnce?.("/player/event/library_local_webkitdir");
+    } catch (e) {
+      onError?.(String(e));
+    } finally {
+      setBusy(false);
+      updateBadges();
+      updateHeaderBars();
+      applyFilters();
+    }
+  }
+
+  async function loadOnlineHvscIndex(forceRefresh = false) {
+    if (state.busy) return;
+    setBusy(true, forceRefresh ? "Refreshing HVSC index…" : "Downloading Songlengths.md5 (~5.3 MB)…");
+    if (dom.optinMeta) dom.optinMeta.textContent = "Downloading index from www.hvsc.c64.org…";
+    try {
+      const fetchOpts = { referrerPolicy: "no-referrer" };
+      if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
+        fetchOpts.signal = AbortSignal.timeout(30000);
+      }
+      const resp = await fetch(HVSC_SONGLENGTHS_URL, fetchOpts);
+      if (!resp.ok) throw new Error(`Could not fetch Songlengths.md5 (${resp.status})`);
+      const buf = await readResponseWithLimit(resp, maxMd5Bytes);
+      const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+      const parsed = parseHvscCatalogFromMd5(text, "hvsc");
+      if (!parsed.entries.length) throw new Error("Songlengths.md5 contained no HVSC entries.");
+      const meta = {
+        fetchedAt: Date.now(),
+        etag: resp.headers.get("etag") || "",
+        lastModified: resp.headers.get("last-modified") || "",
+        entryCount: parsed.entries.length
+      };
+      state.hvscEntries = parsed.entries;
+      state.hvscMeta = meta;
+      await idbPut(state.db, STORE_CATALOGS, CATALOG_KEY_HVSC, { rawMd5: text, ...meta });
+      onSonglengthsParsed?.(parsed.md5Map, text);
+      if (dom.optinMeta) dom.optinMeta.textContent = "";
+      onStatus?.("ok", `Loaded HVSC index (${parsed.entries.length.toLocaleString()} SIDs)`);
+      trackOnce?.("/player/event/library_hvsc_loaded");
+    } catch (e) {
+      const msg = String(e);
+      if (dom.optinMeta) dom.optinMeta.textContent = msg;
+      onError?.(msg);
+    } finally {
+      setBusy(false);
+      updateBadges();
+      updateHeaderBars();
+      applyFilters();
+    }
+  }
+
+  async function clearOnlineHvscIndex() {
+    state.hvscEntries = [];
+    state.hvscMeta = null;
+    state.dirPrefix = "";
+    await idbDelete(state.db, STORE_CATALOGS, CATALOG_KEY_HVSC);
+    updateBadges();
+    updateHeaderBars();
+    applyFilters();
+    onStatus?.("idle", "Cleared cached HVSC index");
+  }
+
+  function switchTab(tab) {
+    if (tab !== "builtin" && tab !== "local" && tab !== "hvsc") return;
+    state.activeTab = tab;
+    state.dirPrefix = "";
+    updateHeaderBars();
+    applyFilters();
+  }
+
+  function open(preferredTab = null) {
+    if (!dom.drawer || !dom.backdrop) return;
+    state.prevFocus = document.activeElement;
+    state.open = true;
+    dom.drawer.hidden = false;
+    dom.backdrop.hidden = false;
+    if (preferredTab) state.activeTab = preferredTab;
+    updateBadges();
+    updateHeaderBars();
+    applyFilters();
+    trackOnce?.("/player/event/library_opened");
+    setTimeout(() => dom.search?.focus(), 0);
+  }
+
+  function close() {
+    if (!dom.drawer || !dom.backdrop) return;
+    state.open = false;
+    dom.drawer.hidden = true;
+    dom.backdrop.hidden = true;
+    if (state.prevFocus && typeof state.prevFocus.focus === "function") {
+      try { state.prevFocus.focus(); } catch { /* ignore */ }
+    }
+  }
+
+  function isOpen() {
+    return state.open;
+  }
+
+  async function init() {
+    state.db = await openLibraryDb();
+
+    // Restore cached online HVSC index (no network request!)
+    const cachedCatalog = await idbGet(state.db, STORE_CATALOGS, CATALOG_KEY_HVSC);
+    if (cachedCatalog?.rawMd5 && typeof cachedCatalog.rawMd5 === "string") {
+      try {
+        const parsed = parseHvscCatalogFromMd5(cachedCatalog.rawMd5, "hvsc");
+        state.hvscEntries = parsed.entries;
+        state.hvscMeta = {
+          fetchedAt: cachedCatalog.fetchedAt || 0,
+          etag: cachedCatalog.etag || "",
+          lastModified: cachedCatalog.lastModified || "",
+          entryCount: parsed.entries.length
+        };
+        onSonglengthsParsed?.(parsed.md5Map, cachedCatalog.rawMd5);
+      } catch { /* ignore corrupt cache */ }
+    }
+
+    // Restore saved Chromium directory handle without prompting
+    const savedHandle = await idbGet(state.db, STORE_HANDLES, HANDLE_KEY_LOCAL_DIR);
+    if (savedHandle && typeof savedHandle.queryPermission === "function") {
+      state.localDirHandle = savedHandle;
+      state.localDirName = savedHandle.name || "Saved folder";
+      try {
+        const perm = await savedHandle.queryPermission({ mode: "read" });
+        if (perm === "granted") {
+          await scanDirectoryHandle(savedHandle);
+        } else {
+          state.localNeedsReconnect = true;
+        }
+      } catch {
+        state.localNeedsReconnect = true;
+      }
+    }
+
+    updateBadges();
+    updateHeaderBars();
+    applyFilters();
+  }
+
+  // Bind UI events
+  dom.closeBtn?.addEventListener("click", close);
+  dom.backdrop?.addEventListener("click", close);
+  for (const btn of dom.tabs) {
+    btn.addEventListener("click", () => switchTab(btn.dataset.libTab));
+  }
+  for (const btn of dom.filters) {
+    btn.addEventListener("click", () => {
+      state.category = btn.dataset.libCat || "ALL";
+      for (const b of dom.filters) {
+        const on = b === btn;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-pressed", String(on));
+      }
+      applyFilters();
+    });
+  }
+  dom.search?.addEventListener("input", () => {
+    const val = dom.search.value;
+    if (dom.searchClear) dom.searchClear.hidden = !val;
+    if (state.searchTimer) clearTimeout(state.searchTimer);
+    state.searchTimer = setTimeout(() => {
+      state.query = val;
+      applyFilters();
+    }, 60);
+  });
+  dom.searchClear?.addEventListener("click", () => {
+    if (dom.search) dom.search.value = "";
+    dom.searchClear.hidden = true;
+    state.query = "";
+    applyFilters();
+    dom.search?.focus();
+  });
+  dom.listWrap?.addEventListener("scroll", () => renderVirtualList(false), { passive: true });
+  dom.btnLocalPick?.addEventListener("click", () => pickLocalFolder());
+  dom.btnLocalReconnect?.addEventListener("click", () => reconnectLocalFolder());
+  dom.btnLocalDisconnect?.addEventListener("click", () => disconnectLocalFolder());
+  dom.dirInput?.addEventListener("change", () => {
+    const files = dom.dirInput.files ? Array.from(dom.dirInput.files) : [];
+    dom.dirInput.value = "";
+    importWebkitDirectoryFiles(files);
+  });
+  dom.optinBtn?.addEventListener("click", () => loadOnlineHvscIndex(false));
+  dom.btnHvscRefresh?.addEventListener("click", () => loadOnlineHvscIndex(true));
+  dom.btnHvscClear?.addEventListener("click", () => clearOnlineHvscIndex());
+  window.addEventListener("resize", () => {
+    if (state.open) renderVirtualList(true);
+  });
+
+  return {
+    init,
+    open,
+    close,
+    isOpen,
+    switchTab,
+    tryResolveLocalHvsc,
+    readLocalEntryFile,
+    readOnlineHvscBytes,
+    hasLocalConnected
+  };
+}

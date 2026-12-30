@@ -1,11 +1,12 @@
 // Network-first app shell with offline fallback (no skipWaiting/clients.claim to avoid
 // mid-session worklet/WASM deploy skew on already-open tabs).
-const CACHE_NAME = "chipforge-sng-player-v29";
+const CACHE_NAME = "chipforge-sng-player-v30";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css",
   "./vfd.js",
+  "./catalog.js",
   "./player.js",
   "./text-polyfill.js",
   "./worklet.js",
