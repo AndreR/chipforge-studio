@@ -14,6 +14,9 @@ const MAX_MD5_BYTES = 16 * 1024 * 1024;
 const MAX_ZIP_TOTAL_EXTRACTED = 64 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 512;
 const REMOTE_FETCH_TIMEOUT_MS = 15000;
+const HVSC_ORIGIN = "https://www.hvsc.c64.org";
+const HVSC_PATH_PREFIX = "/download/C64Music/";
+const HVSC_BASE_URL = `${HVSC_ORIGIN}${HVSC_PATH_PREFIX}`;
 const PAL_CLOCK_HZ = 985248;
 const NTSC_CLOCK_HZ = 1022727;
 const SEEK_STEP_SEC = 5;
@@ -633,6 +636,7 @@ let currentMeta = null;
 let currentSngBytes = null;
 let currentDemoId = null;
 let currentSourceUrl = null;
+let currentHvscPath = null;
 let playlist = [];
 let playlistIdx = -1;
 let pendingLoad = null;
@@ -2822,7 +2826,10 @@ async function shareCurrentSong() {
   if (!currentMeta) return;
   const base = `${location.origin}${location.pathname}`;
   let directUrl = "";
-  if (currentDemoId) {
+  if (currentHvscPath) {
+    const encoded = currentHvscPath.split("/").map((s) => encodeURIComponent(s)).join("/");
+    directUrl = `${base}?hvsc=${encoded}`;
+  } else if (currentDemoId) {
     directUrl = `${base}?demo=${encodeURIComponent(currentDemoId)}`;
   } else if (currentSourceUrl) {
     directUrl = `${base}?url=${encodeURIComponent(currentSourceUrl)}`;
@@ -3135,6 +3142,7 @@ function handleWorkletMessage(msg) {
         currentSngBytes = pendingLoad.bytes;
         currentDemoId = pendingLoad.demoId;
         currentSourceUrl = pendingLoad.url;
+        currentHvscPath = pendingLoad.hvscPath;
         if (pendingLoad.playlist !== null) {
           playlist = pendingLoad.playlist;
           playlistIdx = pendingLoad.playlistIdx;
@@ -3451,6 +3459,7 @@ async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) 
     bytes: new Uint8Array(arrayBuffer.slice(0)),
     demoId: source.demoId || null,
     url: source.url || null,
+    hvscPath: source.hvscPath || null,
     playlist: source.playlist ?? null,
     playlistIdx: source.playlistIdx ?? -1,
     isLocalUpload
@@ -3508,7 +3517,30 @@ async function loadDemo(autoPlay = true, demoId = "piano") {
   await playPlaylistIndex(idx, autoPlay, nextPlaylist);
 }
 
-async function loadRemoteUrl(rawUrl, autoPlay = true) {
+function normalizeHvscPath(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("//")) return null;
+  if (/[\u0000-\u001f\u007f\\?#]/.test(trimmed)) return null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.includes("://")) return null;
+  let rel = trimmed.replace(/^\/+/, "");
+  if (/^c64music\//i.test(rel)) rel = rel.slice("c64music/".length);
+  if (!rel) return null;
+  const segments = rel.split("/");
+  if (segments.some((s) => !s || s === "." || s === "..")) return null;
+  if (!/\.(sid|psid|rsid)$/i.test(segments[segments.length - 1])) return null;
+  const encodedPath = segments.map((s) => encodeURIComponent(s)).join("/");
+  const url = `${HVSC_BASE_URL}${encodedPath}`;
+  try {
+    const parsed = new URL(url);
+    if (parsed.origin !== HVSC_ORIGIN || !parsed.pathname.startsWith(HVSC_PATH_PREFIX)) return null;
+    return { relPath: segments.join("/"), encodedPath, url: parsed.href };
+  } catch {
+    return null;
+  }
+}
+
+async function loadRemoteUrl(rawUrl, autoPlay = true, opts = {}) {
   try {
     const parsed = new URL(rawUrl, location.href);
     const sameOriginHttp = parsed.protocol === "http:" && location.protocol === "http:" && parsed.origin === location.origin;
@@ -3516,7 +3548,10 @@ async function loadRemoteUrl(rawUrl, autoPlay = true) {
       showError("Only HTTPS or same-origin HTTP song URLs are allowed.");
       return;
     }
-    if (parsed.origin !== location.origin) {
+    const isAllowlistedHvsc =
+      parsed.origin === HVSC_ORIGIN && parsed.pathname.startsWith(HVSC_PATH_PREFIX);
+    const skipConfirm = opts.confirmExternal === false && isAllowlistedHvsc;
+    if (parsed.origin !== location.origin && !skipConfirm) {
       const ok = window.confirm(`Load external song file from ${parsed.hostname}?\n\n${parsed.href}`);
       if (!ok) {
         setStatus("idle", "External song load cancelled");
@@ -3524,7 +3559,7 @@ async function loadRemoteUrl(rawUrl, autoPlay = true) {
       }
     }
     await ensureAudioReady();
-    setStatus("busy", "Fetching remote song…");
+    setStatus("busy", isAllowlistedHvsc ? "Fetching HVSC song…" : "Fetching remote song…");
     const fetchOpts = { referrerPolicy: "no-referrer" };
     if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
       fetchOpts.signal = AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS);
@@ -3532,7 +3567,13 @@ async function loadRemoteUrl(rawUrl, autoPlay = true) {
     const resp = await fetch(parsed.href, fetchOpts);
     if (!resp.ok) throw new Error(`Could not fetch song (${resp.status})`);
     const buf = await readResponseWithLimit(resp, MAX_SNG_BYTES);
-    await loadSngBuffer(buf, autoPlay, false, { url: parsed.href, playlist: [], playlistIdx: -1 });
+    const hvscPath = isAllowlistedHvsc && opts.hvscPath ? opts.hvscPath : null;
+    await loadSngBuffer(buf, autoPlay, false, {
+      url: parsed.href,
+      hvscPath,
+      playlist: [],
+      playlistIdx: -1
+    });
   } catch (e) {
     showError(String(e));
   }
@@ -4306,6 +4347,17 @@ if ("launchQueue" in window) {
     }
   }
   const params = new URLSearchParams(location.search);
+  const hvscParam = params.get("hvsc");
+  if (hvscParam) {
+    const normalized = normalizeHvscPath(hvscParam);
+    if (!normalized) {
+      showError("Invalid ?hvsc= path. Expected a relative path to a .sid, .psid, or .rsid file in C64Music.");
+      return;
+    }
+    trackOnce("/player/event/launch_hvsc_link");
+    await loadRemoteUrl(normalized.url, true, { confirmExternal: false, hvscPath: normalized.relPath });
+    return;
+  }
   const remoteUrl = params.get("url");
   if (remoteUrl) {
     trackOnce("/player/event/launch_url_link");
