@@ -559,4 +559,62 @@ public class AutotuneExportTests
         Assert.Equal((byte)0x22, g4.PtLfoTicks);
         Assert.Equal((byte)12, g4.PtLfoSpeed);
     }
+
+    [Fact]
+    public void EmitFilterRows_PreventsModulo256Wrap_UpAndDown()
+    {
+        var g = MakeBase(ad: 0x19, sr: 0xC6, wtRows: [(0x41, 0x00)]);
+        var fUp = new NativeFilterSpec
+        {
+            FiltEnabled = 1,
+            FiltMode = Gt2Constants.FilterLp,
+            FiltCutoff = 0xFF,
+            FiltRes = 0x02,
+            FiltVoiceMask = 0x01,
+            FiltEnvStart = 189,
+            FiltEnvTicks = 10,
+            FiltEnvStep = 10, // 189 + 10*10 = 289 (would wrap to 33 mod 256!)
+        };
+        var tablesUp = new SongTables();
+        var emitterUp = new TableEmitter(tablesUp);
+        var instsUp = new List<InstrumentDef>();
+        int? idUp = GenomeTables.ExportGenomeAsInstrument(instsUp, tablesUp, emitterUp, in g, "wrap_up", perNoteFilter: fUp, midiPitch: 60, is6581: false);
+        Assert.NotNull(idUp);
+        int ptrUp = instsUp[0].FtPtr - 1;
+        // Row 0: mode/res, Row 1: (0x00, envStart), Row 2: (safeTicks, step), Row 3: (0x00, fCut)
+        Assert.Equal((byte)6, tablesUp.FtL[ptrUp + 2]); // (255 - 189) / 10 = 6
+        Assert.InRange(189 + tablesUp.FtL[ptrUp + 2] * 10, 0x04, 0xFF);
+
+        var fDown = new NativeFilterSpec
+        {
+            FiltEnabled = 1,
+            FiltMode = Gt2Constants.FilterLp,
+            FiltCutoff = 0x04,
+            FiltRes = 0x02,
+            FiltVoiceMask = 0x01,
+            FiltEnvStart = 160,
+            FiltEnvTicks = 28,
+            FiltEnvStep = -14, // 160 - 28*14 = -232 (would wrap below 0!)
+        };
+        var tablesDn = new SongTables();
+        var emitterDn = new TableEmitter(tablesDn);
+        var instsDn = new List<InstrumentDef>();
+        int? idDn = GenomeTables.ExportGenomeAsInstrument(instsDn, tablesDn, emitterDn, in g, "wrap_dn", perNoteFilter: fDown, midiPitch: 60, is6581: false);
+        Assert.NotNull(idDn);
+        int ptrDn = instsDn[0].FtPtr - 1;
+        Assert.Equal((byte)11, tablesDn.FtL[ptrDn + 2]); // (160 - 4) / 14 = 11
+        Assert.InRange(160 - tablesDn.FtL[ptrDn + 2] * 14, 0x04, 0xFF);
+
+        // Already at ceiling with positive step -> sweep row omitted cleanly (no wrap)
+        var fAtMax = fUp;
+        fAtMax.FiltEnvStart = 0xFF;
+        var tablesMx = new SongTables();
+        var emitterMx = new TableEmitter(tablesMx);
+        var instsMx = new List<InstrumentDef>();
+        int? idMx = GenomeTables.ExportGenomeAsInstrument(instsMx, tablesMx, emitterMx, in g, "wrap_max", perNoteFilter: fAtMax, midiPitch: 60, is6581: false);
+        Assert.NotNull(idMx);
+        int ptrMx = instsMx[0].FtPtr - 1;
+        Assert.Equal((byte)0x00, tablesMx.FtL[ptrMx + 1]);
+        Assert.Equal((byte)0xFF, tablesMx.FtR[ptrMx + 1]);
+    }
 }

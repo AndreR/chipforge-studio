@@ -250,9 +250,18 @@ public sealed class TableEmitter
                 midiPitch,
                 f.FiltRes,
                 is6581);
+            int rawTicks = Math.Clamp(f.FiltEnvTicks, (byte)1, (byte)127);
+            int step = f.FiltEnvStep;
+            int maxTicks = step > 0
+                ? (0xFF - envStart) / step
+                : (envStart - cutFloor) / (-step);
+            int safeTicks = Math.Min(rawTicks, maxTicks);
             rows.Add(((byte)(0x80 | (fMode & 0x70)), resMask));
-            rows.Add((0x00, envStart));
-            rows.Add(((byte)(Math.Clamp(f.FiltEnvTicks, (byte)1, (byte)127) & 0x7F), unchecked((byte)f.FiltEnvStep)));
+            if (safeTicks > 0)
+            {
+                rows.Add((0x00, envStart));
+                rows.Add(((byte)(safeTicks & 0x7F), unchecked((byte)step)));
+            }
             rows.Add((0x00, fCut));
         }
         else
@@ -262,7 +271,16 @@ public sealed class TableEmitter
 
             if (f.FiltEnvTicks > 0 && f.FiltEnvDelta != 0)
             {
-                rows.Add((Math.Clamp(f.FiltEnvTicks, (byte)1, (byte)127), unchecked((byte)f.FiltEnvDelta)));
+                int rawTicks = Math.Clamp(f.FiltEnvTicks, (byte)1, (byte)127);
+                int delta = f.FiltEnvDelta;
+                int maxTicks = delta > 0
+                    ? (0xFF - fCut) / delta
+                    : (fCut - cutFloor) / (-delta);
+                int safeTicks = Math.Min(rawTicks, maxTicks);
+                if (safeTicks > 0)
+                {
+                    rows.Add(((byte)safeTicks, unchecked((byte)delta)));
+                }
             }
 
             if (f.FiltLfoTicks > 0 && f.FiltLfoSpeed > 0)

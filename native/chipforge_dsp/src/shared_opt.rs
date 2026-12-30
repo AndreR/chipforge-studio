@@ -64,11 +64,23 @@ pub fn sanitize_filter_spec(f: &mut FilterSpec) {
     f.filt_res = kt | (f.filt_res & 0x0F).min(15);
     f.filt_cutoff = f.filt_cutoff.clamp(0x04, 0xFF);
     if f.filt_env_ticks > 0 && f.filt_env_step != 0 {
-        let ticks = (f.filt_env_ticks as i32).clamp(1, 32);
-        f.filt_env_ticks = ticks as u8;
-        f.filt_env_start = f.filt_env_start.clamp(0x04, 0xFF);
-        f.filt_cutoff = ((f.filt_env_start as i32) + ticks * (f.filt_env_step as i32))
-            .clamp(0x04, 0xFF) as u8;
+        let start = f.filt_env_start.clamp(0x04, 0xFF) as i32;
+        let step = f.filt_env_step as i32;
+        let max_ticks = if step > 0 {
+            (0xFF - start) / step
+        } else {
+            (start - 0x04) / (-step)
+        };
+        let ticks = (f.filt_env_ticks as i32).clamp(1, 32).min(max_ticks);
+        f.filt_env_start = start as u8;
+        if ticks <= 0 {
+            f.filt_env_ticks = 0;
+            f.filt_env_step = 0;
+            f.filt_cutoff = start as u8;
+        } else {
+            f.filt_env_ticks = ticks as u8;
+            f.filt_cutoff = (start + ticks * step) as u8;
+        }
     } else {
         f.filt_env_ticks = 0;
         f.filt_env_step = 0;
