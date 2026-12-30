@@ -298,13 +298,13 @@
       <button class="btn btn-ghost" id="lib-btn-hvsc-clear" type="button" title="Delete cached online index">Clear</button>
     </div>
 
-    <div class="lib-toolbar">
+    <div class="lib-toolbar" id="lib-toolbar">
       <div class="lib-search-wrap">
         <svg class="ico lib-search-ico"><use href="#i-search"/></svg>
-        <input id="lib-search" class="lib-search" type="search" placeholder="Search composer, title, path (e.g. hubbard commando, _2sid)…" autocomplete="off" spellcheck="false" aria-label="Search songs">
+        <input id="lib-search" class="lib-search" type="search" placeholder="Search composer, title, path…" autocomplete="off" spellcheck="false" aria-label="Search songs">
         <button id="lib-search-clear" class="lib-search-clear" type="button" aria-label="Clear search" hidden><svg class="ico"><use href="#i-close"/></svg></button>
       </div>
-      <div class="lib-filters" role="group" aria-label="Category filter">
+      <div class="lib-filters" id="lib-filters" role="group" aria-label="Category filter">
         <button class="chip lib-filter active" type="button" data-lib-cat="ALL" aria-pressed="true">All</button>
         <button class="chip lib-filter" type="button" data-lib-cat="MUSICIANS" aria-pressed="false">MUSICIANS</button>
         <button class="chip lib-filter" type="button" data-lib-cat="GAMES" aria-pressed="false">GAMES</button>
@@ -313,11 +313,13 @@
       </div>
     </div>
 
+    <div class="lib-breadcrumbs" id="lib-breadcrumbs" aria-label="Current folder" hidden></div>
+
     <section class="lib-optin" id="lib-optin" hidden>
       <h3>Browse HVSC Online (Opt-in)</h3>
-      <p>Loads the path index <code>DOCUMENTS/Songlengths.md5</code> (~5.3 MB) directly from <a href="https://hvsc.c64.org" target="_blank" rel="noopener noreferrer">hvsc.c64.org</a> and caches it in your browser’s IndexedDB. Individual tunes are fetched on demand (or served from your local folder if connected). ChipForge hosts no SID files.</p>
+      <p>Loads the path index <code>DOCUMENTS/Songlengths.md5</code> (~5.3&nbsp;MB) directly from <a href="https://hvsc.c64.org" target="_blank" rel="noopener noreferrer">hvsc.c64.org</a> and caches it in your browser’s IndexedDB. Individual tunes are fetched on demand (or served from your local folder if connected). ChipForge hosts no SID files.</p>
       <p class="lib-optin-legal">All HVSC tunes remain copyrighted by their respective authors and rights holders — private, non-commercial listening only. See <a id="lib-disclaimer-link" href="https://www.hvsc.c64.org/download/C64Music/DOCUMENTS/Disclaimer.txt" target="_blank" rel="noopener noreferrer">HVSC Disclaimer.txt</a>.</p>
-      <button class="btn btn-amber btn-lg" id="lib-btn-load-hvsc" type="button">Load HVSC index (~5.3 MB)</button>
+      <button class="btn btn-amber btn-lg" id="lib-btn-load-hvsc" type="button">Load HVSC index (~5.3&nbsp;MB)</button>
       <p class="lib-optin-meta" id="lib-optin-meta"></p>
     </section>
 
