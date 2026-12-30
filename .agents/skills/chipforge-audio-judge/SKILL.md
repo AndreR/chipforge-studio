@@ -23,6 +23,7 @@ tools\ChipForge.Tools\bin\Release\net10.0\ChipForge.Tools.exe audio-judge <mode>
    ChipForge.Tools.exe audio-judge sng <song.sng> [--model 8580|6581] [--multispeed N] [--stereo 0|1|2] [--no-loop-wrap]
    ChipForge.Tools.exe audio-judge wav <file.wav>
    ```
+   - Always pass `--multispeed 2|4` explicitly to `audio-judge ab --sng <file.sng>` when evaluating `2x`/`4x` `.sng` files (`ab` defaults to `multispeed=1`, unlike `sng`/`slice` which auto-detect `sng.DetectedMultispeed`).
    After editing, compare snapshots and record textual momentum:
    ```pwsh
    ChipForge.Tools.exe audio-judge diff before.cfj after.cfj --momentum judge_momentum.jsonl --note "<concise mutation summary>"

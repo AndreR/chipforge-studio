@@ -49,6 +49,9 @@ description: >-
   - **1-SID `2V/3V` Opt-In & Targeted Pass:** `SameChip2v`/`SameChip3v` are opt-in (`--same-chip-mv`) or run via the targeted `2V/3V-Pass` (`--mv-only`).
   - **`CrossEvalMatrix` (`cross_eval_matrix` in `entries/<folder>/<profile>.json`):** Stores cell-to-cell evaluation losses across all cells of a melodic entry; populated during build and refreshed on `--reevaluate`.
   - **Multi-Profile Text Sources:** Unpack/pack/sync via `sidfont-unpack`, `sidfont-pack`, and `sidfont-sync` (`sidfonts-src/<pack>/` + external `.sdfvb` visual bundles).
+  - **Explicit Multispeed & Offline Packing:** Always pass `--multispeed 4` when targeting `8580_4x` (`sidfont-build` defaults to `8580_1x`). For local rebuilds use `sidfont-pack --src <dir> --out <file.sidfont> --no-sync` (loads `.bin` visuals from `.cache/sidfont-visuals` without network sync). Ignore sequential `visual_id` shifts and `cross_eval_matrix` reformatting when reviewing `sidfonts-src/` diffs after `sidfont-unpack`.
+  - **Curated `8580_1x` Check After Global Sync:** After a full `sidfont-sync` (`4x -> 2x -> 1x`), verify any previously curated `8580_1x` entries (`Imported new` can add lower-speed tiers into cells intentionally kept free of dark LP tiers).
+  - **Batch `convert` Output Truncation:** `ConversionPipeline` truncates long `.sng` output basenames to `..._<4hex>.sng`; batch conversion scripts should validate `$LASTEXITCODE -eq 0` and directory `.sng` counts rather than `Test-Path $requestedLongSngPath`.
 - **Keep-Better-Only Refinement:**
   `--improve --improve-above 0.35 --max-restarts 20` uses cumulative `TotalRestarts` + deterministic SplitMix64 seed offsets so retries never repeat previous random sequences.
 
@@ -68,6 +71,8 @@ description: >-
   - `0xF5` = `SETAD`, `0xF6` = `SETSR` (GT2 ADSR commands, not pitch slides).
   - `same_chip_2v` / `same_chip_3v` are the only tiers where hardware RingMod (`0x04`) / Hard-Sync (`0x02`) exist (`ring_mod_ratio = 1.498` is merely a struct default when those wave bits are unset).
   - `cross_sid_2v` / `cross_sid_3v` run 1 voice per independent SID chip with separate filters and `$D418` `layer_vol` (and optional signal-driven `delay_frames` `0..3` for double-strikes/swells via leading WT delay).
+  - **Illegal `0x06` RM/Sync Audit Scope:** Only inspect oscillator writes (`0x10 <= wave < 0xF0` with `note < 0x80`; rows with `wave < 0x10` or `note >= 0x80` are tick delays) on `1V` tiers or 1-voice-per-chip tiers (`cross_sid_2v`/`cross_sid_3v`; `cross_sid_4v`/`6v` pair 2 voices per chip and allow `0x06`).
+  - **Percussion Loop Tails & `FT` Wraparounds:** Check high-loss percussion for sustained tonal loop tails (`wt_loop >= 0` + `Sustain > 0`, e.g. via `audio-judge slice` in note gaps) and melodic/string filter envelopes for 8-bit `FT` modulo-256 wraparounds (`env_start + env_ticks * env_step` outside `0..255`). Because `--improve` keeps prior lower-loss tiers, problematic legacy entries may require a clean-seed rebuild without inheriting the buggy tier.
 
 ## 4. Audio2Sid Sidecar (`tools/audio2sid_proto.py` [BETA])
 - Run with `.venv-audio2sid\Scripts\python.exe` and `$env:PYTHONNOUSERSITE="1"` to isolate PyTorch/ONNX-GPU from user site-packages.
