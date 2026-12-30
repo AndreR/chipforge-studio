@@ -839,6 +839,8 @@ kbd {
   justify-content: center;
   gap: 6px;
   height: 28px;
+  min-width: 0;
+  overflow: hidden;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
   background: var(--bg-card);
@@ -937,11 +939,6 @@ kbd {
   cursor: pointer;
 }
 .lib-search-clear:hover { color: var(--text-primary); background: var(--bg-hover); }
-.lib-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
 .lib-breadcrumbs {
   display: flex;
   align-items: center;

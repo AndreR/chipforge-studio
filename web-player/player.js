@@ -2931,7 +2931,18 @@ function openSonglengthsDb() {
           );
         } catch { /* ignore */ }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onblocked = () => {
+        console.warn("IndexedDB upgrade blocked by another tab; continuing without persistence.");
+        resolve(null);
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          try { db.close(); } catch { /* ignore */ }
+          songlengthsDbPromise = null;
+        };
+        resolve(db);
+      };
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
@@ -3539,8 +3550,35 @@ async function playPlaylistIndex(idx, autoPlay = true, nextPlaylist = null) {
   }
 }
 
+function makeBuiltinEntry(demo) {
+  return {
+    id: `builtin:${demo.id}`,
+    source: "builtin",
+    demoId: demo.id,
+    relPath: demo.url,
+    dir: "",
+    fileName: demo.name,
+    displayName: demo.name,
+    composer: "ChipForge Studio",
+    category: "OTHER",
+    ext: "sng",
+    md5: "",
+    totalSec: 0,
+    subtuneCount: 0,
+    durationsSec: null,
+    isMultiSid: /2-SID|3-SID/i.test(demo.name),
+    isHvscCompatible: false,
+    searchKey: `${demo.name} ${demo.id} chipforge demo`.toLowerCase()
+  };
+}
+
 async function loadDemo(autoPlay = true, demoId = "piano") {
-  const nextPlaylist = DEMOS.map((d) => ({ demoId: d.id, name: d.name, url: d.url }));
+  const nextPlaylist = DEMOS.map((d) => ({
+    demoId: d.id,
+    name: d.name,
+    url: d.url,
+    _entry: makeBuiltinEntry(d)
+  }));
   const idx = Math.max(0, DEMOS.findIndex((d) => d.id === demoId));
   await playPlaylistIndex(idx, autoPlay, nextPlaylist);
 }
@@ -4017,13 +4055,19 @@ async function playHvscByPath(rawPath, autoPlay = true, playlistOpts = {}) {
   if (library) {
     const localFile = await library.tryResolveLocalHvsc(normalized.relPath);
     if (localFile && localFile.size <= MAX_SNG_BYTES) {
-      setStatus("busy", `Loading local ${localFile.name}…`);
-      await loadSngBuffer(await localFile.arrayBuffer(), autoPlay, true, {
-        hvscPath: normalized.relPath,
-        playlist: nextList,
-        playlistIdx: nextIdx
-      });
-      return;
+      try {
+        setStatus("busy", `Loading local ${localFile.name}…`);
+        const buf = await localFile.arrayBuffer();
+        await loadSngBuffer(buf, autoPlay, true, {
+          hvscPath: normalized.relPath,
+          playlist: nextList,
+          playlistIdx: nextIdx
+        });
+        return;
+      } catch (e) {
+        console.warn("Local HVSC read failed, falling back to online:", e);
+        setStatus("busy", "Local file unreadable — trying HVSC online…");
+      }
     }
     try {
       await ensureAudioReady();
@@ -4080,10 +4124,14 @@ library = createLibraryController({
       if (hit > 0) applySidDuration(hit);
     }
   },
+  onHvscIndexCleared: async () => {
+    songlengthsMap.clear();
+    await restoreSonglengthsFromDb();
+  },
   onPlayEntry: async (entry, queueContext = null) => {
     if (Array.isArray(queueContext) && queueContext.length) {
       const items = queueContext.map((e) => catalogEntryToPlaylistItem(e)).filter(Boolean);
-      const idx = Math.max(0, queueContext.findIndex((e) => e.id === entry.id));
+      const idx = Math.max(0, items.findIndex((it) => it._entry?.id === entry.id));
       if (!items.length) return;
       library.close();
       await playPlaylistIndex(idx, true, items);
@@ -4110,23 +4158,16 @@ library = createLibraryController({
       playlistIdx = 0;
     } else if (!playlist.length && currentDemoId) {
       const curDemo = DEMOS.find((d) => d.id === currentDemoId);
-      const curEntry = curDemo
-        ? {
-            id: `builtin:${curDemo.id}`,
-            source: "builtin",
-            demoId: curDemo.id,
-            relPath: curDemo.url,
-            displayName: curDemo.name,
-            composer: "ChipForge Studio",
-            category: "OTHER",
-            ext: "sng",
-            isMultiSid: /2-SID|3-SID/i.test(curDemo.name),
-            isHvscCompatible: false
-          }
-        : null;
-      playlist = curDemo ? [{ demoId: curDemo.id, name: curDemo.name, url: curDemo.url, _entry: curEntry }, item] : [item];
-      playlistIdx = curDemo ? 0 : -1;
+      const curEntry = curDemo ? makeBuiltinEntry(curDemo) : null;
+      playlist = curDemo
+        ? [{ demoId: curDemo.id, name: curDemo.name, url: curDemo.url, _entry: curEntry }, item]
+        : [item];
+      playlistIdx = 0;
+    } else if (!playlist.length && currentSourceUrl) {
+      playlist = [{ hvscPath: null, url: currentSourceUrl, name: currentMeta.title || "Current song" }, item];
+      playlistIdx = 0;
     } else {
+      if (playlistIdx < 0) playlistIdx = 0;
       playlist = [...playlist, item];
     }
     syncPlaylistUi();
@@ -4196,6 +4237,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape") {
     if (library.isOpen()) {
+      e.preventDefault();
       library.close();
       return;
     }
@@ -4531,7 +4573,8 @@ if ("launchQueue" in window) {
 }
 (async () => {
   await restoreSonglengthsFromDb();
-  await library.init();
+  await library.init({ deferLocalScan: true });
+  const launchParams = new URLSearchParams(location.search);
   const hashMatch = /^#(sng|sid)=([A-Za-z0-9_-]+)$/.exec(location.hash);
   if (hashMatch) {
     try {
@@ -4541,29 +4584,32 @@ if ("launchQueue" in window) {
       const raw = await decompressBytes(fromBase64Url(hashMatch[2]), MAX_SNG_BYTES);
       trackOnce("/player/event/launch_hash_link");
       await loadSngBuffer(raw.buffer, true, false);
+      library.startDeferredLocalScan();
       return;
     } catch (e) {
       showError(e?.message ? `Could not decode shared link: ${e.message}` : "Could not decode shared link.");
     }
   }
-  const params = new URLSearchParams(location.search);
-  const hvscParam = params.get("hvsc");
+  const hvscParam = launchParams.get("hvsc");
   if (hvscParam) {
     trackOnce("/player/event/launch_hvsc_link");
     await playHvscByPath(hvscParam, true);
+    library.startDeferredLocalScan();
     return;
   }
-  const remoteUrl = params.get("url");
+  const remoteUrl = launchParams.get("url");
   if (remoteUrl) {
     trackOnce("/player/event/launch_url_link");
     await loadRemoteUrl(remoteUrl, true);
+    library.startDeferredLocalScan();
     return;
   }
-  const demoParam = params.get("demo");
+  const demoParam = launchParams.get("demo");
   if (demoParam) {
     const id = demoParam === "march" || demoParam === "1sid" ? "march" : "piano";
     await loadDemo(true, id);
   }
+  library.startDeferredLocalScan();
 })();
 initMediaSessionHandlers();
 setStatus("idle", "Ready — open a .sng, .sid, or .zip, or play the demo");
