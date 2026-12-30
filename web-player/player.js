@@ -9,6 +9,10 @@ const DEMOS = [
 const WASM_URL = "./pkg/chipforge_sng_wasm_bg.wasm";
 const MAX_HASH_B64_LEN = 24000;
 const MAX_SNG_BYTES = 2 * 1024 * 1024;
+const MAX_ZIP_BYTES = 32 * 1024 * 1024;
+const MAX_MD5_BYTES = 16 * 1024 * 1024;
+const MAX_ZIP_TOTAL_EXTRACTED = 64 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 512;
 const REMOTE_FETCH_TIMEOUT_MS = 15000;
 const PAL_CLOCK_HZ = 985248;
 const NTSC_CLOCK_HZ = 1022727;
@@ -174,7 +178,7 @@ function ampToDb(a) {
   return a > 1e-6 ? 20 * Math.log10(a) : -120;
 }
 
-const UNSUPPORTED_EXT_ALLOWLIST = new Set(["sid", "psid", "rsid", "mid", "midi", "prg", "mod", "xm"]);
+const UNSUPPORTED_EXT_ALLOWLIST = new Set(["mid", "midi", "prg", "mod", "xm"]);
 const trackedOnce = new Set();
 let goatCounterEndpoint = null;
 
@@ -412,6 +416,7 @@ const el = {
   mobileTabs: $("mobile-tabs"),
   stage: $("stage"),
   songPillTitle: $("song-pill-title"),
+  modePill: $("mode-pill"),
   playlistBadge: $("playlist-badge"),
   hwPillText: $("hw-pill-text"),
   engine: $("engine-status"),
@@ -546,6 +551,9 @@ function applyI18nDom() {
   el.selStereo.title = isMultiSid
     ? t("stereoTip", "Stereo panning across multiple SID chips")
     : t("stereoMonoTip", "1-SID songs always play centered (Mono)");
+  if (currentMeta?.isSid) {
+    el.selMs.title = t("sidSpeedAutoTip", "Timing comes from C64 6510 CIA/VIC code");
+  }
   applyNormGain();
 }
 async function loadLanguage(lang, persist = false) {
@@ -653,9 +661,18 @@ let rollDragMoved = false;
 let rollSeekThrottleTimer = 0;
 let rollWheelSettleTimer = 0;
 let rollLastSentRow = -1;
+let rollLastSentSec = -1;
 let loopEnabled = typeof savedPrefs.loop === "boolean" ? savedPrefs.loop : true;
 let loopA = 0;
 let loopB = 0;
+let loopStartSec = 0;
+let loopEndSec = 0;
+let sidFrameCount = 0;
+let sidEffectiveHz = 0;
+let sidRollEvents = [];
+let sidLastRollSec = -1;
+const songlengthsMap = new Map();
+let songlengthsDbPromise = null;
 let currentRow = 0;
 let telemetry = null;
 let needsRedraw = true;
@@ -859,6 +876,7 @@ function showError(msg) {
 }
 
 function durationSec() {
+  if (currentMeta?.isSid) return currentMeta.durationSec || 180;
   return rowSecs[rowSecs.length - 1] || 0;
 }
 
@@ -926,13 +944,35 @@ function loopEndRow() {
 function updateLoopUi() {
   el.btnLoop.classList.toggle("active", loopEnabled);
   el.btnLoop.setAttribute("aria-pressed", String(loopEnabled));
+  const dur = durationSec();
+  if (currentMeta?.isSid) {
+    const endS = loopEndSec > loopStartSec + 0.1 ? loopEndSec : dur;
+    const full = loopStartSec <= 0.05 && (loopEndSec <= 0.1 || endS >= dur - 0.1);
+    el.btnLoopA.classList.toggle("active", loopEnabled && loopStartSec > 0.05);
+    el.btnLoopB.classList.toggle("active", loopEnabled && loopEndSec > 0.1 && loopEndSec < dur - 0.1);
+    el.loopLabel.textContent = !loopEnabled
+      ? "LOOP OFF"
+      : full
+        ? t("loopFull", "LOOP FULL")
+        : `${fmtClock(loopStartSec, false)}–${fmtClock(endS, false)}`;
+    if (loopEnabled && dur > 0) {
+      const a = clamp(loopStartSec / dur, 0, 1);
+      const b = clamp(endS / dur, a, 1);
+      el.tlLoop.hidden = false;
+      el.tlLoop.style.left = `${a * 100}%`;
+      el.tlLoop.style.width = `${Math.max(0, b - a) * 100}%`;
+    } else {
+      el.tlLoop.hidden = true;
+    }
+    workletNode?.port.postMessage({ type: "loopSec", enabled: loopEnabled, startSec: loopStartSec, endSec: loopEndSec });
+    return;
+  }
   const total = currentMeta?.totalRows || 0;
   const end = loopEndRow();
   const full = loopA === 0 && end === total;
   el.btnLoopA.classList.toggle("active", loopEnabled && loopA > 0);
   el.btnLoopB.classList.toggle("active", loopEnabled && end < total);
-  el.loopLabel.textContent = !loopEnabled ? "LOOP OFF" : full ? "LOOP FULL" : `ROW ${loopA}–${end}`;
-  const dur = durationSec();
+  el.loopLabel.textContent = !loopEnabled ? "LOOP OFF" : full ? t("loopFull", "LOOP FULL") : `ROW ${loopA}–${end}`;
   if (loopEnabled && dur > 0) {
     const a = (rowSecs[loopA] || 0) / dur;
     const b = (rowSecs[Math.min(end, rowSecs.length - 1)] || dur) / dur;
@@ -991,6 +1031,14 @@ function updateSyncDisplay(row) {
     el.tmSyncLamp.classList.remove("bar", "beat");
     return;
   }
+  if (currentMeta.isSid) {
+    const txt = playing && sidFrameCount > 0
+      ? `F${String(sidFrameCount % 1000000).padStart(6, "0")}`
+      : `${(currentMeta.format || "psid").toUpperCase()} V${currentMeta.formatVersion || 2}`;
+    setVfd(el.tmSync, txt);
+    el.tmSyncLamp.classList.remove("bar", "beat");
+    return;
+  }
   const barRows = Math.max(1, currentMeta.barRows || 16);
   const beatRows = barRows === 12 ? 3 : 4;
   const r = Math.max(0, row | 0);
@@ -1005,6 +1053,11 @@ function updateSyncDisplay(row) {
 function updateTempoDisplay() {
   if (!currentMeta) {
     setVfd(el.tmBpm, showRawTempo ? "--- TKS" : "--- BPM");
+    return;
+  }
+  if (currentMeta.isSid) {
+    const hz = sidEffectiveHz > 1 ? sidEffectiveHz : (isNtsc ? 60 : 50);
+    setVfd(el.tmBpm, `${hz.toFixed(1).padStart(5, " ")}HZ`);
     return;
   }
   const maxEnd = Math.max(0, rowSecs.length - 1);
@@ -1055,7 +1108,12 @@ function updateHwSummary() {
   const s = `${n}× ${models} · ${isNtsc ? "NTSC" : "PAL"} · ${speedLabel().toLowerCase()}`;
   setText(el.chipSummary, s);
   setText(el.hwPillText, s);
-  setVfd(el.tmClock, `${isNtsc ? "NTSC" : "PAL"} ${speedLabel()} ${frameHz()}HZ`);
+  if (currentMeta.isSid) {
+    const hz = Math.round(sidEffectiveHz > 1 ? sidEffectiveHz : (isNtsc ? 60 : 50));
+    setVfd(el.tmClock, `${isNtsc ? "NTSC" : "PAL"} ${hz}HZ`);
+  } else {
+    setVfd(el.tmClock, `${isNtsc ? "NTSC" : "PAL"} ${speedLabel()} ${frameHz()}HZ`);
+  }
 }
 
 // ---------- dynamic UI construction ----------
@@ -1116,7 +1174,7 @@ function rebuildStage(numSids) {
     segCtl.setAttribute("aria-label", `SID ${c + 1} chip model`);
     const addr = document.createElement("span");
     addr.className = "chip-addr";
-    addr.textContent = `$${hex(CHIP_ADDR[c], 4)}`;
+    addr.textContent = `$${hex(currentMeta?.sidAddresses?.[c] ?? CHIP_ADDR[c], 4)}`;
     const filter = makeVfdLine(20, "chip-filter", { pitch: 1.75 });
     top.append(title, segCtl, addr, filter.canvas);
 
@@ -1387,6 +1445,37 @@ function drawModBridges(numSids, bridgeFlags) {
 function renderTelemetry(t) {
   const clockHz = isNtsc ? NTSC_CLOCK_HZ : PAL_CLOCK_HZ;
   const regs = t.regs;
+  if (typeof t.frameCount === "number") sidFrameCount = t.frameCount;
+  if (typeof t.effectiveHz === "number" && t.effectiveHz > 0) {
+    const prevHz = Math.round(sidEffectiveHz);
+    sidEffectiveHz = t.effectiveHz;
+    if (currentMeta?.isSid && Math.round(sidEffectiveHz) !== prevHz) {
+      updateHwSummary();
+    }
+  }
+  if (currentMeta?.isSid && typeof t.sec === "number" && (t.sec !== sidLastRollSec || sidRollEvents.length === 0)) {
+    if (t.sec < sidLastRollSec - 0.1) sidRollEvents = [];
+    const clk = isNtsc ? NTSC_CLOCK_HZ : PAL_CLOCK_HZ;
+    const notes = new Float32Array(t.numSids * 3);
+    for (let v = 0; v < t.numSids * 3; v++) {
+      const cOff = Math.floor(v / 3) * REGS_PER_CHIP;
+      const o = cOff + (v % 3) * 7;
+      const ctrl = regs[o + 4];
+      const freq = regs[o] | (regs[o + 1] << 8);
+      if ((ctrl & 0x01) !== 0 && (ctrl & 0xF0) !== 0 && freq > 0) {
+        const hz = (freq * clk) / 16777216;
+        const midi = 69 + 12 * Math.log2(hz / 440);
+        notes[v] = Number.isFinite(midi) && midi >= 12 && midi <= 108 ? midi : -1;
+      } else {
+        notes[v] = -1;
+      }
+    }
+    sidRollEvents.push({ t: t.sec, notes });
+    sidLastRollSec = t.sec;
+    const cutoff = t.sec - (ROLL_WINDOW_SEC + 1.5);
+    while (sidRollEvents.length > 0 && sidRollEvents[0].t < cutoff) sidRollEvents.shift();
+    rollDirty = true;
+  }
   const len = scopeLen;
   const mTab = activeMobileTab();
   const drawVoices = !mTab || mTab === "voices";
@@ -1473,12 +1562,13 @@ function renderTelemetry(t) {
       { k: "gap", w: compact ? 2 : 3 },
       { k: "seg", s: note, n: 3, c: noteCol }
     ];
-    if (wide) {
+    if (wide && !currentMeta?.isSid) {
       parts.push(lbl("PAT"), seg(pat < 0xFF ? hex(pat, 2) : "--", 2, VFD_CYAN));
     }
+    if (!currentMeta?.isSid) {
+      parts.push(lbl("INS"), seg(ins ? hex(ins, 2) : "--", 2, VFD_AMBER));
+    }
     parts.push(
-      lbl("INS"),
-      seg(ins ? hex(ins, 2) : "--", 2, VFD_AMBER),
       { k: "dot", s: name, n: 0, c: hdrCol },
       { k: "flex" }
     );
@@ -1574,8 +1664,9 @@ function renderTelemetry(t) {
         const hexCol = active ? VFD_CYAN : VFD_WHITE;
         const showAdsr = !regUi[c][v].w || regUi[c][v].w >= 345;
         const pad = regUi[c][v].w && regUi[c][v].w < 375 ? 3 : undefined;
+        const chipBase = currentMeta?.sidAddresses?.[c] ?? CHIP_ADDR[c];
         const parts = [
-          seg(`$${hex(CHIP_ADDR[c] + v * 7, 4)}`, 5, VFD_CYAN, pad),
+          seg(`$${hex(chipBase + v * 7, 4)}`, 5, VFD_CYAN, pad),
           lbl(`V${c * 3 + v + 1}`),
           lbl("F"), seg(hex(regs[r] | (regs[r + 1] << 8), 4), 4, hexCol, pad),
           lbl("PW"), seg(hex(regs[r + 2] | ((regs[r + 3] & 15) << 8), 3), 3, hexCol, pad)
@@ -1593,8 +1684,9 @@ function renderTelemetry(t) {
       }
       const resRoute = regs[o + 23];
       const modeVol = regs[o + 24];
+      const chipBase = currentMeta?.sidAddresses?.[c] ?? CHIP_ADDR[c];
       regUi[c][3].set([
-        seg(`$${hex(CHIP_ADDR[c] + 21, 4)}`, 5, VFD_CYAN),
+        seg(`$${hex(chipBase + 21, 4)}`, 5, VFD_CYAN),
         lbl("FLT"),
         lbl("CUT"), seg(hex((regs[o + 21] & 7) | (regs[o + 22] << 3), 3), 3, VFD_CYAN),
         lbl("R"), seg(hex(resRoute >> 4, 1), 1, VFD_CYAN),
@@ -1752,8 +1844,9 @@ function drawPianoRoll(playSec) {
   const winEnd = (scrollCol + maxCols) / colsPerSec;
   const pitchSpan = Math.max(1, rollMaxMidi - rollMinMidi);
   const singleSid = (currentMeta?.numSids || 1) === 1;
+  const hasSidRoll = Boolean(currentMeta?.isSid && sidRollEvents.length > 0);
 
-  if (rollNoteCount > 0) {
+  if (rollNoteCount > 0 || hasSidRoll) {
     const totalCells = maxCols * maxRows;
     if (rollOwner.length < totalCells) {
       const cap = Math.max(totalCells, 4096);
@@ -1764,6 +1857,47 @@ function drawPianoRoll(playSec) {
     rollAlpha.fill(0, 0, totalCells);
 
     const mask = computeMuteMask();
+    if (hasSidRoll) {
+      let loM = 127;
+      let hiM = 0;
+      for (const ev of sidRollEvents) {
+        for (let v = 0; v < ev.notes.length; v++) {
+          const m = ev.notes[v];
+          if (m >= 0) {
+            if (m < loM) loM = m;
+            if (m > hiM) hiM = m;
+          }
+        }
+      }
+      if (loM <= hiM) {
+        const minM = Math.max(12, Math.floor(loM) - 3);
+        const maxM = Math.min(108, Math.ceil(hiM) + 3);
+        rollMinMidi = minM;
+        rollMaxMidi = maxM - minM < 24 ? Math.min(108, minM + 24) : maxM;
+      }
+      const sidSpan = Math.max(1, rollMaxMidi - rollMinMidi);
+      for (let ei = 0; ei < sidRollEvents.length; ei++) {
+        const ev = sidRollEvents[ei];
+        const nextT = ei + 1 < sidRollEvents.length ? sidRollEvents[ei + 1].t : ev.t + 0.04;
+        const c0 = Math.max(0, Math.round(ev.t * colsPerSec) - scrollCol);
+        const c1 = Math.min(maxCols - 1, Math.max(c0, Math.round(nextT * colsPerSec) - scrollCol));
+        if (c1 < 0 || c0 >= maxCols) continue;
+        const isPlay = Math.abs(playSec - ev.t) < 0.08;
+        for (let v = 0; v < ev.notes.length; v++) {
+          if ((mask & (1 << v)) !== 0) continue;
+          const m = ev.notes[v];
+          if (m < 0) continue;
+          const ci = singleSid ? (v % 3) : (Math.floor(v / 3) % 3);
+          const val = (ci + 1) | (isPlay ? 4 : 0);
+          const inten = isPlay ? 255 : 175;
+          const normY = clamp((rollMaxMidi - m) / sidSpan, 0, 1);
+          const row = clamp(Math.floor(normY * (maxRows - 1)), 0, maxRows - 1);
+          for (let col = c0; col <= c1; col++) {
+            writeVfdRollDot(maxCols, maxRows, col, row, val, inten);
+          }
+        }
+      }
+    } else {
     const curveBase = 1 + rollNoteCount * ROLL_NOTE_STRIDE;
     const searchStart = winStart - 12.0;
     let lo = 0;
@@ -1836,6 +1970,7 @@ function drawPianoRoll(playSec) {
           writeVfdRollDot(maxCols, maxRows, col, row, val, baseInt);
         }
       }
+    }
     }
 
     const dimPaths = [new Path2D(), new Path2D(), new Path2D()];
@@ -2228,8 +2363,8 @@ function syncMediaSessionMeta() {
   const sub = currentMeta.subtuneCount > 1 ? ` · Subtune ${(currentMeta.subtuneIndex || 0) + 1}/${currentMeta.subtuneCount}` : "";
   try {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: currentMeta.title || "Imported .sng",
-      artist: currentMeta.author || "ChipForge .sng Player",
+      title: currentMeta.title || (currentMeta.isSid ? "Imported .sid" : "Imported .sng"),
+      artist: currentMeta.author || "ChipForge Web Player",
       album: `${currentMeta.copyright ? `${currentMeta.copyright} · ` : ""}${n}× SID (${isNtsc ? "NTSC" : "PAL"})${sub}`,
       artwork: [
         { src: new URL("./icons/icon-256.png", location.href).href, sizes: "256x256", type: "image/png" },
@@ -2275,15 +2410,15 @@ function initMediaSessionHandlers() {
   bind("stop", () => stop());
   bind("seekbackward", (d) => {
     if (!currentMeta) return;
-    seekRow(rowAtSec(clamp(lastSec - (d?.seekOffset || SEEK_STEP_SEC), 0, durationSec())));
+    seekSec(clamp(lastSec - (d?.seekOffset || SEEK_STEP_SEC), 0, durationSec()));
   });
   bind("seekforward", (d) => {
     if (!currentMeta) return;
-    seekRow(rowAtSec(clamp(lastSec + (d?.seekOffset || SEEK_STEP_SEC), 0, durationSec())));
+    seekSec(clamp(lastSec + (d?.seekOffset || SEEK_STEP_SEC), 0, durationSec()));
   });
   bind("seekto", (d) => {
     if (!currentMeta || typeof d?.seekTime !== "number") return;
-    seekRow(rowAtSec(clamp(d.seekTime, 0, durationSec())));
+    seekSec(clamp(d.seekTime, 0, durationSec()));
   });
   bind("previoustrack", () => stepTrackOrSubtune(-1));
   bind("nexttrack", () => stepTrackOrSubtune(1));
@@ -2305,7 +2440,7 @@ function stepTrackOrSubtune(delta) {
       return;
     }
   }
-  seekRow(0);
+  seekSec(0);
 }
 
 // ---------- master volume, playlist & shareable links ----------
@@ -2348,17 +2483,29 @@ function hashSngBytes(bytes) {
   return `${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_${bytes.length}`;
 }
 
-function buildNormCacheKey(bytes, subtune) {
+function isSidBytes(bytes) {
+  return Boolean(
+    bytes && bytes.length >= 4 &&
+    (bytes[0] === 0x50 || bytes[0] === 0x52) &&
+    bytes[1] === 0x53 && bytes[2] === 0x49 && bytes[3] === 0x44
+  );
+}
+
+function buildNormCacheKey(bytes, subtune, durationSec) {
   let chipMask = 0;
   for (let c = 0; c < 3; c++) if (chipIs6581[c]) chipMask |= (1 << c);
   const ms = Number(el.selMs.value);
   const ntsc = ntscUserOverride ? (isNtsc ? 1 : 0) : -1;
+  const isSid = isSidBytes(bytes);
+  const dur = Number(durationSec) || currentMeta?.durationSec || 180;
+  const durBucket = isSid ? Math.round(dur) : 0;
   return {
-    key: `${hashSngBytes(bytes)}|${subtune}|${chipMask}|${ms}|${ntsc}|${savedStereoMode}`,
+    key: `${hashSngBytes(bytes)}|${subtune}|${chipMask}|${ms}|${ntsc}|${savedStereoMode}|${durBucket}`,
     chipMask,
     ms,
     ntsc,
-    stereo: savedStereoMode
+    stereo: savedStereoMode,
+    durationSec: dur
   };
 }
 
@@ -2420,8 +2567,8 @@ function ensureNormWorker() {
   }
 }
 
-function scanLoudnessForBytes(bytes, subtune, immediate = false) {
-  const { key, chipMask, ms, ntsc, stereo } = buildNormCacheKey(bytes, subtune);
+function scanLoudnessForBytes(bytes, subtune, immediate = false, durationSec = currentMeta?.durationSec || 180) {
+  const { key, chipMask, ms, ntsc, stereo, durationSec: dur } = buildNormCacheKey(bytes, subtune, durationSec);
   const jobId = ++normJobSeq;
   const cache = loadNormCache();
   const cached = cache[key];
@@ -2449,7 +2596,7 @@ function scanLoudnessForBytes(bytes, subtune, immediate = false) {
     });
     const bytesCopy = bytes.slice(0);
     normWorker.postMessage(
-      { type: "analyze", jobId, bytes: bytesCopy, subtune, chipMask, ms, ntsc, stereo },
+      { type: "analyze", jobId, bytes: bytesCopy, subtune, chipMask, ms, ntsc, stereo, durationSec: dur },
       [bytesCopy.buffer]
     );
   });
@@ -2462,7 +2609,8 @@ function requestLoudnessScan(immediate = false) {
     applyNormGain(immediate);
     return;
   }
-  const { key } = buildNormCacheKey(currentSngBytes, currentMeta.subtuneIndex || 0);
+  const dur = currentMeta.durationSec || 180;
+  const { key } = buildNormCacheKey(currentSngBytes, currentMeta.subtuneIndex || 0, dur);
   const cached = loadNormCache()[key];
   if (cached && Number.isFinite(cached.gainDb)) {
     normLastReport = cached;
@@ -2470,7 +2618,7 @@ function requestLoudnessScan(immediate = false) {
     applyNormGain(immediate);
     return;
   }
-  scanLoudnessForBytes(currentSngBytes, currentMeta.subtuneIndex || 0, immediate);
+  scanLoudnessForBytes(currentSngBytes, currentMeta.subtuneIndex || 0, immediate, dur);
 }
 
 function applyMasterVolume() {
@@ -2538,7 +2686,7 @@ async function decompressBytes(bytes, maxOutBytes = MAX_SNG_BYTES) {
       total += value.byteLength;
       if (total > maxOutBytes) {
         await reader.cancel();
-        throw new Error("Shared .sng exceeds maximum allowed size.");
+        throw new Error("Shared song exceeds maximum allowed size.");
       }
       chunks.push(value);
     }
@@ -2557,12 +2705,12 @@ async function decompressBytes(bytes, maxOutBytes = MAX_SNG_BYTES) {
 async function readResponseWithLimit(resp, maxBytes = MAX_SNG_BYTES) {
   const cl = Number(resp.headers.get("content-length"));
   if (Number.isFinite(cl) && cl > maxBytes) {
-    throw new Error(`Remote .sng exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+    throw new Error(`Remote file exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
   }
   if (!resp.body?.getReader) {
     const buf = await resp.arrayBuffer();
     if (buf.byteLength > maxBytes) {
-      throw new Error(`Remote .sng exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+      throw new Error(`Remote file exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
     }
     return buf;
   }
@@ -2576,7 +2724,7 @@ async function readResponseWithLimit(resp, maxBytes = MAX_SNG_BYTES) {
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel();
-      throw new Error(`Remote .sng exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+      throw new Error(`Remote file exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
     }
     chunks.push(value);
   }
@@ -2615,7 +2763,8 @@ async function shareCurrentSong() {
     const packed = await compressBytes(currentSngBytes);
     const b64 = toBase64Url(packed);
     if (b64.length > MAX_HASH_B64_LEN) return null;
-    return `${base}#sng=${b64}`;
+    const prefix = currentMeta?.isSid ? "sid" : "sng";
+    return `${base}#${prefix}=${b64}`;
   };
 
   // Preserve Safari clipboard user-gesture by passing an async Blob promise to ClipboardItem when available.
@@ -2639,7 +2788,7 @@ async function shareCurrentSong() {
       return;
     } catch {
       if (tooLarge) {
-        setStatus("idle", "Song too large for URL hash — host .sng and use ?url=...");
+        setStatus("idle", "Song too large for URL hash — host the file and use ?url=...");
         return;
       }
       if (resolvedUrl) {
@@ -2652,7 +2801,7 @@ async function shareCurrentSong() {
   try {
     const shareUrl = await buildHashUrl();
     if (!shareUrl) {
-      setStatus("idle", "Song too large for URL hash — host .sng and use ?url=...");
+      setStatus("idle", "Song too large for URL hash — host the file and use ?url=...");
       return;
     }
     try {
@@ -2665,6 +2814,122 @@ async function shareCurrentSong() {
   } catch {
     showError("Could not encode share link in this browser.");
   }
+}
+
+// ---------- Songlengths.md5 (IndexedDB persistence) ----------
+function openSonglengthsDb() {
+  if (songlengthsDbPromise) return songlengthsDbPromise;
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  songlengthsDbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open("cf_songlengths_db", 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains("entries")) {
+          req.result.createObjectStore("entries");
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return songlengthsDbPromise;
+}
+
+function parseSonglengthTime(tok) {
+  const m = /^(\d+):(\d{1,2})(?:\.(\d+))?(?:\([A-Za-z]+\))?$/.exec(tok);
+  if (!m) return 0;
+  const mins = Number(m[1]);
+  const secs = Number(m[2]);
+  const frac = m[3] ? Number(`0.${m[3]}`) : 0;
+  return mins * 60 + secs + frac;
+}
+
+function parseSonglengthsText(text) {
+  const parsed = new Map();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(";") || line.startsWith("[")) continue;
+    const eq = line.indexOf("=");
+    if (eq !== 32) continue;
+    const md5 = line.slice(0, 32).toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(md5)) continue;
+    const times = line.slice(eq + 1).trim().split(/\s+/).map(parseSonglengthTime);
+    if (times.some((s) => s > 0)) {
+      parsed.set(md5, times);
+    }
+  }
+  return parsed;
+}
+
+async function importSonglengthsMd5(file) {
+  if (file.size > MAX_MD5_BYTES) {
+    throw new Error(`“${file.name}” exceeds maximum supported Songlengths.md5 size (${Math.round(MAX_MD5_BYTES / (1024 * 1024))} MB).`);
+  }
+  const text = await file.text();
+  const parsed = parseSonglengthsText(text);
+  for (const [md5, times] of parsed) {
+    songlengthsMap.set(md5, times);
+  }
+  const db = await openSonglengthsDb();
+  if (db && parsed.size > 0) {
+    try {
+      const tx = db.transaction("entries", "readwrite");
+      const store = tx.objectStore("entries");
+      store.put(text, "__raw_md5__");
+    } catch { /* ignore quota */ }
+  }
+  if (currentMeta?.isSid && currentMeta.md5) {
+    const hit = lookupSonglength(currentMeta.md5, currentMeta.subtuneIndex || 0);
+    if (hit > 0) applySidDuration(hit);
+  }
+  setStatus("ok", `Loaded Songlengths.md5 (${parsed.size.toLocaleString()} entries)`);
+  trackOnce("/player/event/songlengths_loaded");
+}
+
+function lookupSonglength(md5, subtuneIdx) {
+  if (!md5) return 0;
+  const arr = songlengthsMap.get(md5.toLowerCase());
+  if (!arr || !arr.length) return 0;
+  return arr[subtuneIdx | 0] || 0;
+}
+
+function applySidDuration(sec) {
+  if (!currentMeta?.isSid || !(sec > 0)) return;
+  currentMeta.durationSec = sec;
+  workletNode?.port.postMessage({ type: "durationSec", sec });
+  updateTimingUi();
+  requestLoudnessScan();
+}
+
+async function restoreSonglengthsFromDb() {
+  const db = await openSonglengthsDb();
+  if (!db) return;
+  await new Promise((resolve) => {
+    try {
+      const req = db.transaction("entries", "readonly").objectStore("entries").get("__raw_md5__");
+      req.onsuccess = () => {
+        try {
+          const text = req.result;
+          if (typeof text === "string" && text.length) {
+            for (const [md5, times] of parseSonglengthsText(text)) {
+              songlengthsMap.set(md5, times);
+            }
+            if (currentMeta?.isSid && currentMeta.md5) {
+              const hit = lookupSonglength(currentMeta.md5, currentMeta.subtuneIndex || 0);
+              if (hit > 0) applySidDuration(hit);
+            }
+          }
+        } finally {
+          resolve();
+        }
+      };
+      req.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
 }
 
 // ---------- worklet messages ----------
@@ -2700,12 +2965,43 @@ function handleWorkletMessage(msg) {
           playlist = pendingLoad.playlist;
           playlistIdx = pendingLoad.playlistIdx;
         }
-        trackEvent(pendingLoad.isLocalUpload ? "/player/event/sng_loaded_local" : "/player/event/demo_played");
+        const evName = msg.meta?.isSid ? "/player/event/sid_loaded_local" : "/player/event/sng_loaded_local";
+        trackEvent(pendingLoad.isLocalUpload ? evName : "/player/event/demo_played");
         pendingLoad = null;
       }
       const firstLoad = !currentMeta;
       currentMeta = msg.meta;
       rowSecs = msg.rowSecs;
+      sidRollEvents = [];
+      sidLastRollSec = -1;
+      sidFrameCount = 0;
+      sidEffectiveHz = msg.meta.effectiveHz || 0;
+      loopStartSec = 0;
+      loopEndSec = 0;
+      ntscUserOverride = false;
+      if (Array.isArray(msg.meta.chipModels6581)) {
+        for (let c = 0; c < 3; c++) {
+          chipIs6581[c] = Boolean(msg.meta.chipModels6581[c]);
+        }
+      } else {
+        chipIs6581.fill(false);
+      }
+      if (msg.meta.isSid) {
+        const matched = lookupSonglength(msg.meta.md5, msg.meta.subtuneIndex || 0);
+        if (matched > 0) {
+          currentMeta.durationSec = matched;
+          workletNode?.port.postMessage({ type: "durationSec", sec: matched });
+        }
+        el.modePill.textContent = `${(msg.meta.format || "psid").toUpperCase()} v${msg.meta.formatVersion || 2}`;
+        el.selMs.value = "-1";
+        el.selMs.disabled = true;
+        el.selMs.title = t("sidSpeedAutoTip", "Timing comes from C64 6510 CIA/VIC code");
+      } else {
+        el.modePill.textContent = "GT2 .sng";
+        el.selMs.value = "-1";
+        el.selMs.disabled = false;
+        el.selMs.title = t("speedTip", "Playback speed");
+      }
       setRollData(msg.rollData);
       songEnded = false;
       playing = msg.playing;
@@ -2720,13 +3016,13 @@ function handleWorkletMessage(msg) {
       el.btnPal.setAttribute("aria-pressed", String(!isNtsc));
       el.btnNtsc.classList.toggle("active", isNtsc);
       el.btnNtsc.setAttribute("aria-pressed", String(isNtsc));
-      const title = msg.meta.title || "Imported SNG";
+      const title = msg.meta.title || (msg.meta.isSid ? "Imported SID" : "Imported SNG");
       setText(el.songPillTitle, title);
       el.songPillTitle.parentElement.title = title;
       setDot(el.tmTitle, title);
       setDot(el.tmAuthor, msg.meta.author || "—");
       setDot(el.tmCopy, msg.meta.copyright || "—");
-      document.title = `${title} — ChipForge .sng Player`;
+      document.title = `${title} — ChipForge ${msg.meta.isSid ? ".sid" : ".sng"} Player`;
       updateSyncDisplay(0);
       updateTempoDisplay();
       el.selSubtune.innerHTML = "";
@@ -2883,7 +3179,7 @@ async function ensureAudioReady() {
       playing = false;
       applyPlayingUi();
       trackEvent("/player/event/engine_error");
-      showError("AudioWorklet processor crashed — reload the page or open another .sng.");
+      showError("AudioWorklet processor crashed — reload the page or open another song.");
     };
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 4096;
@@ -2952,7 +3248,7 @@ async function ensureAudioReady() {
 
 async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) {
   if (!arrayBuffer || arrayBuffer.byteLength > MAX_SNG_BYTES) {
-    showError(`File exceeds maximum supported .sng size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
+    showError(`File exceeds maximum supported song size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
     return;
   }
   await ensureAudioReady();
@@ -2973,8 +3269,9 @@ async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) 
     playlistIdx: source.playlistIdx ?? -1,
     isLocalUpload
   };
-  if (normEnabled && wantPlay) {
-    const { key } = buildNormCacheKey(pendingLoad.bytes, 0);
+  const isSid = isSidBytes(pendingLoad.bytes);
+  if (normEnabled && wantPlay && !isSid) {
+    const { key } = buildNormCacheKey(pendingLoad.bytes, 0, 180);
     const cached = loadNormCache()[key];
     if (cached && Number.isFinite(cached.gainDb)) {
       normLastReport = cached;
@@ -2983,7 +3280,7 @@ async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) 
     } else {
       setStatus("busy", "Normalizing…");
       const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 4000));
-      const res = await Promise.race([scanLoudnessForBytes(pendingLoad.bytes, 0, true), timeout]);
+      const res = await Promise.race([scanLoudnessForBytes(pendingLoad.bytes, 0, true, 180), timeout]);
       if (!pendingLoad || pendingLoad.loadId !== loadId) return;
       if (res && Number.isFinite(res.gainDb)) {
         normLastReport = res;
@@ -2992,8 +3289,8 @@ async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) 
       }
     }
   }
-  setStatus("busy", "Parsing .sng…");
-  workletNode.port.postMessage({ type: "load", loadId, seq, bytes: arrayBuffer, subtune: 0, autoPlay: wantPlay });
+  setStatus("busy", "Loading song…");
+  workletNode.port.postMessage({ type: "load", loadId, seq, bytes: arrayBuffer, subtune: -1, autoPlay: wantPlay });
 }
 
 async function playPlaylistIndex(idx, autoPlay = true, nextPlaylist = null) {
@@ -3010,7 +3307,7 @@ async function playPlaylistIndex(idx, autoPlay = true, nextPlaylist = null) {
       await loadSngBuffer(buf, autoPlay, false, { demoId: item.demoId, playlist: list, playlistIdx: idx });
     } else if (item.file) {
       if (item.file.size > MAX_SNG_BYTES) {
-        throw new Error(`“${item.file.name}” exceeds maximum supported .sng size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
+        throw new Error(`“${item.file.name}” exceeds maximum supported file size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
       }
       await loadSngBuffer(await item.file.arrayBuffer(), autoPlay, true, { playlist: list, playlistIdx: idx });
     }
@@ -3030,24 +3327,24 @@ async function loadRemoteUrl(rawUrl, autoPlay = true) {
     const parsed = new URL(rawUrl, location.href);
     const sameOriginHttp = parsed.protocol === "http:" && location.protocol === "http:" && parsed.origin === location.origin;
     if (parsed.protocol !== "https:" && !sameOriginHttp) {
-      showError("Only HTTPS or same-origin HTTP .sng URLs are allowed.");
+      showError("Only HTTPS or same-origin HTTP song URLs are allowed.");
       return;
     }
     if (parsed.origin !== location.origin) {
-      const ok = window.confirm(`Load external .sng file from ${parsed.hostname}?\n\n${parsed.href}`);
+      const ok = window.confirm(`Load external song file from ${parsed.hostname}?\n\n${parsed.href}`);
       if (!ok) {
-        setStatus("idle", "External .sng load cancelled");
+        setStatus("idle", "External song load cancelled");
         return;
       }
     }
     await ensureAudioReady();
-    setStatus("busy", "Fetching remote .sng…");
+    setStatus("busy", "Fetching remote song…");
     const fetchOpts = { referrerPolicy: "no-referrer" };
     if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
       fetchOpts.signal = AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS);
     }
     const resp = await fetch(parsed.href, fetchOpts);
-    if (!resp.ok) throw new Error(`Could not fetch .sng (${resp.status})`);
+    if (!resp.ok) throw new Error(`Could not fetch song (${resp.status})`);
     const buf = await readResponseWithLimit(resp, MAX_SNG_BYTES);
     await loadSngBuffer(buf, autoPlay, false, { url: parsed.href, playlist: [], playlistIdx: -1 });
   } catch (e) {
@@ -3055,26 +3352,171 @@ async function loadRemoteUrl(rawUrl, autoPlay = true) {
   }
 }
 
+async function inflateRawBounded(bytes, maxBytes) {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("This browser lacks DecompressionStream('deflate-raw') for ZIP extraction.");
+  }
+  const ds = new DecompressionStream("deflate-raw");
+  const writer = ds.writable.getWriter();
+  const writeDone = writer.write(bytes).then(() => writer.close()).catch(() => {});
+  const reader = ds.readable.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("ZIP entry exceeds maximum allowed uncompressed size.");
+      }
+      chunks.push(value);
+    }
+    await writeDone;
+  } catch (err) {
+    writer.abort().catch(() => {});
+    throw err;
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const ch of chunks) {
+    out.set(ch, off);
+    off += ch.byteLength;
+  }
+  return out;
+}
+
+async function extractZipFiles(zipFile) {
+  if (zipFile.size > MAX_ZIP_BYTES) {
+    throw new Error(`“${zipFile.name}” exceeds maximum supported .zip size (${Math.round(MAX_ZIP_BYTES / (1024 * 1024))} MB).`);
+  }
+  const buf = await zipFile.arrayBuffer();
+  const view = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  const len = bytes.length;
+  if (len < 22) throw new Error(`“${zipFile.name}” is not a valid ZIP archive.`);
+
+  let eocd = -1;
+  const minPos = Math.max(0, len - 65557);
+  for (let i = len - 22; i >= minPos; i--) {
+    if (view.getUint32(i, true) === 0x06054b50 && i + 22 + view.getUint16(i + 20, true) === len) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error(`“${zipFile.name}” is missing a ZIP central directory.`);
+
+  const totalEntries = view.getUint16(eocd + 10, true);
+  const cdOffset = view.getUint32(eocd + 16, true);
+  const cdSize = view.getUint32(eocd + 12, true);
+  if (totalEntries === 0xFFFF || cdOffset === 0xFFFFFFFF || cdSize === 0xFFFFFFFF) {
+    throw new Error(`“${zipFile.name}” uses unsupported ZIP64 extensions.`);
+  }
+  if (cdOffset + cdSize > len) throw new Error(`“${zipFile.name}” has a truncated ZIP central directory.`);
+
+  const utf8 = new TextDecoder("utf-8", { fatal: false });
+  const extracted = [];
+  let totalExtracted = 0;
+  let pos = cdOffset;
+  for (let i = 0; i < totalEntries && pos + 46 <= len && extracted.length < MAX_ZIP_ENTRIES; i++) {
+    if (view.getUint32(pos, true) !== 0x02014b50) break;
+    const encrypted = (view.getUint16(pos + 8, true) & 1) !== 0;
+    const method = view.getUint16(pos + 10, true);
+    const compSize = view.getUint32(pos + 20, true);
+    const uncompSize = view.getUint32(pos + 24, true);
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    const localOff = view.getUint32(pos + 42, true);
+    const nameStart = pos + 46;
+    const nameEnd = nameStart + nameLen;
+    pos = nameEnd + extraLen + commentLen;
+    if (nameEnd > len) break;
+    if (encrypted) continue;
+
+    const fullName = utf8.decode(bytes.subarray(nameStart, nameEnd));
+    if (fullName.endsWith("/") || fullName.startsWith("__MACOSX/")) continue;
+    const baseName = fullName.split(/[/\\]/).pop() || fullName;
+    const isMd5 = /(?:songlengths\.md5|\.md5)$/i.test(baseName);
+    const isSong = /\.(sng|sid|psid|rsid)$/i.test(baseName);
+    if (!isMd5 && !isSong) continue;
+
+    const maxBytes = isMd5 ? MAX_MD5_BYTES : MAX_SNG_BYTES;
+    const budget = Math.min(maxBytes, MAX_ZIP_TOTAL_EXTRACTED - totalExtracted);
+    if (budget <= 0) break;
+    if (uncompSize > budget || localOff + 30 > len) continue;
+    if (view.getUint32(localOff, true) !== 0x04034b50) continue;
+    const lNameLen = view.getUint16(localOff + 26, true);
+    const lExtraLen = view.getUint16(localOff + 28, true);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const dataEnd = dataStart + compSize;
+    if (dataEnd > len) continue;
+
+    const slice = bytes.subarray(dataStart, dataEnd);
+    let content;
+    if (method === 0) {
+      if (slice.byteLength > budget) continue;
+      content = slice.slice();
+    } else if (method === 8) {
+      content = await inflateRawBounded(slice, budget);
+    } else {
+      continue;
+    }
+    totalExtracted += content.byteLength;
+    extracted.push(new File([content], baseName));
+  }
+  return extracted;
+}
+
 async function loadFiles(fileList) {
-  const all = Array.from(fileList || []).filter(Boolean);
-  if (!all.length) return;
-  const sngFiles = all.filter((f) => /\.sng$/i.test(f.name));
-  if (!sngFiles.length) {
+  const inputFiles = Array.from(fileList || []).filter(Boolean);
+  if (!inputFiles.length) return;
+  const all = [];
+  for (const f of inputFiles) {
+    if (/\.zip$/i.test(f.name)) {
+      try {
+        const inner = await extractZipFiles(f);
+        if (!inner.length) {
+          showError(`“${f.name}” contains no supported .sng, .sid, or Songlengths.md5 files.`);
+          return;
+        }
+        trackOnce("/player/event/zip_loaded");
+        all.push(...inner);
+      } catch (e) {
+        showError(String(e));
+        return;
+      }
+    } else {
+      all.push(f);
+    }
+  }
+  const md5Files = all.filter((f) => /(?:songlengths\.md5|\.md5)$/i.test(f.name));
+  for (const mf of md5Files) {
+    try {
+      await importSonglengthsMd5(mf);
+    } catch (e) {
+      showError(`Could not parse ${mf.name}: ${String(e)}`);
+    }
+  }
+  const songFiles = all.filter((f) => /\.(sng|sid|psid|rsid)$/i.test(f.name));
+  if (!songFiles.length) {
+    if (md5Files.length) return;
     const first = all[0];
     const rawExt = (first.name.split(".").pop() || "").toLowerCase();
     const ext = UNSUPPORTED_EXT_ALLOWLIST.has(rawExt) ? rawExt : "other";
     trackEvent(`/player/event/unsupported_ext/${ext}`);
-    showError(`“${first.name}” is not a GoatTracker .sng file.`);
+    showError(`“${first.name}” is not a supported .sng or .sid file.`);
     return;
   }
-  const oversized = sngFiles.find((f) => f.size > MAX_SNG_BYTES);
+  const oversized = songFiles.find((f) => f.size > MAX_SNG_BYTES);
   if (oversized) {
-    showError(`“${oversized.name}” exceeds maximum supported .sng size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
+    showError(`“${oversized.name}” exceeds maximum supported file size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
     return;
   }
-  sngFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  const nextPlaylist = sngFiles.map((file) => ({ name: file.name, file }));
-  if (sngFiles.length > 1) trackOnce("/player/event/playlist_loaded");
+  songFiles.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const nextPlaylist = songFiles.map((file) => ({ name: file.name, file }));
+  if (songFiles.length > 1) trackOnce("/player/event/playlist_loaded");
   await playPlaylistIndex(0, true, nextPlaylist);
 }
 
@@ -3122,6 +3564,25 @@ function seekRow(row) {
   ensureFrame();
 }
 
+function seekSec(sec) {
+  if (!workletNode || !currentMeta) return;
+  if (!currentMeta.isSid) {
+    seekRow(rowAtSec(clamp(sec, 0, durationSec())));
+    return;
+  }
+  const t = clamp(Number(sec) || 0, 0, Math.max(0.1, durationSec()));
+  const seq = ++controlSeq;
+  songEnded = false;
+  discardBeforeSeq = seq;
+  sidRollEvents = [];
+  sidLastRollSec = -1;
+  workletNode.port.postMessage({ type: "seekSec", sec: t, seq });
+  resetTimeline(t);
+  syncMediaSessionPosition(t, true);
+  analyserTail = Math.max(analyserTail, 2);
+  ensureFrame();
+}
+
 function stop() {
   if (!workletNode || !currentMeta) return;
   cancelRollScrub();
@@ -3130,7 +3591,13 @@ function stop() {
   const seq = ++controlSeq;
   discardBeforeSeq = seq;
   workletNode.port.postMessage({ type: "play", value: false, seq });
-  workletNode.port.postMessage({ type: "seek", row: 0, seq });
+  if (currentMeta.isSid) {
+    sidRollEvents = [];
+    sidLastRollSec = -1;
+    workletNode.port.postMessage({ type: "seekSec", sec: 0, seq });
+  } else {
+    workletNode.port.postMessage({ type: "seek", row: 0, seq });
+  }
   resetTimeline(0);
   syncMediaSessionPosition(0, true);
   applyPlayingUi();
@@ -3144,8 +3611,13 @@ function toggleLoop() {
 
 function setLoopA() {
   if (!currentMeta) return;
-  loopA = currentRow;
-  if (loopB <= loopA) loopB = currentMeta.totalRows || loopA + 1;
+  if (currentMeta.isSid) {
+    loopStartSec = clamp(smoothPlaySec, 0, Math.max(0, durationSec() - 0.5));
+    if (loopEndSec > 0 && loopEndSec <= loopStartSec + 0.1) loopEndSec = durationSec();
+  } else {
+    loopA = currentRow;
+    if (loopB <= loopA) loopB = currentMeta.totalRows || loopA + 1;
+  }
   loopEnabled = true;
   trackOnce("/player/event/hw_used/loop_ab");
   updateLoopUi();
@@ -3153,8 +3625,13 @@ function setLoopA() {
 
 function setLoopB() {
   if (!currentMeta) return;
-  const total = currentMeta.totalRows || 1;
-  loopB = Math.min(total, Math.max(loopA + 1, currentRow + 1));
+  if (currentMeta.isSid) {
+    const dur = durationSec();
+    loopEndSec = clamp(Math.max(loopStartSec + 0.5, smoothPlaySec), 0.5, dur);
+  } else {
+    const total = currentMeta.totalRows || 1;
+    loopB = Math.min(total, Math.max(loopA + 1, currentRow + 1));
+  }
   loopEnabled = true;
   trackOnce("/player/event/hw_used/loop_ab");
   updateLoopUi();
@@ -3165,7 +3642,7 @@ el.btnRestart.onclick = () => {
   if (playlist.length > 1 && lastSec < 2.5) {
     playPlaylistIndex((playlistIdx - 1 + playlist.length) % playlist.length, true);
   } else {
-    seekRow(0);
+    seekSec(0);
   }
 };
 el.btnNext.onclick = () => {
@@ -3198,6 +3675,8 @@ el.btnLoopB.onclick = setLoopB;
 el.btnLoopClr.onclick = () => {
   loopA = currentMeta?.loopRow || 0;
   loopB = currentMeta?.totalRows || 0;
+  loopStartSec = 0;
+  loopEndSec = 0;
   updateLoopUi();
 };
 
@@ -3207,7 +3686,7 @@ el.seek.addEventListener("input", () => {
 });
 el.seek.addEventListener("change", () => {
   seekDragging = false;
-  seekRow(rowAtSec(Number(el.seek.value)));
+  seekSec(Number(el.seek.value));
 });
 el.seek.addEventListener("pointerup", () => { seekDragging = false; });
 el.seek.addEventListener("pointercancel", () => { seekDragging = false; });
@@ -3320,13 +3799,13 @@ window.addEventListener("keydown", (e) => {
     if (tag === "INPUT" && target.type === "range") return;
     if (currentMeta) {
       e.preventDefault();
-      seekRow(0);
+      seekSec(0);
     }
   } else if ((k === "ArrowLeft" || k === "ArrowRight") && currentMeta) {
     if (tag === "INPUT" && target.type === "range") return;
     e.preventDefault();
     const t = lastSec + (k === "ArrowLeft" ? -SEEK_STEP_SEC : SEEK_STEP_SEC);
-    seekRow(rowAtSec(clamp(t, 0, durationSec())));
+    seekSec(clamp(t, 0, durationSec()));
   } else if (k === "l" || k === "L") {
     toggleLoop();
   } else if (k === "a" || k === "A") {
@@ -3399,6 +3878,19 @@ function bindLoopHandle(handle, isStart) {
     const dur = durationSec();
     if (!(dur > 0) || r.width < 10) return;
     const frac = clamp((clientX - r.left) / r.width, 0, 1);
+    if (currentMeta.isSid) {
+      const targetS = clamp(frac * dur, 0, dur);
+      if (isStart) {
+        const endS = loopEndSec > 0.1 ? loopEndSec : dur;
+        loopStartSec = clamp(targetS, 0, Math.max(0, endS - 0.5));
+      } else {
+        loopEndSec = frac >= 0.995 ? 0 : clamp(targetS, loopStartSec + 0.5, dur);
+      }
+      loopEnabled = true;
+      trackOnce("/player/event/hw_used/loop_ab");
+      updateLoopUi();
+      return;
+    }
     const total = currentMeta.totalRows || 1;
     if (isStart) {
       const end = loopEndRow();
@@ -3443,15 +3935,23 @@ function cancelRollScrub() {
   rollDragPtrId = -1;
   rollDragMoved = false;
   rollLastSentRow = -1;
+  rollLastSentSec = -1;
   el.pianoRoll.classList.remove("scrubbing");
 }
 
 function flushRollScrubSeek(force = false) {
   if (rollScrubSec === null || !currentMeta) return;
+  if (currentMeta.isSid) {
+    if (force || rollLastSentSec < 0 || Math.abs(rollScrubSec - rollLastSentSec) >= 0.05) {
+      rollLastSentSec = rollScrubSec;
+      seekSec(rollScrubSec);
+    }
+    return;
+  }
   const r = rowAtSec(rollScrubSec);
   if (force || r !== rollLastSentRow) {
     rollLastSentRow = r;
-    seekRow(r);
+    seekSec(rollScrubSec);
   }
 }
 
@@ -3464,6 +3964,7 @@ function finishRollScrub(commit = true) {
   rollDragPtrId = -1;
   rollDragMoved = false;
   rollLastSentRow = -1;
+  rollLastSentSec = -1;
   el.pianoRoll.classList.remove("scrubbing");
   if (hadScrub) {
     rollDirty = true;
@@ -3494,6 +3995,7 @@ el.pianoRoll.addEventListener("pointerdown", (e) => {
   rollDragStartSec = rollScrubSec !== null ? rollScrubSec : smoothPlaySec;
   rollDragMoved = false;
   rollLastSentRow = -1;
+  rollLastSentSec = -1;
   el.pianoRoll.classList.add("scrubbing");
   try { el.pianoRoll.setPointerCapture(e.pointerId); } catch { /* ignore */ }
 });
@@ -3518,7 +4020,7 @@ el.pianoRoll.addEventListener("pointerup", (e) => {
     const r = el.pianoRoll.getBoundingClientRect();
     const frac = clamp((e.clientX - r.left - 3) / Math.max(12, r.width - 6), 0, 1);
     const targetSec = smoothPlaySec + (frac - ROLL_HEAD_FRAC) * ROLL_WINDOW_SEC;
-    seekRow(rowAtSec(clamp(targetSec, 0, durationSec())));
+    seekSec(clamp(targetSec, 0, durationSec()));
   }
 });
 el.pianoRoll.addEventListener("pointercancel", (e) => {
@@ -3600,18 +4102,19 @@ if ("launchQueue" in window) {
   });
 }
 (async () => {
-  const hashMatch = /^#sng=([A-Za-z0-9_-]+)$/.exec(location.hash);
+  await restoreSonglengthsFromDb();
+  const hashMatch = /^#(sng|sid)=([A-Za-z0-9_-]+)$/.exec(location.hash);
   if (hashMatch) {
     try {
-      if (hashMatch[1].length > MAX_HASH_B64_LEN) {
-        throw new Error("Shared .sng link exceeds maximum allowed size.");
+      if (hashMatch[2].length > MAX_HASH_B64_LEN) {
+        throw new Error("Shared link exceeds maximum allowed size.");
       }
-      const raw = await decompressBytes(fromBase64Url(hashMatch[1]), MAX_SNG_BYTES);
+      const raw = await decompressBytes(fromBase64Url(hashMatch[2]), MAX_SNG_BYTES);
       trackOnce("/player/event/launch_hash_link");
       await loadSngBuffer(raw.buffer, true, false);
       return;
     } catch (e) {
-      showError(e?.message ? `Could not decode shared .sng link: ${e.message}` : "Could not decode shared .sng link.");
+      showError(e?.message ? `Could not decode shared link: ${e.message}` : "Could not decode shared link.");
     }
   }
   const params = new URLSearchParams(location.search);
@@ -3628,7 +4131,7 @@ if ("launchQueue" in window) {
   }
 })();
 initMediaSessionHandlers();
-setStatus("idle", "Ready — open a .sng or play the demo");
+setStatus("idle", "Ready — open a .sng, .sid, or .zip, or play the demo");
 try {
   const gcCfg = JSON.parse($("goatcounter-cfg")?.textContent || "{}");
   if (gcCfg.endpoint) {

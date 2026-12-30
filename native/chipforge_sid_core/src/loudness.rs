@@ -1,3 +1,5 @@
+use crate::sid_parser::SidParseError;
+use crate::sid_player::SidPlayer;
 use crate::sng_parser::SngParseError;
 use crate::sng_player::SngPlayer;
 use std::f64::consts::PI;
@@ -228,6 +230,46 @@ pub fn analyze_sng_loudness(
     let max_frames = (duration_sec.ceil() as usize + 1)
         .min(MAX_SCAN_SEC)
         .saturating_mul(SCAN_SAMPLE_RATE as usize);
+    let mut acc = LoudnessAccumulator::new(SCAN_SAMPLE_RATE);
+    let mut out_l = [0.0f32; 1024];
+    let mut out_r = [0.0f32; 1024];
+    let mut rendered = 0usize;
+
+    while rendered < max_frames {
+        let alive = player.render(&mut out_l, &mut out_r);
+        acc.push_block(&out_l, &out_r);
+        rendered += out_l.len();
+        if !alive {
+            break;
+        }
+    }
+    Ok(acc.finish())
+}
+
+/// Offline-scans a `.sid` (PSID/RSID) song at `22.05 kHz` using a dedicated `SidPlayer` instance
+/// to compute a single static, pumping-free normalization gain (BS.1770 LUFS + peak cap).
+pub fn analyze_sid_loudness(
+    bytes: &[u8],
+    subtune: usize,
+    chip_is_6581: [bool; 3],
+    ntsc_override: Option<bool>,
+    stereo_mode: u8,
+    duration_sec: f64,
+) -> Result<LoudnessReport, SidParseError> {
+    let mut player = SidPlayer::new(SCAN_SAMPLE_RATE);
+    player.load_sid(bytes, Some(subtune))?;
+    for (c, &is_6581) in chip_is_6581.iter().enumerate() {
+        player.set_chip_is_6581(c, is_6581);
+    }
+    if let Some(ntsc) = ntsc_override {
+        player.set_ntsc(ntsc);
+    }
+    player.set_stereo_mode(stereo_mode);
+    let scan_sec = if duration_sec.is_finite() { duration_sec.clamp(10.0, 90.0) } else { 90.0 };
+    player.set_duration_sec(scan_sec);
+    player.set_loop_sec(false, 0.0, 0.0);
+
+    let max_frames = (scan_sec.ceil() as usize + 1).saturating_mul(SCAN_SAMPLE_RATE as usize);
     let mut acc = LoudnessAccumulator::new(SCAN_SAMPLE_RATE);
     let mut out_l = [0.0f32; 1024];
     let mut out_r = [0.0f32; 1024];

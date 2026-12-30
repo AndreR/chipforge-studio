@@ -3,20 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>ChipForge .sng Web Player — C64 Multi-SID reSID-fp</title>
-  <meta name="description" content="Standalone zero-install C64 Multi-SID &amp; GoatTracker 2 (.sng) player powered by Rust reSID-fp WebAssembly + AudioWorklet. Runs 100% locally in your browser.">
+  <title>ChipForge Web Player — C64 Multi-SID .sng &amp; .sid</title>
+  <meta name="description" content="Standalone zero-install C64 Multi-SID, GoatTracker 2 (.sng), and PSID/RSID (.sid) player powered by Rust reSID-fp WebAssembly + AudioWorklet. Runs 100% locally in your browser.">
   <meta name="theme-color" content="#0A0D11">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="ChipForge Studio">
-  <meta property="og:title" content="ChipForge .sng Web Player — C64 Multi-SID reSID-fp">
-  <meta property="og:description" content="Play 1–3 SID GoatTracker 2 / GTUltra (.sng) songs directly in your browser with cycle-modelled Rust reSID-fp, VFD oscilloscopes, Piano Roll &amp; Spectrum RTA. 100% local.">
+  <meta property="og:title" content="ChipForge Web Player — C64 Multi-SID .sng &amp; .sid">
+  <meta property="og:description" content="Play 1–3 SID GoatTracker 2 / GTUltra (.sng) and PSID/RSID (.sid) songs directly in your browser with Rust reSID-fp, VFD oscilloscopes, Piano Roll &amp; Spectrum RTA. 100% local.">
   <meta property="og:url" content="https://andrer.github.io/chipforge-studio/player/">
   <meta property="og:image" content="https://andrer.github.io/chipforge-studio/player/og-preview.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="ChipForge .sng Web Player — C64 Multi-SID reSID-fp">
-  <meta name="twitter:description" content="Zero-install C64 Multi-SID .sng player with Rust reSID-fp WASM, VFD scopes, Piano Roll &amp; Spectrum RTA.">
+  <meta name="twitter:title" content="ChipForge Web Player — C64 Multi-SID .sng &amp; .sid">
+  <meta name="twitter:description" content="Zero-install C64 Multi-SID .sng &amp; .sid player with Rust reSID-fp WASM, VFD scopes, Piano Roll &amp; Spectrum RTA.">
   <meta name="twitter:image" content="https://andrer.github.io/chipforge-studio/player/og-preview.png">
   <link rel="icon" type="image/png" sizes="24x24" href="./icons/icon-24.png">
   <link rel="icon" type="image/png" sizes="256x256" href="./icons/icon-256.png">
@@ -56,12 +56,12 @@
         <span id="playlist-badge" class="pl-badge" hidden>1/1</span>
       </div>
       <div class="appbar-spacer"></div>
-      <span class="pill pill-mode">GT2 .sng-Mode</span>
+      <span class="pill pill-mode" id="mode-pill">GT2 .sng</span>
       <span class="pill pill-hw" id="hw-pill"><svg class="ico"><use href="#i-chip"/></svg><span id="hw-pill-text">— SID · PAL</span></span>
       <span class="pill pill-engine" id="engine-status" data-state="idle">reSID-fp · WASM</span>
-      <label class="btn btn-ghost file-label" for="sng-file-input" title="Open one or more GoatTracker .sng files" data-i18n-title="openTip">
-        <svg class="ico"><use href="#i-open"/></svg><span class="btn-text" data-i18n="openSng">Open .sng</span>
-        <input id="sng-file-input" class="sr-only" type="file" accept=".sng" multiple>
+      <label class="btn btn-ghost file-label" for="sng-file-input" title="Open .sng, .sid, .zip, or Songlengths.md5 files" data-i18n-title="openTip">
+        <svg class="ico"><use href="#i-open"/></svg><span class="btn-text" data-i18n="openFiles">Open .sng/.sid</span>
+        <input id="sng-file-input" class="sr-only" type="file" accept=".sng,.sid,.psid,.rsid,.md5,.zip" multiple>
       </label>
       <button id="btn-demo" class="btn btn-ghost" type="button" title="Play bundled demo playlist (2-SID &amp; 1-SID)" data-i18n-title="demoTip"><span class="btn-text" data-i18n="demo">Demo</span></button>
       <button id="btn-share" class="btn btn-ghost" type="button" aria-label="Copy shareable link" title="Copy shareable link to this song" data-i18n-title="shareTip" data-i18n-aria="shareTip" hidden><svg class="ico"><use href="#i-share"/></svg></button>
@@ -153,15 +153,14 @@
         <div class="empty-card">
           <img class="empty-logo" src="./icons/icon-256.png" width="84" height="84" alt="ChipForge Studio">
           <canvas class="vfd vfd-hero" data-w="9" data-h="64" data-text="CHIPFORGE"></canvas>
-          <p class="empty-sub" data-i18n="emptySub">C64 Multi-SID .sng Web Player</p>
-          <p class="empty-desc" data-i18n="emptyDesc">GoatTracker 2 / GTUltra songs (GTS3–GTS5, 1–3 SID) rendered by ChipForge’s cycle-modelled
-            reSID-fp engine in WebAssembly — 100% local, nothing is uploaded.</p>
+          <p class="empty-sub" data-i18n="emptySub">C64 Multi-SID .sng / .sid Web Player</p>
+          <p class="empty-desc" data-i18n="emptyDesc">GoatTracker 2 / GTUltra (.sng) and PSID/RSID (.sid, 1–3 SID) rendered by ChipForge’s Rust reSID-fp engine in WebAssembly — 100% local, nothing is uploaded.</p>
           <div class="empty-actions">
             <button id="btn-empty-demo" class="btn btn-amber btn-lg" type="button"><svg class="ico"><use href="#i-play"/></svg><span data-i18n="play2SidDemo">Play 2-SID Demo</span></button>
             <button id="btn-empty-demo1" class="btn btn-graphite btn-lg" type="button" data-i18n="oneSidDemo">1-SID Demo</button>
-            <label class="btn btn-graphite btn-lg" for="sng-file-input"><svg class="ico"><use href="#i-open"/></svg><span data-i18n="openDots">Open .sng…</span></label>
+            <label class="btn btn-graphite btn-lg" for="sng-file-input"><svg class="ico"><use href="#i-open"/></svg><span data-i18n="openDots">Open .sng / .sid…</span></label>
           </div>
-          <p class="empty-hint" data-i18n="emptyHint">or drop one or more .sng files anywhere on this page</p>
+          <p class="empty-hint" data-i18n="emptyHint">or drop .sng, .sid, .zip, or Songlengths.md5 files anywhere on this page</p>
         </div>
       </section>
 
@@ -247,15 +246,15 @@
       <span class="st-spacer"></span>
       <a id="dsp-report-link" class="st-warn" href="https://github.com/AndreR/chipforge-studio/issues/79" target="_blank" rel="noopener noreferrer" data-i18n="highDsp" hidden>High DSP · Report device</a>
       <a href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">GitHub</a>
-      <a href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-footer"><span class="fb-long" data-i18n="feedbackLong">Android app / .sid support? </span><span data-i18n="feedback">Feedback</span></a>
+      <a href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-footer"><span class="fb-long" data-i18n="feedbackLong">Android app / features? </span><span data-i18n="feedback">Feedback</span></a>
       <span class="st-item" id="metrics-note" data-i18n="metrics" hidden>Cookieless visit counter (no song data)</span>
     </div>
   </div>
 
   <div class="drop-overlay" id="drop-overlay" hidden>
     <div class="drop-card">
-      <canvas class="vfd vfd-hero" data-w="8" data-h="64" data-text="DROP SNG"></canvas>
-      <p data-i18n="dropTitle">Release to load your GoatTracker .sng — processed locally.</p>
+      <canvas class="vfd vfd-hero" data-w="11" data-h="64" data-text="DROP SNG/SID"></canvas>
+      <p data-i18n="dropTitle">Release to load your .sng / .sid / .zip (or Songlengths.md5) — processed locally.</p>
     </div>
   </div>
 

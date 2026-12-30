@@ -14,6 +14,7 @@ use std::f32::consts::PI;
 use std::sync::LazyLock;
 
 pub const PAL_CLOCK_HZ: f64 = 985_248.4;
+pub const NTSC_CLOCK_HZ: f64 = 1_022_727.14;
 
 /// Exact GoatTracker 2 `gsid.cpp` default filter & DAC nonlinearity parameters.
 pub const GT2_VOICE_NONLINEARITY_6581: f32 = 0.96131606;
@@ -469,6 +470,11 @@ impl EnvelopeGeneratorFp {
     pub fn output(&self) -> f32 {
         self.envelope_counter_dac
     }
+
+    #[inline]
+    pub fn read_env_8bit(&self) -> u8 {
+        self.envelope_counter
+    }
 }
 
 // ============================================================================
@@ -649,6 +655,44 @@ impl WaveformGeneratorFp {
             phase ^= 0x800;
         }
         self.tables.wftable[idx][phase]
+    }
+
+    /// Reads the upper 8 bits of the 12-bit waveform generator output (`$D41B` / `OSC3`).
+    #[inline]
+    pub fn read_osc_8bit(&self, sync_source_acc: u32) -> u8 {
+        if self.waveform == 0 {
+            return 0;
+        }
+        let phase = (self.accumulator >> 12) as u16;
+        let mut val12 = 0x0FFFu16;
+        if (self.waveform & 0x01) != 0 {
+            let tri_phase = if self.ring_mod && (sync_source_acc & 0x80_0000) != 0 {
+                phase ^ 0x0800
+            } else {
+                phase
+            };
+            let tri = if (tri_phase & 0x0800) != 0 {
+                (!tri_phase << 1) & 0x0FFF
+            } else {
+                (tri_phase << 1) & 0x0FFF
+            };
+            val12 &= tri;
+        }
+        if (self.waveform & 0x02) != 0 {
+            val12 &= phase;
+        }
+        if (self.waveform & 0x04) != 0 {
+            let pulse = if self.test || phase >= self.pw {
+                0x0FFF
+            } else {
+                0x0000
+            };
+            val12 &= pulse;
+        }
+        if (self.waveform & 0x08) != 0 {
+            val12 &= (self.output_n() & 0x0FFF) as u16;
+        }
+        (val12 >> 4) as u8
     }
 }
 

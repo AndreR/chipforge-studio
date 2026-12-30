@@ -1,7 +1,11 @@
+pub mod c64_machine;
+pub mod cpu6510;
 pub mod gt2_stepper;
 pub mod gt2_tables;
 pub mod loudness;
 pub mod resid_fp;
+pub mod sid_parser;
+pub mod sid_player;
 pub mod sng_parser;
 pub mod sng_player;
 pub mod sng_types;

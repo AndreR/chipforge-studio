@@ -1,7 +1,7 @@
 {
-  "name": "ChipForge .sng Player",
+  "name": "ChipForge .sng / .sid Player",
   "short_name": "ChipForge",
-  "description": "Standalone C64 Multi-SID & GoatTracker 2 (.sng) player powered by Rust reSID-fp WebAssembly.",
+  "description": "Standalone C64 Multi-SID, GoatTracker 2 (.sng) & PSID/RSID (.sid) player powered by Rust reSID-fp WebAssembly.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -37,8 +37,10 @@
     {
       "action": "./",
       "accept": {
-        "application/octet-stream": [".sng"],
-        "audio/x-goattracker-sng": [".sng"]
+        "application/octet-stream": [".sng", ".sid", ".psid", ".rsid"],
+        "audio/x-goattracker-sng": [".sng"],
+        "audio/prs.sid": [".sid", ".psid", ".rsid"],
+        "application/zip": [".zip"]
       }
     }
   ],

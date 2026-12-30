@@ -43,6 +43,11 @@ pub struct StatefulSidChip {
     cycles_per_sample_4x: f64,
     aa_decimation: bool,
     aa_filter: ButterworthLp4,
+    step_acc_out: f32,
+    step_out_count: u32,
+    last_bus_byte: u8,
+    voice_muted: [bool; 3],
+    clock_hz: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -56,9 +61,23 @@ pub struct SidVoiceRegs {
 
 impl StatefulSidChip {
     pub fn new(is_6581: bool, sample_rate: u32, aa_decimation: bool) -> Self {
+        Self::new_with_clock(is_6581, sample_rate, PAL_CLOCK_HZ, aa_decimation)
+    }
+
+    pub fn new_with_clock(
+        is_6581: bool,
+        sample_rate: u32,
+        clock_hz: f64,
+        aa_decimation: bool,
+    ) -> Self {
         let sr_u32 = sample_rate.max(8000);
         let sr = sr_u32 as f64;
-        let fclk = (PAL_CLOCK_HZ * 0.5) as f32;
+        let eff_clock = if clock_hz.is_finite() && clock_hz > 100_000.0 {
+            clock_hz
+        } else {
+            PAL_CLOCK_HZ
+        };
+        let fclk = (eff_clock * 0.5) as f32;
         let voice_dc = chip_tables(is_6581).voice_dc;
         let mut filter = FilterFp::new(is_6581, fclk);
         filter.write_res_filt(0x00);
@@ -119,10 +138,197 @@ impl StatefulSidChip {
             regs,
             filter_cycle_gate: 0,
             cycle_accum: 0.0,
-            cycles_per_sample: PAL_CLOCK_HZ / sr,
-            cycles_per_sample_4x: PAL_CLOCK_HZ / (4.0 * sr),
+            cycles_per_sample: eff_clock / sr,
+            cycles_per_sample_4x: eff_clock / (4.0 * sr),
             aa_decimation,
             aa_filter: ButterworthLp4::for_decimation_4x(sr_u32),
+            step_acc_out: 0.0,
+            step_out_count: 0,
+            last_bus_byte: 0,
+            voice_muted: [false; 3],
+            clock_hz: eff_clock,
+        }
+    }
+
+    #[inline]
+    pub fn clock_hz(&self) -> f64 {
+        self.clock_hz
+    }
+
+    #[inline]
+    pub fn set_voice_mute(&mut self, v_idx: usize, muted: bool) {
+        if v_idx < 3 {
+            self.voice_muted[v_idx] = muted;
+            self.voices[v_idx].mix_gain = if muted { 0.0 } else { 1.0 };
+        }
+    }
+
+    /// Byte-level SID register write (`$00..=$1F`) for cycle-interleaved 6510 playback.
+    #[inline]
+    pub fn write_reg(&mut self, reg: u8, val: u8) {
+        let r = (reg & 0x1F) as usize;
+        self.last_bus_byte = val;
+        if r >= 25 {
+            return;
+        }
+        self.regs[r] = val;
+        if r < 21 {
+            let v_idx = r / 7;
+            let off = r % 7;
+            let base = v_idx * 7;
+            match off {
+                0 | 1 => {
+                    let freq = u16::from_le_bytes([self.regs[base], self.regs[base + 1]]);
+                    self.voices[v_idx].wave.write_freq(freq);
+                }
+                2 | 3 => {
+                    let pw =
+                        u16::from_le_bytes([self.regs[base + 2], self.regs[base + 3] & 0x0F])
+                            & 0x0FFF;
+                    self.voices[v_idx].wave.write_pw(pw);
+                }
+                4 => {
+                    let mod_acc = self.voices[(v_idx + 2) % 3].wave.accumulator;
+                    let muted = self.voice_muted[v_idx];
+                    let v = &mut self.voices[v_idx];
+                    v.use_mod = false;
+                    v.mix_gain = if muted { 0.0 } else { 1.0 };
+                    v.wave.write_control_reg(mod_acc, val);
+                    v.env.write_control_reg(val);
+                }
+                5 => self.voices[v_idx].env.write_attack_decay(val),
+                6 => self.voices[v_idx].env.write_sustain_release(val),
+                _ => {}
+            }
+        } else {
+            match r {
+                21 => {
+                    let fc_lo = val & 0x07;
+                    self.regs[21] = fc_lo;
+                    self.filter.write_fc_lo(fc_lo);
+                    self.quiescent_filter.write_fc_lo(fc_lo);
+                    for vf in &mut self.voice_filters {
+                        vf.write_fc_lo(fc_lo);
+                    }
+                }
+                22 => {
+                    self.filter.write_fc_hi(val);
+                    self.quiescent_filter.write_fc_hi(val);
+                    for vf in &mut self.voice_filters {
+                        vf.write_fc_hi(val);
+                    }
+                }
+                23 => {
+                    self.filter.write_res_filt(val);
+                    self.quiescent_filter.write_res_filt(val);
+                    for vf in &mut self.voice_filters {
+                        vf.write_res_filt(val);
+                    }
+                }
+                24 => {
+                    self.filter.write_mode_vol(val);
+                    self.quiescent_filter.write_mode_vol(val);
+                    for vf in &mut self.voice_filters {
+                        vf.write_mode_vol(val);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Byte-level SID register read (`$00..=$1F`).
+    /// `$19`/`$1A` return `0xFF`, `$1B` returns `OSC3`, `$1C` returns `ENV3`.
+    #[inline]
+    pub fn read_reg(&self, reg: u8) -> u8 {
+        match reg & 0x1F {
+            0x19 | 0x1A => 0xFF,
+            0x1B => self.voices[2]
+                .wave
+                .read_osc_8bit(self.voices[1].wave.accumulator),
+            0x1C => self.voices[2].env.read_env_8bit(),
+            _ => self.last_bus_byte,
+        }
+    }
+
+    /// Clocks the chip for exactly `n_cycles` C64 cycles, accumulating filtered output
+    /// for later readback via `finish_sample_with_voices()`.
+    #[inline]
+    pub fn clock_cycles_accumulate(&mut self, n_cycles: u32) {
+        let vdc = self.voice_dc;
+        for _ in 0..n_cycles {
+            let mut msb_risings = [false; 3];
+            for vi in 0..3 {
+                let v = &mut self.voices[vi];
+                v.env.clock();
+                v.wave.clock();
+                msb_risings[vi] = v.wave.msb_rising;
+            }
+            for (vi, v) in self.voices.iter_mut().enumerate() {
+                let mod_vi = (vi + 2) % 3;
+                if v.wave.sync && msb_risings[mod_vi] {
+                    v.wave.accumulator = 0;
+                }
+            }
+            let mut cur_v = [vdc; 3];
+            for (vi, dst) in cur_v.iter_mut().enumerate() {
+                let mod_acc = self.voices[(vi + 2) % 3].wave.accumulator;
+                let v = &mut self.voices[vi];
+                let wave_out = v.wave.output(mod_acc);
+                let raw = wave_out * v.env.output() * v.mix_gain;
+                *dst = raw + vdc;
+                self.last_raw_osc[vi] = if v.wave.waveform != 0 {
+                    (wave_out / 2048.0).clamp(-1.0, 1.0)
+                } else if !v.wave.test {
+                    (((v.wave.accumulator >> 12) as f32) / 2048.0) - 1.0
+                } else {
+                    0.0
+                };
+            }
+            let gate = self.filter_cycle_gate;
+            self.filter_cycle_gate = gate.wrapping_add(1);
+            if (gate & 1) != 0 {
+                let avg0 = (self.last_voice[0] + cur_v[0]) * 0.5;
+                let avg1 = (self.last_voice[1] + cur_v[1]) * 0.5;
+                let avg2 = (self.last_voice[2] + cur_v[2]) * 0.5;
+                let f_out = self.filter.clock(avg0, avg1, avg2, 0.0);
+                self.extfilt.clock(f_out);
+                self.step_acc_out += self.extfilt.output();
+                self.step_out_count += 1;
+            }
+            self.last_voice = cur_v;
+        }
+    }
+
+    /// Finalizes and returns `(chip_out, pre_filter_voice_scopes)` accumulated since the last call.
+    #[inline]
+    pub fn finish_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
+        const NORM: f32 = 1.0 / (2047.0 * 255.0);
+        let out = if self.step_out_count > 0 {
+            self.step_acc_out * (NORM / self.step_out_count as f32)
+        } else {
+            self.extfilt.output() * NORM
+        };
+        self.step_acc_out = 0.0;
+        self.step_out_count = 0;
+        let vdc = self.voice_dc;
+        let mut voices = [
+            ((self.last_voice[0] - vdc) * NORM).clamp(-1.0, 1.0),
+            ((self.last_voice[1] - vdc) * NORM).clamp(-1.0, 1.0),
+            ((self.last_voice[2] - vdc) * NORM).clamp(-1.0, 1.0),
+        ];
+        self.apply_modulator_scope_taps(&mut voices);
+        (out, voices)
+    }
+
+    /// Replays current `$D400..=$D418` register state and voice mute flags into `dst`
+    /// so chip model (`6581`/`8580`) or clock (`PAL`/`NTSC`) can switch seamlessly live.
+    pub fn replay_regs_into(&self, dst: &mut StatefulSidChip) {
+        for vi in 0..3 {
+            dst.set_voice_mute(vi, self.voice_muted[vi]);
+        }
+        for r in 0..25 {
+            dst.write_reg(r as u8, self.regs[r]);
         }
     }
 

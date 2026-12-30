@@ -13,7 +13,6 @@ LANGS = ("en", "de", "es", "fi", "fr", "hu", "it", "nl", "pl", "sv")
 # Maps web-player key -> key inside src/ChipForge.Gui/Locales/{lang}.json
 KEY_MAP = {
     # Reused Desktop keys
-    "openSng": "TrackerOpenSng",
     "play": "ActionPlay",
     "pause": "PausePreview",
     "stop": "StopPreview",
@@ -28,6 +27,8 @@ KEY_MAP = {
     "songTitle": "SongTitle",
     # Web-player keys
     "noSong": "WebPlayerNoSong",
+    "openFiles": "WebPlayerOpenFiles",
+    "sidSpeedAutoTip": "WebPlayerSidSpeedAutoTip",
     "openTip": "WebPlayerOpenTip",
     "demo": "WebPlayerDemo",
     "demoTip": "WebPlayerDemoTip",

@@ -84,7 +84,8 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
         }
         case "load": {
           if (!this.player) return;
-          const json = this.player.load_sng(new Uint8Array(msg.bytes), msg.subtune || 0);
+          const sub = typeof msg.subtune === "number" ? msg.subtune | 0 : -1;
+          const json = this.player.load_song(new Uint8Array(msg.bytes), sub);
           this.ended = false;
           this.playing = Boolean(msg.autoPlay);
           this._sendLoaded(json, loadId);
@@ -100,6 +101,7 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
         case "play":
           if (msg.value && this.ended && this.player) {
             this.player.seek_row(0);
+            this.player.seek_sec(0);
             this.ended = false;
           }
           this.playing = Boolean(msg.value);
@@ -114,8 +116,24 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
             this._sendTelemetry();
           }
           break;
+        case "seekSec":
+          if (this.player) {
+            this.player.seek_sec(Number(msg.sec) || 0);
+            this.ended = false;
+            this._sendState();
+            this._sendTelemetry();
+          }
+          break;
         case "loop":
           if (this.player) this.player.set_loop(Boolean(msg.enabled), msg.startRow | 0, msg.endRow | 0);
+          break;
+        case "loopSec":
+          if (this.player) {
+            this.player.set_loop_sec(Boolean(msg.enabled), Number(msg.startSec) || 0, Number(msg.endSec) || 0);
+          }
+          break;
+        case "durationSec":
+          if (this.player) this.player.set_duration_sec(Number(msg.sec) || 180);
           break;
         case "chipModel":
           if (this.player) {
@@ -217,6 +235,8 @@ class ChipForgeSngProcessor extends AudioWorkletProcessor {
         row: this.player.get_playhead_row(),
         totalRows: this.player.get_total_rows(),
         sec: this.player.get_playhead_sec(),
+        frameCount: this.player.get_frame_count(),
+        effectiveHz: this.player.get_effective_hz(),
         numSids,
         regs,
         scopes,
