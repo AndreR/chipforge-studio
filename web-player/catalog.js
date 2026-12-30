@@ -1,13 +1,17 @@
 // ChipForge Web Player — Unified Song Selector (Built-in demos, Local folders, Opt-in HVSC Online).
 // Strict XSS safety: every dynamic string is rendered via textContent/DOM APIs, never innerHTML.
 
-const LIB_DB_NAME = "cf_library_db";
-const LIB_DB_VERSION = 1;
+const STORE_ENTRIES = "entries";
+const STORE_META = "meta";
 const STORE_HANDLES = "handles";
-const STORE_CATALOGS = "catalogs";
 const STORE_LRU = "lru";
+const STORE_PLAYLISTS = "playlists";
+const RAW_MD5_KEY = "__raw_md5__";
+const META_HVSC_KEY = "hvsc_meta";
+const META_CLEANUP_KEY = "cleanup_old_lib_db";
+const LEGACY_LIB_DB_NAME = "cf_library_db";
 const HANDLE_KEY_LOCAL_DIR = "localDir";
-const CATALOG_KEY_HVSC = "hvsc_online";
+const PLAYLIST_FAVORITES_ID = "favorites";
 const HVSC_SONGLENGTHS_URL = "https://www.hvsc.c64.org/download/C64Music/DOCUMENTS/Songlengths.md5";
 const HVSC_DISCLAIMER_URL = "https://www.hvsc.c64.org/download/C64Music/DOCUMENTS/Disclaimer.txt";
 const LRU_MAX_ENTRIES = 64;
@@ -159,25 +163,6 @@ export function parseHvscCatalogFromMd5(text, source = "hvsc") {
   return { entries, md5Map, hvscCount: entries.length };
 }
 
-function openLibraryDb() {
-  if (typeof indexedDB === "undefined") return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.open(LIB_DB_NAME, LIB_DB_VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE_HANDLES)) db.createObjectStore(STORE_HANDLES);
-        if (!db.objectStoreNames.contains(STORE_CATALOGS)) db.createObjectStore(STORE_CATALOGS);
-        if (!db.objectStoreNames.contains(STORE_LRU)) db.createObjectStore(STORE_LRU);
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
 function idbGet(db, storeName, key) {
   if (!db) return Promise.resolve(undefined);
   return new Promise((resolve) => {
@@ -283,6 +268,8 @@ function buildSvgIcon(id) {
 export function createLibraryController(deps) {
   const {
     demos = [],
+    getDb,
+    getQueueEntries,
     maxMd5Bytes = 16 * 1024 * 1024,
     maxSongBytes = 2 * 1024 * 1024,
     fetchTimeoutMs = 15000,
@@ -306,6 +293,14 @@ export function createLibraryController(deps) {
     badgeBuiltin: document.getElementById("lib-badge-builtin"),
     badgeLocal: document.getElementById("lib-badge-local"),
     badgeHvsc: document.getElementById("lib-badge-hvsc"),
+    badgePlaylists: document.getElementById("lib-badge-playlists"),
+    plBar: document.getElementById("lib-pl-bar"),
+    plName: document.getElementById("lib-pl-name"),
+    btnPlPlay: document.getElementById("lib-btn-pl-play"),
+    btnPlSaveQ: document.getElementById("lib-btn-pl-saveq"),
+    btnPlNew: document.getElementById("lib-btn-pl-new"),
+    btnPlRename: document.getElementById("lib-btn-pl-rename"),
+    btnPlDelete: document.getElementById("lib-btn-pl-delete"),
     search: document.getElementById("lib-search"),
     searchClear: document.getElementById("lib-search-clear"),
     localBar: document.getElementById("lib-local-bar"),
@@ -378,7 +373,13 @@ export function createLibraryController(deps) {
     localFastPath: false,
     // Online HVSC state
     hvscEntries: [],
-    hvscMeta: null, // { fetchedAt, etag, lastModified, entryCount }
+    hvscMeta: null, // { fetchedAt, etag, lastModified, entryCount, source }
+    // Playlists state
+    playlists: [
+      { id: PLAYLIST_FAVORITES_ID, name: "Favorites", isDefault: true, items: [], createdAt: 0, updatedAt: 0 }
+    ],
+    activePlaylistId: PLAYLIST_FAVORITES_ID,
+    favIdSet: new Set(),
     // Filtered & paginated state
     filtered: [],
     displayRows: [],
@@ -408,6 +409,147 @@ export function createLibraryController(deps) {
     if (message && dom.footStatus) dom.footStatus.textContent = message;
   }
 
+  function getActivePlaylist() {
+    return (
+      state.playlists.find((p) => p.id === state.activePlaylistId) ||
+      state.playlists[0]
+    );
+  }
+
+  function rebuildFavSet() {
+    const fav = state.playlists.find((p) => p.id === PLAYLIST_FAVORITES_ID);
+    state.favIdSet = new Set(fav ? fav.items.map((x) => x.id) : []);
+  }
+
+  function snapshotEntryForPlaylist(entry) {
+    return {
+      id: entry.id,
+      source: entry.source,
+      demoId: entry.demoId || null,
+      relPath: entry.relPath,
+      dir: entry.dir || "",
+      fileName: entry.fileName || entry.displayName,
+      displayName: entry.displayName,
+      composer: entry.composer || "",
+      category: entry.category || "OTHER",
+      ext: entry.ext || "sid",
+      md5: entry.md5 || "",
+      totalSec: entry.totalSec || 0,
+      subtuneCount: entry.subtuneCount || 0,
+      durationsSec: Array.isArray(entry.durationsSec) ? entry.durationsSec : null,
+      isMultiSid: Boolean(entry.isMultiSid),
+      isHvscCompatible: Boolean(entry.isHvscCompatible),
+      searchKey: entry.searchKey || `${entry.relPath} ${entry.composer} ${entry.displayName}`.toLowerCase()
+    };
+  }
+
+  async function savePlaylistRecord(pl) {
+    pl.updatedAt = Date.now();
+    await idbPut(state.db, STORE_PLAYLISTS, pl.id, pl);
+  }
+
+  async function toggleFavorite(entry) {
+    const fav = state.playlists.find((p) => p.id === PLAYLIST_FAVORITES_ID);
+    if (!fav) return;
+    const idx = fav.items.findIndex((x) => x.id === entry.id);
+    if (idx >= 0) {
+      fav.items.splice(idx, 1);
+      onStatus?.("idle", `Removed “${entry.displayName}” from Favorites`);
+    } else {
+      fav.items.push(snapshotEntryForPlaylist(entry));
+      onStatus?.("ok", `Added “${entry.displayName}” to Favorites`);
+      trackOnce?.("/player/event/favorite_added");
+    }
+    rebuildFavSet();
+    await savePlaylistRecord(fav);
+    updateBadges();
+    if (state.activeTab === "playlists") {
+      updateHeaderBars();
+      applyFilters();
+    } else {
+      renderList();
+    }
+  }
+
+  async function removeFromActivePlaylist(entryId) {
+    const pl = getActivePlaylist();
+    if (!pl) return;
+    const idx = pl.items.findIndex((x) => x.id === entryId);
+    if (idx < 0) return;
+    pl.items.splice(idx, 1);
+    if (pl.id === PLAYLIST_FAVORITES_ID) rebuildFavSet();
+    await savePlaylistRecord(pl);
+    updateBadges();
+    updateHeaderBars();
+    applyFilters();
+  }
+
+  async function createNewPlaylist() {
+    const raw = window.prompt("New playlist name:");
+    const name = raw ? raw.trim() : "";
+    if (!name) return;
+    const id = `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const now = Date.now();
+    const pl = { id, name: name.slice(0, 64), isDefault: false, items: [], createdAt: now, updatedAt: now };
+    state.playlists.push(pl);
+    state.activePlaylistId = id;
+    await savePlaylistRecord(pl);
+    updateBadges();
+    updateHeaderBars();
+    applyFilters();
+    onStatus?.("ok", `Created playlist “${pl.name}”`);
+  }
+
+  async function saveQueueAsPlaylist() {
+    const queue = typeof getQueueEntries === "function" ? getQueueEntries() : [];
+    if (!queue.length) return;
+    const raw = window.prompt(`Save ${queue.length} queued track(s) as playlist:`);
+    const name = raw ? raw.trim() : "";
+    if (!name) return;
+    const id = `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const now = Date.now();
+    const pl = {
+      id,
+      name: name.slice(0, 64),
+      isDefault: false,
+      items: queue.map((e) => snapshotEntryForPlaylist(e)),
+      createdAt: now,
+      updatedAt: now
+    };
+    state.playlists.push(pl);
+    state.activePlaylistId = id;
+    await savePlaylistRecord(pl);
+    updateBadges();
+    updateHeaderBars();
+    applyFilters();
+    onStatus?.("ok", `Saved “${pl.name}” (${pl.items.length} tracks)`);
+  }
+
+  async function renameActivePlaylist() {
+    const pl = getActivePlaylist();
+    if (!pl || pl.isDefault) return;
+    const raw = window.prompt("Rename playlist:", pl.name);
+    const name = raw ? raw.trim() : "";
+    if (!name) return;
+    pl.name = name.slice(0, 64);
+    await savePlaylistRecord(pl);
+    updateHeaderBars();
+    applyFilters();
+  }
+
+  async function deleteActivePlaylist() {
+    const pl = getActivePlaylist();
+    if (!pl || pl.isDefault) return;
+    if (!window.confirm(`Delete playlist “${pl.name}”?`)) return;
+    state.playlists = state.playlists.filter((p) => p.id !== pl.id);
+    state.activePlaylistId = PLAYLIST_FAVORITES_ID;
+    await idbDelete(state.db, STORE_PLAYLISTS, pl.id);
+    updateBadges();
+    updateHeaderBars();
+    applyFilters();
+    onStatus?.("idle", `Deleted playlist “${pl.name}”`);
+  }
+
   function updateBadges() {
     if (dom.badgeBuiltin) dom.badgeBuiltin.textContent = String(state.builtinEntries.length);
     if (dom.badgeLocal) {
@@ -422,6 +564,10 @@ export function createLibraryController(deps) {
         ? state.hvscEntries.length.toLocaleString()
         : "0";
     }
+    if (dom.badgePlaylists) {
+      const totalSaved = state.playlists.reduce((acc, p) => acc + (p.items?.length || 0), 0);
+      dom.badgePlaylists.textContent = String(totalSaved);
+    }
   }
 
   function updateHeaderBars() {
@@ -433,7 +579,40 @@ export function createLibraryController(deps) {
     }
     if (dom.localBar) dom.localBar.hidden = tab !== "local";
     if (dom.hvscBar) dom.hvscBar.hidden = tab !== "hvsc" || state.hvscEntries.length === 0;
+    if (dom.plBar) dom.plBar.hidden = tab !== "playlists";
     if (dom.optin) dom.optin.hidden = tab !== "hvsc" || state.hvscEntries.length > 0;
+
+    if (tab === "playlists") {
+      const pl = getActivePlaylist();
+      if (dom.plName && pl) dom.plName.textContent = `${pl.name} · ${pl.items.length} tracks`;
+      if (dom.btnPlPlay) dom.btnPlPlay.hidden = !pl || pl.items.length === 0;
+      if (dom.btnPlSaveQ) {
+        const qLen = typeof getQueueEntries === "function" ? getQueueEntries().length : 0;
+        dom.btnPlSaveQ.hidden = qLen === 0;
+      }
+      if (dom.btnPlRename) dom.btnPlRename.hidden = !pl || Boolean(pl.isDefault);
+      if (dom.btnPlDelete) dom.btnPlDelete.hidden = !pl || Boolean(pl.isDefault);
+      let sel = dom.plBar?.querySelector(".lib-pl-select");
+      if (dom.plBar && !sel) {
+        sel = buildEl("select", "lib-pl-select");
+        sel.setAttribute("aria-label", "Select playlist");
+        sel.onchange = () => {
+          state.activePlaylistId = sel.value;
+          updateHeaderBars();
+          applyFilters();
+        };
+        dom.plBar.insertBefore(sel, dom.plName);
+      }
+      if (sel) {
+        sel.textContent = "";
+        for (const p of state.playlists) {
+          const opt = buildEl("option", "", `${p.name} (${p.items.length})`);
+          opt.value = p.id;
+          if (p.id === state.activePlaylistId) opt.selected = true;
+          sel.appendChild(opt);
+        }
+      }
+    }
 
     if (dom.localName) {
       if (state.localNeedsReconnect && state.localDirName) {
@@ -459,16 +638,17 @@ export function createLibraryController(deps) {
     const hasLocalData = state.localEntries.length > 0 && !state.localNeedsReconnect;
     const isEmptyLocal = tab === "local" && !hasLocalData;
     const isEmptyHvsc = tab === "hvsc" && state.hvscEntries.length === 0;
-    const showToolbar = !isEmptyHvsc && !isEmptyLocal;
+    const isPl = tab === "playlists";
+    const showToolbar = !isEmptyHvsc && !isEmptyLocal && (!isPl || (getActivePlaylist()?.items.length || 0) > 0);
     const showTree = tab !== "builtin" && !isEmptyHvsc && !isEmptyLocal;
 
     if (dom.toolbar) dom.toolbar.hidden = !showToolbar;
     if (dom.multiFilter) {
-      dom.multiFilter.hidden = tab === "builtin";
+      dom.multiFilter.hidden = tab === "builtin" || isPl;
       dom.multiFilter.classList.toggle("active", state.multiOnly);
       dom.multiFilter.setAttribute("aria-pressed", String(state.multiOnly));
     }
-    if (dom.breadcrumbs) dom.breadcrumbs.hidden = tab === "builtin" || isEmptyHvsc || isEmptyLocal;
+    if (dom.breadcrumbs) dom.breadcrumbs.hidden = tab === "builtin" || isPl || isEmptyHvsc || isEmptyLocal;
     if (dom.body) dom.body.hidden = isEmptyHvsc;
     if (dom.tree) dom.tree.hidden = !showTree;
   }
@@ -476,6 +656,7 @@ export function createLibraryController(deps) {
   function activeEntries() {
     if (state.activeTab === "builtin") return state.builtinEntries;
     if (state.activeTab === "local") return state.localEntries;
+    if (state.activeTab === "playlists") return getActivePlaylist()?.items || [];
     return state.hvscEntries;
   }
 
@@ -589,7 +770,7 @@ export function createLibraryController(deps) {
     // - Search or Multi-SID filter: grouped by composer/folder, paginated in chunks of MAX_PAGE_TRACKS
     let rows = [];
     const hasFilter = tokens.length > 0 || state.multiOnly;
-    if (state.activeTab === "builtin") {
+    if (state.activeTab === "builtin" || state.activeTab === "playlists") {
       rows = out.map((entry) => ({ kind: "track", entry, hideSub: false }));
     } else if (!hasFilter) {
       const depth = prefix ? prefix.split("/").length : 0;
@@ -660,6 +841,11 @@ export function createLibraryController(deps) {
     if (!dom.footStatus || state.busy) return;
     if (state.activeTab === "builtin") {
       dom.footStatus.textContent = `${state.filtered.length} built-in demo tracks`;
+    } else if (state.activeTab === "playlists") {
+      const pl = getActivePlaylist();
+      dom.footStatus.textContent = pl
+        ? `${pl.name}: ${state.filtered.length} tracks saved locally`
+        : "No playlist selected.";
     } else if (state.activeTab === "local") {
       if (state.localNeedsReconnect) {
         dom.footStatus.textContent = "Click Reconnect to grant read access to your saved folder.";
@@ -680,6 +866,22 @@ export function createLibraryController(deps) {
   function renderTree(src) {
     if (!dom.tree || state.activeTab === "builtin") return;
     dom.tree.textContent = "";
+    if (state.activeTab === "playlists") {
+      for (const pl of state.playlists) {
+        const isActive = pl.id === state.activePlaylistId;
+        const btn = buildEl("button", `lib-tree-item${isActive ? " active" : ""}`);
+        btn.type = "button";
+        btn.appendChild(buildEl("span", "lib-tree-name", pl.isDefault ? `★ ${pl.name}` : pl.name));
+        btn.appendChild(buildEl("span", "lib-tree-count", String(pl.items.length)));
+        btn.onclick = () => {
+          state.activePlaylistId = pl.id;
+          updateHeaderBars();
+          applyFilters();
+        };
+        dom.tree.appendChild(btn);
+      }
+      return;
+    }
     if (!src.length) return;
 
     const counts = new Map();
@@ -814,10 +1016,36 @@ export function createLibraryController(deps) {
     row.appendChild(playArea);
 
     const actions = buildEl("div", "lib-row-actions");
+    const isFav = state.favIdSet.has(entry.id);
+    if (state.activeTab === "playlists") {
+      const rmBtn = buildEl("button", "lib-icon-btn");
+      rmBtn.type = "button";
+      rmBtn.title = "Remove from playlist";
+      rmBtn.setAttribute("aria-label", `Remove ${entry.displayName}`);
+      rmBtn.appendChild(buildSvgIcon("i-close"));
+      rmBtn.onclick = (e) => {
+        e.stopPropagation();
+        removeFromActivePlaylist(entry.id);
+      };
+      actions.appendChild(rmBtn);
+    } else {
+      const favBtn = buildEl("button", `lib-icon-btn${isFav ? " fav-on" : ""}`);
+      favBtn.type = "button";
+      favBtn.title = isFav ? "Remove from Favorites" : "Add to Favorites";
+      favBtn.setAttribute("aria-label", `${isFav ? "Remove" : "Add"} ${entry.displayName} ${isFav ? "from" : "to"} Favorites`);
+      favBtn.setAttribute("aria-pressed", String(isFav));
+      favBtn.appendChild(buildSvgIcon(isFav ? "i-star-fill" : "i-star"));
+      favBtn.onclick = (e) => {
+        e.stopPropagation();
+        toggleFavorite(entry);
+      };
+      actions.appendChild(favBtn);
+    }
+
     const addBtn = buildEl("button", "lib-icon-btn");
     addBtn.type = "button";
-    addBtn.title = "Add to playlist";
-    addBtn.setAttribute("aria-label", `Add ${entry.displayName} to playlist`);
+    addBtn.title = "Add to playback queue";
+    addBtn.setAttribute("aria-label", `Add ${entry.displayName} to playback queue`);
     addBtn.appendChild(buildSvgIcon("i-plus"));
     addBtn.onclick = (e) => {
       e.stopPropagation();
@@ -976,7 +1204,9 @@ export function createLibraryController(deps) {
     if (dom.emptyMsg) {
       dom.emptyMsg.hidden = total > 0 || (state.activeTab === "hvsc" && !state.hvscEntries.length);
       if (total === 0) {
-        if (state.activeTab === "local" && !state.localEntries.length) {
+        if (state.activeTab === "playlists") {
+          dom.emptyMsg.textContent = "This playlist is empty — click ★ on any track to save it to Favorites.";
+        } else if (state.activeTab === "local" && !state.localEntries.length) {
           dom.emptyMsg.textContent = state.localNeedsReconnect
             ? "Saved folder needs permission — click Reconnect above."
             : "Choose a local C64Music or .sng/.sid folder above to browse offline.";
@@ -1100,7 +1330,8 @@ export function createLibraryController(deps) {
   async function handlePlayEntry(entry) {
     if (state.query.trim()) recordSearchTerm(state.query);
     try {
-      await onPlayEntry?.(entry);
+      const ctx = state.activeTab === "playlists" ? (getActivePlaylist()?.items || null) : null;
+      await onPlayEntry?.(entry, ctx);
     } catch (e) {
       onError?.(String(e));
     }
@@ -1326,11 +1557,13 @@ export function createLibraryController(deps) {
         fetchedAt: Date.now(),
         etag: resp.headers.get("etag") || "",
         lastModified: resp.headers.get("last-modified") || "",
-        entryCount: parsed.entries.length
+        entryCount: parsed.entries.length,
+        source: "online"
       };
       state.hvscEntries = parsed.entries;
       state.hvscMeta = meta;
-      await idbPut(state.db, STORE_CATALOGS, CATALOG_KEY_HVSC, { rawMd5: text, ...meta });
+      await idbPut(state.db, STORE_ENTRIES, RAW_MD5_KEY, text);
+      await idbPut(state.db, STORE_META, META_HVSC_KEY, meta);
       onSonglengthsParsed?.(parsed.md5Map, text);
       if (dom.optinMeta) dom.optinMeta.textContent = "";
       onStatus?.("ok", `Loaded HVSC index (${parsed.entries.length.toLocaleString()} SIDs)`);
@@ -1351,7 +1584,7 @@ export function createLibraryController(deps) {
     state.hvscEntries = [];
     state.hvscMeta = null;
     state.dirPrefix = "";
-    await idbDelete(state.db, STORE_CATALOGS, CATALOG_KEY_HVSC);
+    await idbDelete(state.db, STORE_META, META_HVSC_KEY);
     updateBadges();
     updateHeaderBars();
     applyFilters();
@@ -1359,7 +1592,7 @@ export function createLibraryController(deps) {
   }
 
   function switchTab(tab) {
-    if (tab !== "builtin" && tab !== "local" && tab !== "hvsc") return;
+    if (tab !== "builtin" && tab !== "local" && tab !== "hvsc" && tab !== "playlists") return;
     state.activeTab = tab;
     state.dirPrefix = "";
     state.trackLimit = MAX_PAGE_TRACKS;
@@ -1396,23 +1629,57 @@ export function createLibraryController(deps) {
   }
 
   async function init() {
-    state.db = await openLibraryDb();
+    state.db = typeof getDb === "function" ? await getDb() : null;
 
-    // Restore cached online HVSC index (no network request!)
-    const cachedCatalog = await idbGet(state.db, STORE_CATALOGS, CATALOG_KEY_HVSC);
-    if (cachedCatalog?.rawMd5 && typeof cachedCatalog.rawMd5 === "string") {
-      try {
-        const parsed = parseHvscCatalogFromMd5(cachedCatalog.rawMd5, "hvsc");
-        state.hvscEntries = parsed.entries;
-        state.hvscMeta = {
-          fetchedAt: cachedCatalog.fetchedAt || 0,
-          etag: cachedCatalog.etag || "",
-          lastModified: cachedCatalog.lastModified || "",
-          entryCount: parsed.entries.length
-        };
-        onSonglengthsParsed?.(parsed.md5Map, cachedCatalog.rawMd5);
-      } catch { /* ignore corrupt cache */ }
+    // One-time cleanup of the short-lived prototype database (never shipped on main).
+    if (state.db && typeof indexedDB?.deleteDatabase === "function") {
+      const cleaned = await idbGet(state.db, STORE_META, META_CLEANUP_KEY);
+      if (!cleaned) {
+        try { indexedDB.deleteDatabase(LEGACY_LIB_DB_NAME); } catch { /* ignore */ }
+        await idbPut(state.db, STORE_META, META_CLEANUP_KEY, true);
+      }
     }
+
+    // Restore cached online HVSC index from the shared Songlengths.md5 entry (no duplicate 5.3 MB copy, no network request!)
+    const hvscMeta = await idbGet(state.db, STORE_META, META_HVSC_KEY);
+    if (hvscMeta?.source === "online") {
+      const rawMd5 = await idbGet(state.db, STORE_ENTRIES, RAW_MD5_KEY);
+      if (typeof rawMd5 === "string" && rawMd5.length) {
+        try {
+          const parsed = parseHvscCatalogFromMd5(rawMd5, "hvsc");
+          state.hvscEntries = parsed.entries;
+          state.hvscMeta = {
+            fetchedAt: hvscMeta.fetchedAt || 0,
+            etag: hvscMeta.etag || "",
+            lastModified: hvscMeta.lastModified || "",
+            entryCount: parsed.entries.length,
+            source: "online"
+          };
+          onSonglengthsParsed?.(parsed.md5Map, rawMd5);
+        } catch { /* ignore corrupt cache */ }
+      }
+    }
+
+    // Restore playlists (ensuring default Favorites always exists)
+    const savedPlaylists = await idbGetAllEntries(state.db, STORE_PLAYLISTS);
+    if (savedPlaylists.length) {
+      const loaded = savedPlaylists
+        .map(([, v]) => v)
+        .filter((p) => p && typeof p.id === "string" && typeof p.name === "string" && Array.isArray(p.items));
+      if (!loaded.some((p) => p.id === PLAYLIST_FAVORITES_ID)) {
+        loaded.unshift({
+          id: PLAYLIST_FAVORITES_ID,
+          name: "Favorites",
+          isDefault: true,
+          items: [],
+          createdAt: 0,
+          updatedAt: 0
+        });
+      }
+      loaded.sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0) || (a.createdAt || 0) - (b.createdAt || 0));
+      state.playlists = loaded;
+    }
+    rebuildFavSet();
 
     // Restore saved Chromium directory handle without prompting
     const savedHandle = await idbGet(state.db, STORE_HANDLES, HANDLE_KEY_LOCAL_DIR);
@@ -1488,6 +1755,14 @@ export function createLibraryController(deps) {
   dom.optinBtn?.addEventListener("click", () => loadOnlineHvscIndex(false));
   dom.btnHvscRefresh?.addEventListener("click", () => loadOnlineHvscIndex(true));
   dom.btnHvscClear?.addEventListener("click", () => clearOnlineHvscIndex());
+  dom.btnPlPlay?.addEventListener("click", () => {
+    const pl = getActivePlaylist();
+    if (pl?.items.length) handlePlayEntry(pl.items[0]);
+  });
+  dom.btnPlSaveQ?.addEventListener("click", () => saveQueueAsPlaylist());
+  dom.btnPlNew?.addEventListener("click", () => createNewPlaylist());
+  dom.btnPlRename?.addEventListener("click", () => renameActivePlaylist());
+  dom.btnPlDelete?.addEventListener("click", () => deleteActivePlaylist());
 
   return {
     init,

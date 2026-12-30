@@ -827,7 +827,7 @@ kbd {
 }
 .lib-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
   padding: 6px 10px;
   background: var(--bg-rail);
@@ -1325,6 +1325,23 @@ kbd {
   background: var(--bg-hover);
   color: var(--cyan-text);
 }
+.lib-icon-btn.fav-on {
+  color: var(--amber);
+}
+.lib-icon-btn.fav-on:hover {
+  color: var(--amber-hover);
+}
+.lib-pl-select {
+  display: none;
+  height: 26px;
+  max-width: 150px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
 .lib-empty-msg {
   padding: 28px 16px;
   text-align: center;
@@ -1353,5 +1370,7 @@ kbd {
 @media (max-width: 720px) {
   .lib-drawer { width: 100vw; border-left: 0; }
   .lib-tree { display: none; }
+  .lib-tab { font-size: 11px; gap: 4px; padding: 0 4px; }
+  .lib-pl-select { display: inline-block; }
   .lib-foot-sep { display: none; }
 }

@@ -2907,17 +2907,29 @@ async function shareCurrentSong() {
   }
 }
 
-// ---------- Songlengths.md5 (IndexedDB persistence) ----------
+// ---------- Unified IndexedDB (cf_songlengths_db v2) & Songlengths.md5 ----------
+const CF_DB_NAME = "cf_songlengths_db";
+const CF_DB_VERSION = 2;
+
 function openSonglengthsDb() {
   if (songlengthsDbPromise) return songlengthsDbPromise;
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   songlengthsDbPromise = new Promise((resolve) => {
     try {
-      const req = indexedDB.open("cf_songlengths_db", 1);
+      const req = indexedDB.open(CF_DB_NAME, CF_DB_VERSION);
       req.onupgradeneeded = () => {
-        if (!req.result.objectStoreNames.contains("entries")) {
-          req.result.createObjectStore("entries");
-        }
+        const db = req.result;
+        if (!db.objectStoreNames.contains("entries")) db.createObjectStore("entries");
+        if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
+        if (!db.objectStoreNames.contains("handles")) db.createObjectStore("handles");
+        if (!db.objectStoreNames.contains("lru")) db.createObjectStore("lru");
+        if (!db.objectStoreNames.contains("playlists")) db.createObjectStore("playlists");
+        try {
+          req.transaction.objectStore("meta").put(
+            { version: CF_DB_VERSION, updatedAt: Date.now() },
+            "schema"
+          );
+        } catch { /* ignore */ }
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
@@ -4036,20 +4048,23 @@ async function playHvscByPath(rawPath, autoPlay = true, playlistOpts = {}) {
 function catalogEntryToPlaylistItem(entry) {
   if (entry.source === "builtin") {
     const demo = DEMOS.find((d) => d.id === entry.demoId);
-    return demo ? { demoId: demo.id, name: demo.name, url: demo.url } : null;
+    return demo ? { demoId: demo.id, name: demo.name, url: demo.url, _entry: entry } : null;
   }
   if (entry.source === "hvsc") {
-    return { hvscPath: entry.relPath, name: entry.displayName };
+    return { hvscPath: entry.relPath, name: entry.displayName, _entry: entry };
   }
   return {
     name: entry.displayName,
     localHvscPath: entry.isHvscCompatible ? entry.relPath : null,
-    lazyFile: () => library.readLocalEntryFile(entry)
+    lazyFile: () => library.readLocalEntryFile(entry),
+    _entry: entry
   };
 }
 
 library = createLibraryController({
   demos: DEMOS,
+  getDb: openSonglengthsDb,
+  getQueueEntries: () => playlist.map((x) => x._entry).filter(Boolean),
   maxMd5Bytes: MAX_MD5_BYTES,
   maxSongBytes: MAX_SNG_BYTES,
   fetchTimeoutMs: REMOTE_FETCH_TIMEOUT_MS,
@@ -4064,7 +4079,15 @@ library = createLibraryController({
       if (hit > 0) applySidDuration(hit);
     }
   },
-  onPlayEntry: async (entry) => {
+  onPlayEntry: async (entry, queueContext = null) => {
+    if (Array.isArray(queueContext) && queueContext.length) {
+      const items = queueContext.map((e) => catalogEntryToPlaylistItem(e)).filter(Boolean);
+      const idx = Math.max(0, queueContext.findIndex((e) => e.id === entry.id));
+      if (!items.length) return;
+      library.close();
+      await playPlaylistIndex(idx, true, items);
+      return;
+    }
     const item = catalogEntryToPlaylistItem(entry);
     if (!item) return;
     library.close();

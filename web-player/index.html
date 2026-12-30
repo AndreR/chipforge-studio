@@ -46,6 +46,9 @@
     <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
     <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 4v8.5h12V5.5H8L6.5 4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5L13 6M13 2.5V6H9.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-star" viewBox="0 0 16 16"><path d="M8 1.9l1.85 3.75 4.15.6-3 2.93.71 4.12L8 11.35 4.29 13.3 5 9.18 2 6.25l4.15-.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+    <symbol id="i-star-fill" viewBox="0 0 16 16"><path d="M8 1.9l1.85 3.75 4.15.6-3 2.93.71 4.12L8 11.35 4.29 13.3 5 9.18 2 6.25l4.15-.6z" fill="currentColor" stroke="currentColor" stroke-width="0.9" stroke-linejoin="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </svg>
 
   <div class="app-shell" id="app-shell" data-mtab="mix" data-loaded="false">
@@ -280,9 +283,19 @@
 
     <nav class="lib-tabs" role="tablist" aria-label="Library source">
       <button class="lib-tab active" type="button" role="tab" data-lib-tab="builtin" aria-selected="true">Built-in <span class="lib-tab-badge" id="lib-badge-builtin">0</span></button>
-      <button class="lib-tab" type="button" role="tab" data-lib-tab="local" aria-selected="false">Local Folder <span class="lib-tab-badge" id="lib-badge-local">0</span></button>
+      <button class="lib-tab" type="button" role="tab" data-lib-tab="local" aria-selected="false">Local <span class="lib-tab-badge" id="lib-badge-local">0</span></button>
       <button class="lib-tab" type="button" role="tab" data-lib-tab="hvsc" aria-selected="false">HVSC Online <span class="lib-tab-badge" id="lib-badge-hvsc">0</span></button>
+      <button class="lib-tab" type="button" role="tab" data-lib-tab="playlists" aria-selected="false">Playlists <span class="lib-tab-badge" id="lib-badge-playlists">0</span></button>
     </nav>
+
+    <div class="lib-source-bar" id="lib-pl-bar" hidden>
+      <span class="lib-source-name" id="lib-pl-name">Favorites</span>
+      <button class="btn btn-amber" id="lib-btn-pl-play" type="button" hidden><svg class="ico"><use href="#i-play"/></svg><span>Play all</span></button>
+      <button class="btn btn-ghost" id="lib-btn-pl-saveq" type="button" title="Save current playback queue as a new playlist" hidden>Save queue</button>
+      <button class="btn btn-ghost" id="lib-btn-pl-new" type="button"><svg class="ico"><use href="#i-plus"/></svg><span>New</span></button>
+      <button class="btn btn-ghost" id="lib-btn-pl-rename" type="button" hidden>Rename</button>
+      <button class="btn btn-ghost" id="lib-btn-pl-delete" type="button" title="Delete playlist" hidden><svg class="ico"><use href="#i-trash"/></svg></button>
+    </div>
 
     <div class="lib-source-bar" id="lib-local-bar" hidden>
       <svg class="ico"><use href="#i-folder"/></svg>
