@@ -13,6 +13,10 @@ const HVSC_DISCLAIMER_URL = "https://www.hvsc.c64.org/download/C64Music/DOCUMENT
 const LRU_MAX_ENTRIES = 64;
 const LRU_MAX_BYTES = 2 * 1024 * 1024;
 const MAX_PAGE_TRACKS = 250;
+const SEARCH_HISTORY_KEY = "cf_library_search_history_v1";
+const SEARCH_HISTORY_MAX_STORED = 30;
+const SEARCH_HISTORY_TOP_SHOW = 6;
+const DEFAULT_QUICK_SEARCHES = ["Hubbard", "Galway", "Tel", "Huelsbeck", "Daglish"];
 const SONG_EXT_RE = /\.(sng|sid|psid|rsid)$/i;
 const HVSC_EXT_RE = /\.(sid|psid|rsid)$/i;
 const MULTI_SID_RE = /_([2-9]|1[0-5])SID\b/i;
@@ -245,6 +249,26 @@ function buildEl(tag, className, text) {
   return el;
 }
 
+function loadSearchHistory() {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (x) => x && typeof x.term === "string" && x.term.trim().length >= 2 && Number.isFinite(x.count)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveSearchHistory(list) {
+  try {
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(list));
+  } catch { /* ignore quota or privacy-mode denial */ }
+}
+
 function buildSvgIcon(id) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
@@ -359,6 +383,7 @@ export function createLibraryController(deps) {
     filtered: [],
     displayRows: [],
     trackLimit: MAX_PAGE_TRACKS,
+    searchHistory: loadSearchHistory(),
     searchTimer: 0,
     prevFocus: null
   };
@@ -796,6 +821,7 @@ export function createLibraryController(deps) {
     addBtn.appendChild(buildSvgIcon("i-plus"));
     addBtn.onclick = (e) => {
       e.stopPropagation();
+      if (state.query.trim()) recordSearchTerm(state.query);
       onQueueEntry?.(entry);
     };
     actions.appendChild(addBtn);
@@ -817,6 +843,56 @@ export function createLibraryController(deps) {
     return row;
   }
 
+  function recordSearchTerm(rawTerm) {
+    const term = String(rawTerm || "").trim();
+    if (term.length < 2) return;
+    const key = term.toLowerCase();
+    const now = Date.now();
+    const list = state.searchHistory.slice();
+    const idx = list.findIndex((x) => x.term.toLowerCase() === key);
+    if (idx >= 0) {
+      list[idx] = { term, count: (list[idx].count || 1) + 1, lastUsed: now };
+    } else {
+      list.push({ term, count: 1, lastUsed: now });
+    }
+    list.sort((a, b) => (b.count - a.count) || ((b.lastUsed || 0) - (a.lastUsed || 0)));
+    if (list.length > SEARCH_HISTORY_MAX_STORED) {
+      list.length = SEARCH_HISTORY_MAX_STORED;
+    }
+    state.searchHistory = list;
+    saveSearchHistory(list);
+  }
+
+  function clearSearchHistory() {
+    state.searchHistory = [];
+    saveSearchHistory([]);
+    applyFilters();
+  }
+
+  function getTopQuickSearches() {
+    const sorted = state.searchHistory
+      .slice()
+      .sort((a, b) => (b.count - a.count) || ((b.lastUsed || 0) - (a.lastUsed || 0)));
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < sorted.length && out.length < SEARCH_HISTORY_TOP_SHOW; i++) {
+      const k = sorted[i].term.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ term: sorted[i].term, count: sorted[i].count, isHistory: true });
+    }
+    if (state.activeTab === "hvsc" && out.length < DEFAULT_QUICK_SEARCHES.length) {
+      for (const term of DEFAULT_QUICK_SEARCHES) {
+        if (out.length >= SEARCH_HISTORY_TOP_SHOW) break;
+        const k = term.toLowerCase();
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ term, count: 0, isHistory: false });
+      }
+    }
+    return out;
+  }
+
   function makeGuideCard(rowData) {
     const card = buildEl("div", "lib-guide");
     card.appendChild(buildEl("div", "lib-guide-title", rowData.label));
@@ -827,21 +903,46 @@ export function createLibraryController(deps) {
         `${rowData.trackCount.toLocaleString()} tracks in ${rowData.folderCount.toLocaleString()} subfolders — pick a folder on the left or search above.`
       )
     );
-    if (!state.dirPrefix && state.activeTab === "hvsc") {
-      const quick = buildEl("div", "lib-guide-chips");
-      for (const term of ["Hubbard", "Galway", "Tel", "Huelsbeck", "Daglish"]) {
-        const chip = buildEl("button", "chip", term);
-        chip.type = "button";
-        chip.onclick = () => {
-          state.query = term;
-          state.trackLimit = MAX_PAGE_TRACKS;
-          if (dom.search) dom.search.value = term;
-          if (dom.searchClear) dom.searchClear.hidden = false;
-          applyFilters();
-        };
-        quick.appendChild(chip);
+    if (!state.dirPrefix && (state.activeTab === "hvsc" || state.searchHistory.length > 0)) {
+      const suggestions = getTopQuickSearches();
+      if (suggestions.length) {
+        const hasHistory = suggestions.some((s) => s.isHistory);
+        const label = buildEl(
+          "div",
+          "lib-guide-label",
+          hasHistory ? "Top searches" : "Quick searches"
+        );
+        card.appendChild(label);
+        const quick = buildEl("div", "lib-guide-chips");
+        for (const item of suggestions) {
+          const chip = buildEl("button", `chip${item.isHistory ? " lib-hist-chip" : ""}`);
+          chip.type = "button";
+          chip.textContent = item.term;
+          if (item.isHistory) {
+            chip.title = `Searched ${item.count}×`;
+            if (item.count > 1) {
+              chip.appendChild(buildEl("span", "lib-hist-cnt", String(item.count)));
+            }
+          }
+          chip.onclick = () => {
+            recordSearchTerm(item.term);
+            state.query = item.term;
+            state.trackLimit = MAX_PAGE_TRACKS;
+            if (dom.search) dom.search.value = item.term;
+            if (dom.searchClear) dom.searchClear.hidden = false;
+            applyFilters();
+          };
+          quick.appendChild(chip);
+        }
+        if (hasHistory) {
+          const clr = buildEl("button", "lib-hist-clear", "Clear");
+          clr.type = "button";
+          clr.title = "Clear saved search history";
+          clr.onclick = clearSearchHistory;
+          quick.appendChild(clr);
+        }
+        card.appendChild(quick);
       }
-      card.appendChild(quick);
     }
     return card;
   }
@@ -997,6 +1098,7 @@ export function createLibraryController(deps) {
   }
 
   async function handlePlayEntry(entry) {
+    if (state.query.trim()) recordSearchTerm(state.query);
     try {
       await onPlayEntry?.(entry);
     } catch (e) {
@@ -1358,6 +1460,14 @@ export function createLibraryController(deps) {
       state.trackLimit = MAX_PAGE_TRACKS;
       applyFilters();
     }, 60);
+  });
+  dom.search?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && dom.search.value.trim()) {
+      recordSearchTerm(dom.search.value);
+      state.query = dom.search.value;
+      state.trackLimit = MAX_PAGE_TRACKS;
+      applyFilters();
+    }
   });
   dom.searchClear?.addEventListener("click", () => {
     if (dom.search) dom.search.value = "";

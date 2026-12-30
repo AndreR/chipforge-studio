@@ -1161,12 +1161,46 @@ kbd {
   color: var(--text-muted);
   line-height: 1.5;
 }
+.lib-guide-label {
+  margin-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
 .lib-guide-chips {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
+  align-items: center;
   gap: 6px;
-  margin-top: 8px;
+}
+.lib-hist-chip {
+  gap: 5px;
+  border-color: var(--cyan-line);
+  color: var(--cyan-text);
+  background: var(--cyan-ghost);
+}
+.lib-hist-cnt {
+  padding: 0 4px;
+  border-radius: 8px;
+  background: rgba(61, 214, 198, 0.18);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+.lib-hist-clear {
+  padding: 2px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.lib-hist-clear:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
 }
 .lib-more-btn {
   display: block;
