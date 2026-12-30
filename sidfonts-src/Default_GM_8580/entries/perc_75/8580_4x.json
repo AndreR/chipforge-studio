@@ -5,9 +5,10 @@
       "duration": "short",
       "velocity_band": "mid",
       "articulation": "retrigger",
-      "loudness_db": -3,
-      "total_restarts": 19,
-      "effort": "master",
+      "loudness_db": -3.9,
+      "visual_id": 484,
+      "total_restarts": 0,
+      "effort": "thorough",
       "tiers": [
         {
           "kind": "dry_1v",
@@ -21,7 +22,7 @@
           "spec_delta_db": 12.31,
           "spec_corr_2d": 0.7389,
           "quality_profile": {
-            "attack_slope_err": 0.019788377,
+            "attack_slope_err": 0.017390803,
             "sustain_dropout_frac": 0.17553201,
             "erb_attack": 0.8506695,
             "erb_early_sustain": 0,
@@ -93,7 +94,7 @@
           "spec_delta_db": 13.39,
           "spec_corr_2d": 0.7451,
           "quality_profile": {
-            "attack_slope_err": 0.026216917,
+            "attack_slope_err": 0.035347477,
             "sustain_dropout_frac": 0.17221622,
             "erb_attack": 1.0366814,
             "erb_early_sustain": 0,
@@ -187,7 +188,7 @@
           "spec_delta_db": 11.1,
           "spec_corr_2d": 0.7719,
           "quality_profile": {
-            "attack_slope_err": 0.020151993,
+            "attack_slope_err": 0.015271649,
             "sustain_dropout_frac": 0.16881046,
             "erb_attack": 0.7137679,
             "erb_early_sustain": 0,
@@ -362,12 +363,12 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 1.694652,
+          "loss": 1.6992729,
           "loudness_db": -3,
           "spec_delta_db": 10.88,
           "spec_corr_2d": 0.793,
           "quality_profile": {
-            "attack_slope_err": 0.01699019,
+            "attack_slope_err": 0.0051602274,
             "sustain_dropout_frac": 0.18685818,
             "erb_attack": 0.9107939,
             "erb_early_sustain": 0,
@@ -542,5 +543,5 @@
     }
   ],
   "aliases": {},
-  "updated_utc": "2026-12-21T09:41:00.4068719Z"
+  "updated_utc": "2026-12-29T17:01:20.2921340Z"
 }

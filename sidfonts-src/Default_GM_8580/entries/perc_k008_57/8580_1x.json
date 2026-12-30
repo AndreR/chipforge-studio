@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -2.5,
-      "visual_id": 451,
+      "visual_id": 460,
       "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
@@ -17,27 +17,27 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 14.270337,
+          "loss": 13.904451,
           "quality_profile": {
-            "attack_slope_err": 0.37754732,
+            "attack_slope_err": 0.33626792,
             "sustain_dropout_frac": 0,
-            "erb_attack": 0.8817407,
-            "erb_early_sustain": 0.7572114,
-            "erb_late_sustain": 0.7821763,
-            "erb_release": 0.73466665,
-            "roughness_excess": 0.22253451,
-            "dc_drift_excess": 0.019369584,
+            "erb_attack": 0.9483392,
+            "erb_early_sustain": 0.79886115,
+            "erb_late_sustain": 0.8139925,
+            "erb_release": 0.7768688,
+            "roughness_excess": 0.00062620547,
+            "dc_drift_excess": 0.025993368,
             "filter_resonance": 0
           },
           "table_cost": {
-            "wt_rows": 5,
+            "wt_rows": 4,
             "pt_rows": 0,
             "ft_rows": 0
           },
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "0e9c02ff020000040404020081118181000000000000000000000000dfbfdecf000000000000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "0e9c02ff020000040403020081118100000000000000000000000000dfbfcf00000000000000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 14,
                 "sr": 156,
@@ -60,10 +60,6 @@
                   },
                   {
                     "wave": 129,
-                    "note": 222
-                  },
-                  {
-                    "wave": 129,
                     "note": 207
                   }
                 ],
@@ -81,11 +77,11 @@
             }
           ],
           "origin": "inherited",
-          "source_multispeed": 4,
-          "source_updated_utc": "2026-12-23T09:32:35.9665948Z"
+          "source_multispeed": 2,
+          "source_updated_utc": "2026-12-24T01:59:32.1212414Z"
         }
       ]
     }
   ],
-  "updated_utc": "2026-12-24T02:22:41.1771793Z"
+  "updated_utc": "2026-12-29T05:16:10.1076453Z"
 }

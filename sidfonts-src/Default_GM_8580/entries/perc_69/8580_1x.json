@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 4.7,
-      "visual_id": 421,
+      "visual_id": 422,
       "total_restarts": 0,
       "effort": "exhaustive",
       "tiers": [
@@ -17,10 +17,21 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 12.435509,
+          "loss": 12.73903,
           "loudness_db": -3.5,
           "spec_delta_db": 23.87,
           "spec_corr_2d": 0.6652,
+          "quality_profile": {
+            "attack_slope_err": 0.7351398,
+            "sustain_dropout_frac": 0.14883669,
+            "erb_attack": 1.6596534,
+            "erb_early_sustain": 2.046205,
+            "erb_late_sustain": 2.4890957,
+            "erb_release": 1.8187109,
+            "roughness_excess": 0.83085203,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0
+          },
           "table_cost": {
             "wt_rows": 6,
             "pt_rows": 0,
@@ -194,10 +205,21 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 4.24838,
+          "loss": 4.6449165,
           "loudness_db": -0.6,
           "spec_delta_db": 15.8,
           "spec_corr_2d": 0.7974,
+          "quality_profile": {
+            "attack_slope_err": 0.5947647,
+            "sustain_dropout_frac": 0.0088044945,
+            "erb_attack": 0.79621804,
+            "erb_early_sustain": 2.155889,
+            "erb_late_sustain": 1.1997471,
+            "erb_release": 0,
+            "roughness_excess": 1.1397868,
+            "dc_drift_excess": 0,
+            "filter_resonance": 12
+          },
           "table_cost": {
             "wt_rows": 4,
             "pt_rows": 0,
@@ -310,5 +332,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-24T02:22:41.1771793Z"
+  "updated_utc": "2026-12-29T14:26:57.2113719Z"
 }

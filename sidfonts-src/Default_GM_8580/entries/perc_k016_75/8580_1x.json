@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -6.1,
-      "visual_id": 477,
+      "visual_id": 484,
       "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
@@ -19,7 +19,7 @@
           "needs_filter": false,
           "loss": 4.70908,
           "quality_profile": {
-            "attack_slope_err": 0.019735845,
+            "attack_slope_err": 0.017794296,
             "sustain_dropout_frac": 0.17479418,
             "erb_attack": 0.79587173,
             "erb_early_sustain": 0,
@@ -69,8 +69,8 @@
             }
           ],
           "origin": "inherited",
-          "source_multispeed": 4,
-          "source_updated_utc": "2026-12-23T09:34:36.3599756Z"
+          "source_multispeed": 2,
+          "source_updated_utc": "2026-12-29T14:21:18.7262871Z"
         },
         {
           "kind": "filtered_1v",
@@ -81,7 +81,7 @@
           "needs_filter": true,
           "loss": 3.3997931,
           "quality_profile": {
-            "attack_slope_err": 0.02046845,
+            "attack_slope_err": 0.019931689,
             "sustain_dropout_frac": 0.17392136,
             "erb_attack": 0.7897019,
             "erb_early_sustain": 0,
@@ -152,11 +152,11 @@
             }
           ],
           "origin": "inherited",
-          "source_multispeed": 4,
-          "source_updated_utc": "2026-12-23T09:34:36.3599756Z"
+          "source_multispeed": 2,
+          "source_updated_utc": "2026-12-29T14:21:18.7262871Z"
         }
       ]
     }
   ],
-  "updated_utc": "2026-12-24T02:22:41.1771793Z"
+  "updated_utc": "2026-12-29T14:26:57.2113719Z"
 }

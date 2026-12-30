@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -6.5,
-      "visual_id": 746,
+      "visual_id": 714,
       "total_restarts": 1,
       "effort": "thorough",
       "tiers": [
@@ -17,17 +17,17 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 5.748919,
+          "loss": 5.749441,
           "loudness_db": -8.4,
-          "spec_delta_db": 12.8,
-          "spec_corr_2d": 0.8039,
+          "spec_delta_db": 12.83,
+          "spec_corr_2d": 0.8032,
           "quality_profile": {
-            "attack_slope_err": 0.3903939,
+            "attack_slope_err": 0.51405114,
             "sustain_dropout_frac": 0,
-            "erb_attack": 1.1202049,
-            "erb_early_sustain": 0.7621364,
-            "erb_late_sustain": 0.79801136,
-            "erb_release": 0.8617108,
+            "erb_attack": 1.1201749,
+            "erb_early_sustain": 0.7620947,
+            "erb_late_sustain": 0.7926945,
+            "erb_release": 0.8836401,
             "roughness_excess": 0,
             "dc_drift_excess": 0,
             "filter_resonance": 0
@@ -40,7 +40,7 @@
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "07040709020002050505ff0011011004f60000000000000000000000ba80ba80360000000000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "07040709020002050505ff0011011004f60000000000000000000000ba80ba80360000000000000000000000000400000000000077bebf3f9a99193effffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 7,
                 "sr": 4,
@@ -80,7 +80,7 @@
                 "pt_lfo_ticks": 0,
                 "pt_lfo_speed": 0,
                 "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
+                "max_gate_sec": 0.15,
                 "dur_rows": -1
               },
               "detune_cents": 0,
@@ -97,17 +97,17 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 5.231703,
+          "loss": 5.232243,
           "loudness_db": -6.5,
-          "spec_delta_db": 13.11,
-          "spec_corr_2d": 0.7853,
+          "spec_delta_db": 13.13,
+          "spec_corr_2d": 0.7847,
           "quality_profile": {
-            "attack_slope_err": 0.12835872,
+            "attack_slope_err": 0.16293272,
             "sustain_dropout_frac": 0,
-            "erb_attack": 1.1914595,
-            "erb_early_sustain": 0.7177808,
-            "erb_late_sustain": 0.6989782,
-            "erb_release": 0.7938416,
+            "erb_attack": 1.1914405,
+            "erb_early_sustain": 0.71775365,
+            "erb_late_sustain": 0.71050245,
+            "erb_release": 0.8008698,
             "roughness_excess": 0,
             "dc_drift_excess": 0,
             "filter_resonance": 15
@@ -120,7 +120,7 @@
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "00850709020002050505ff0011011004f60000000000000000000000bb80ba80360000000000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "00850709020002050505ff0011011004f60000000000000000000000bb80ba80360000000000000000000000000400000000000077bebf3f9a99193effffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 0,
                 "sr": 133,
@@ -160,7 +160,7 @@
                 "pt_lfo_ticks": 0,
                 "pt_lfo_speed": 0,
                 "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
+                "max_gate_sec": 0.15,
                 "dur_rows": -1
               },
               "filter": {
@@ -190,5 +190,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-23T09:32:23.4188232Z"
+  "updated_utc": "2026-12-29T17:04:08.7975102Z"
 }

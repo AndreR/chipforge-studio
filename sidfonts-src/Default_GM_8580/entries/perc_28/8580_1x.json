@@ -17,15 +17,15 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 5.3784356,
+          "loss": 5.394963,
           "quality_profile": {
-            "attack_slope_err": 0.41148788,
+            "attack_slope_err": 0.31387052,
             "sustain_dropout_frac": 0,
-            "erb_attack": 0.4405761,
-            "erb_early_sustain": 0.471227,
-            "erb_late_sustain": 0.39163798,
-            "erb_release": 0.7104851,
-            "roughness_excess": 0.0049408674,
+            "erb_attack": 0.44090196,
+            "erb_early_sustain": 0.3933403,
+            "erb_late_sustain": 0.49234527,
+            "erb_release": 0.6381224,
+            "roughness_excess": 0.005001942,
             "dc_drift_excess": 0,
             "filter_resonance": 5
           },
@@ -126,8 +126,8 @@
             }
           ],
           "origin": "inherited",
-          "source_multispeed": 4,
-          "source_updated_utc": "2026-12-23T07:15:55.5607350Z"
+          "source_multispeed": 2,
+          "source_updated_utc": "2026-12-24T01:59:32.1212414Z"
         },
         {
           "kind": "cross_sid_2v",
@@ -456,5 +456,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-24T02:22:41.1771793Z"
+  "updated_utc": "2026-12-29T14:26:57.2113719Z"
 }

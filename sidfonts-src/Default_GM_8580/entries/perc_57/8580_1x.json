@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 0,
-      "visual_id": 409,
+      "visual_id": 410,
       "total_restarts": 0,
       "effort": "exhaustive",
       "tiers": [
@@ -17,10 +17,21 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 11.497504,
+          "loss": 12.428874,
           "loudness_db": -5.5,
           "spec_delta_db": 18.48,
           "spec_corr_2d": -0.1693,
+          "quality_profile": {
+            "attack_slope_err": 1.1202154,
+            "sustain_dropout_frac": 0.016715817,
+            "erb_attack": 2.250986,
+            "erb_early_sustain": 0.90178937,
+            "erb_late_sustain": 0.78300667,
+            "erb_release": 0.9550681,
+            "roughness_excess": 0.016152076,
+            "dc_drift_excess": 0.027384738,
+            "filter_resonance": 0
+          },
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 0,
@@ -80,10 +91,21 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 4.1057096,
+          "loss": 4.798049,
           "loudness_db": -2.7,
           "spec_delta_db": 8.06,
           "spec_corr_2d": 0.7827,
+          "quality_profile": {
+            "attack_slope_err": 1.14271,
+            "sustain_dropout_frac": 0.019102415,
+            "erb_attack": 1.5125889,
+            "erb_early_sustain": 0.59915835,
+            "erb_late_sustain": 0.6750836,
+            "erb_release": 0.96853626,
+            "roughness_excess": 0.0345303,
+            "dc_drift_excess": 0,
+            "filter_resonance": 13
+          },
           "table_cost": {
             "wt_rows": 5,
             "pt_rows": 0,
@@ -164,10 +186,21 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 3.936762,
+          "loss": 3.997239,
           "loudness_db": 0,
           "spec_delta_db": 8.27,
           "spec_corr_2d": 0.8097,
+          "quality_profile": {
+            "attack_slope_err": 0.71979594,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.6838979,
+            "erb_early_sustain": 0.5058289,
+            "erb_late_sustain": 0.61584264,
+            "erb_release": 1.0183628,
+            "roughness_excess": 0.28225923,
+            "dc_drift_excess": 0,
+            "filter_resonance": 15
+          },
           "table_cost": {
             "wt_rows": 4,
             "pt_rows": 0,
@@ -280,5 +313,5 @@
       ]
     }
   ],
-  "updated_utc": "2026-12-15T00:27:50.9981790Z"
+  "updated_utc": "2026-12-29T14:26:57.2113719Z"
 }

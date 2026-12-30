@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 6.1,
-      "visual_id": 466,
+      "visual_id": 478,
       "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
@@ -103,15 +103,15 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 3.1753314,
+          "loss": 3.167235,
           "quality_profile": {
-            "attack_slope_err": 0.40736723,
+            "attack_slope_err": 0.44047806,
             "sustain_dropout_frac": 0,
-            "erb_attack": 0.290235,
-            "erb_early_sustain": 0.32248053,
-            "erb_late_sustain": 0.52740216,
-            "erb_release": 0.69823176,
-            "roughness_excess": 0.015666768,
+            "erb_attack": 0.2869664,
+            "erb_early_sustain": 0.37653822,
+            "erb_late_sustain": 0.562797,
+            "erb_release": 0,
+            "roughness_excess": 0.00065464154,
             "dc_drift_excess": 0,
             "filter_resonance": 0
           },
@@ -123,7 +123,7 @@
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "208004ff020002020304ff008102f5f6000000000000000000000000dc800607000000000000000000000000000400000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "208004ff020002020304ff008102f5f6000000000000000000000000dc800607000000000000000000000000000400000000000077bebf3fcdcc4c3effffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
                 "ad": 32,
                 "sr": 128,
@@ -159,7 +159,7 @@
                 "pt_lfo_ticks": 0,
                 "pt_lfo_speed": 0,
                 "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
+                "max_gate_sec": 0.2,
                 "dur_rows": -1
               },
               "filter": {
@@ -185,10 +185,10 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-23T09:33:36.2897559Z"
+          "source_updated_utc": "2026-12-29T14:19:47.6441530Z"
         }
       ]
     }
   ],
-  "updated_utc": "2026-12-24T01:59:32.1212414Z"
+  "updated_utc": "2026-12-29T14:21:18.7262871Z"
 }
