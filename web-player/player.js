@@ -2469,6 +2469,11 @@ function handleWorkletMessage(msg) {
         el.selSubtune.append(opt);
       }
       el.selSubtune.disabled = msg.meta.subtuneCount <= 1;
+      const isMultiSid = (msg.meta.numSids || 1) >= 2;
+      el.selStereo.disabled = !isMultiSid;
+      el.selStereo.title = isMultiSid
+        ? "Stereo panning across multiple SID chips"
+        : "1-SID songs always play centered (Mono)";
       el.btnRestart.disabled = false;
       el.btnStop.disabled = false;
       el.btnShare.hidden = false;

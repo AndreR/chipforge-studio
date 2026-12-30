@@ -610,11 +610,11 @@ impl SngPlayer {
             scope_rings: [[0.0; SCOPE_RING_LEN]; MAX_VOICES],
             bus_rings: [[0.0; SCOPE_RING_LEN]; 3],
             scope_write: 0,
-            chip_scale: compute_chip_scale(1, 2),
+            chip_scale: compute_chip_scale(1, 0),
             chip_gains: [
-                vice_chip_gains(0, 2),
-                vice_chip_gains(3, 2),
-                vice_chip_gains(6, 2),
+                vice_chip_gains(0, 0),
+                vice_chip_gains(3, 0),
+                vice_chip_gains(6, 0),
             ],
             total_samples: 0,
         }
@@ -623,6 +623,7 @@ impl SngPlayer {
     pub fn load_sng(&mut self, bytes: &[u8], subtune: usize) -> Result<&ParsedSngSong, SngParseError> {
         let parsed = parse_sng(bytes, subtune, self.multispeed_override, self.ntsc_override)?;
         self.raw_sng = bytes.to_vec();
+        self.mute_mask = 0;
         self.loop_start_row = parsed.loop_row;
         self.loop_end_row = parsed.total_rows;
         self.rebuild_runtime(parsed);
@@ -639,6 +640,7 @@ impl SngPlayer {
             self.multispeed_override,
             self.ntsc_override,
         )?;
+        self.mute_mask = 0;
         self.loop_start_row = parsed.loop_row;
         self.loop_end_row = parsed.total_rows;
         self.rebuild_runtime(parsed);
@@ -700,11 +702,13 @@ impl SngPlayer {
 
     fn update_stereo_gains(&mut self) {
         let n_sids = self.song.as_ref().map_or(1, |s| s.num_sids);
-        self.chip_scale = compute_chip_scale(n_sids, self.stereo_mode);
+        // Single-SID songs always render centered (Mono); keep self.stereo_mode for multi-SID songs.
+        let eff_mode = if n_sids >= 2 { self.stereo_mode } else { 0 };
+        self.chip_scale = compute_chip_scale(n_sids, eff_mode);
         self.chip_gains = [
-            vice_chip_gains(0, self.stereo_mode),
-            vice_chip_gains(3, self.stereo_mode),
-            vice_chip_gains(6, self.stereo_mode),
+            vice_chip_gains(0, eff_mode),
+            vice_chip_gains(3, eff_mode),
+            vice_chip_gains(6, eff_mode),
         ];
     }
 
@@ -1425,5 +1429,60 @@ mod tests {
             assert!(player.render(&mut l, &mut r));
         }
         assert!(player.playhead_row() < 2, "A-B loop should keep playhead < end_row=2");
+    }
+
+    #[test]
+    fn one_sid_stays_centered_in_all_stereo_modes() {
+        let data = include_bytes!("../../../src/ChipForge.Gui/Examples/chiptune_march.sng");
+        for mode in 0u8..=2 {
+            let mut player = SngPlayer::new(48_000);
+            let meta = player.load_sng(data, 0).expect("load 1-SID demo sng");
+            assert_eq!(meta.num_sids, 1);
+            player.set_stereo_mode(mode);
+
+            let mut out_l = [0.0f32; 4096];
+            let mut out_r = [0.0f32; 4096];
+            let mut peak = 0.0f32;
+            for _ in 0..4 {
+                assert!(player.render(&mut out_l, &mut out_r));
+                for (&l, &r) in out_l.iter().zip(out_r.iter()) {
+                    assert_eq!(l, r, "mode={mode}: 1-SID must output identical L and R samples");
+                    peak = peak.max(l.abs());
+                }
+            }
+            assert!(peak > 0.01, "mode={mode}: expected audible signal, got peak={peak}");
+        }
+    }
+
+    #[test]
+    fn mute_mask_resets_on_load_and_subtune() {
+        let data = include_bytes!("../../../src/ChipForge.Gui/Examples/chiptune_march.sng");
+        let mut player = SngPlayer::new(48_000);
+        player.load_sng(data, 0).expect("load sng");
+        player.set_mute_mask(0b0000_0001_1111_1111);
+
+        let mut l = [0.0f32; 1024];
+        let mut r = [0.0f32; 1024];
+        player.render(&mut l, &mut r);
+        assert!(l.iter().all(|&v| v.abs() < 1e-3), "should be muted before reload");
+
+        // Reloading the song must clear mute_mask to stay in sync with the UI.
+        player.load_sng(data, 0).expect("reload sng");
+        let mut peak = 0.0f32;
+        for _ in 0..8 {
+            assert!(player.render(&mut l, &mut r));
+            peak = l.iter().fold(peak, |m, &v| m.max(v.abs()));
+        }
+        assert!(peak > 0.01, "reload should unmute voices, got peak={peak}");
+
+        // Subtune switch must also clear mute_mask.
+        player.set_mute_mask(0b0000_0001_1111_1111);
+        player.set_subtune(0).expect("set subtune");
+        let mut sub_peak = 0.0f32;
+        for _ in 0..8 {
+            assert!(player.render(&mut l, &mut r));
+            sub_peak = l.iter().fold(sub_peak, |m, &v| m.max(v.abs()));
+        }
+        assert!(sub_peak > 0.01, "subtune switch should unmute voices, got peak={sub_peak}");
     }
 }
