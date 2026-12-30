@@ -4027,8 +4027,9 @@ async function playHvscByPath(rawPath, autoPlay = true, playlistOpts = {}) {
     }
     try {
       await ensureAudioReady();
-      setStatus("busy", "Fetching HVSC song…");
+      setStatus("busy", "Loading HVSC song…");
       const res = await library.readOnlineHvscBytes(normalized.relPath);
+      if (res.fromCache) setStatus("busy", "Loading cached HVSC song…");
       await loadSngBuffer(res.buf, autoPlay, false, {
         url: res.url,
         hvscPath: res.relPath,
@@ -4101,11 +4102,29 @@ library = createLibraryController({
       return;
     }
     if (!playlist.length && currentHvscPath) {
-      playlist = [{ hvscPath: currentHvscPath, name: currentMeta.title || currentHvscPath }, item];
+      const curEntry = library.makeHvscEntry(currentHvscPath);
+      const firstItem = curEntry
+        ? { hvscPath: curEntry.relPath, name: curEntry.displayName, _entry: curEntry }
+        : { hvscPath: currentHvscPath, name: currentMeta.title || currentHvscPath };
+      playlist = [firstItem, item];
       playlistIdx = 0;
     } else if (!playlist.length && currentDemoId) {
       const curDemo = DEMOS.find((d) => d.id === currentDemoId);
-      playlist = curDemo ? [{ demoId: curDemo.id, name: curDemo.name, url: curDemo.url }, item] : [item];
+      const curEntry = curDemo
+        ? {
+            id: `builtin:${curDemo.id}`,
+            source: "builtin",
+            demoId: curDemo.id,
+            relPath: curDemo.url,
+            displayName: curDemo.name,
+            composer: "ChipForge Studio",
+            category: "OTHER",
+            ext: "sng",
+            isMultiSid: /2-SID|3-SID/i.test(curDemo.name),
+            isHvscCompatible: false
+          }
+        : null;
+      playlist = curDemo ? [{ demoId: curDemo.id, name: curDemo.name, url: curDemo.url, _entry: curEntry }, item] : [item];
       playlistIdx = curDemo ? 0 : -1;
     } else {
       playlist = [...playlist, item];

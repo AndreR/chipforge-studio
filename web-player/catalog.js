@@ -1347,8 +1347,20 @@ export function createLibraryController(deps) {
     state.localFastPath = false;
 
     try {
-      // Fast-path: if this is an HVSC root (has DOCUMENTS/Songlengths.md5), parse only that file!
-      const docsDir = await tryGetChildDir(dirHandle, ["DOCUMENTS", "documents", "Documents"]);
+      // Fast-path: if this is an HVSC root (or parent containing C64Music/), parse only Songlengths.md5!
+      let effectiveHandle = dirHandle;
+      let docsDir = await tryGetChildDir(effectiveHandle, ["DOCUMENTS", "documents", "Documents"]);
+      if (!docsDir) {
+        const subHvsc = await tryGetChildDir(dirHandle, ["C64Music", "c64music", "C64MUSIC"]);
+        if (subHvsc) {
+          const subDocs = await tryGetChildDir(subHvsc, ["DOCUMENTS", "documents", "Documents"]);
+          if (subDocs) {
+            effectiveHandle = subHvsc;
+            docsDir = subDocs;
+            await idbPut(state.db, STORE_HANDLES, HANDLE_KEY_LOCAL_DIR, effectiveHandle);
+          }
+        }
+      }
       if (docsDir) {
         const md5File = await tryGetChildFile(docsDir, ["Songlengths.md5", "songlengths.md5"]);
         if (md5File && md5File.size <= maxMd5Bytes) {
@@ -1356,8 +1368,8 @@ export function createLibraryController(deps) {
           const parsed = parseHvscCatalogFromMd5(text, "local");
           if (parsed.entries.length > 0) {
             state.localEntries = parsed.entries;
-            state.localDirHandle = dirHandle;
-            state.localDirName = dirHandle.name;
+            state.localDirHandle = effectiveHandle;
+            state.localDirName = effectiveHandle.name;
             state.localNeedsReconnect = false;
             state.localFastPath = true;
             indexLocalRelPaths();
@@ -1767,6 +1779,14 @@ export function createLibraryController(deps) {
   dom.btnPlRename?.addEventListener("click", () => renameActivePlaylist());
   dom.btnPlDelete?.addEventListener("click", () => deleteActivePlaylist());
 
+  function makeHvscEntry(relPath) {
+    const normalized = normalizeHvscPath ? normalizeHvscPath(relPath) : null;
+    if (!normalized) return null;
+    const hit = state.hvscEntries.find((e) => e.relPath.toLowerCase() === normalized.relPath.toLowerCase());
+    if (hit) return hit;
+    return deriveEntryMeta(normalized.relPath, "hvsc");
+  }
+
   return {
     init,
     open,
@@ -1776,6 +1796,7 @@ export function createLibraryController(deps) {
     tryResolveLocalHvsc,
     readLocalEntryFile,
     readOnlineHvscBytes,
+    makeHvscEntry,
     hasLocalConnected
   };
 }
