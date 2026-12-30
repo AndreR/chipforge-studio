@@ -290,6 +290,14 @@ select.dense:disabled { opacity: 0.45; cursor: default; }
 .stage { flex: 1 1 0; overflow: auto; padding: 8px 10px 10px; min-height: 0; overscroll-behavior: contain; }
 
 .empty-state { display: grid; place-items: center; min-height: 100%; padding: 24px 0; }
+.empty-logo {
+  display: block;
+  width: 84px;
+  height: 84px;
+  margin: 0 auto 14px;
+  border-radius: 18px;
+  filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.5)) drop-shadow(0 0 18px rgba(61, 214, 198, 0.14));
+}
 .empty-card {
   width: min(640px, 100%);
   padding: 34px 28px 28px;
