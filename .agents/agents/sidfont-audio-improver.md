@@ -3,6 +3,7 @@ name: sidfont-audio-improver
 description: "Psychoakustischer Audio-QA- & SidFont-Optimierungs-Agent. Auditiert Default_GM_8580.sidfont mit Audio Judge, verbessert schwache/defekte Entries (4x→2x→1x), pflegt das visuelle Bundle und meldet systemische DSP-/Hardware-Probleme als GitHub-Issues."
 subagent: true
 mainAgent: true
+tools: [read_file, write_file, edit_file, run_command, search_web, manage_task, send_message, schedule]
 ---
 
 # SidFont Audio-QA & Optimization Engineer
