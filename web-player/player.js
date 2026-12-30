@@ -422,6 +422,7 @@ const el = {
   togRoll: $("tog-roll"),
   togRta: $("tog-rta"),
   togRegs: $("tog-regs"),
+  togNorm: $("tog-norm"),
   selSubtune: $("sel-subtune"),
   btnPal: $("btn-pal"),
   btnNtsc: $("btn-ntsc"),
@@ -502,9 +503,17 @@ const el = {
 // ---------- state ----------
 let audioCtx = null;
 let workletNode = null;
+let normGainNode = null;
 let gainNode = null;
 let masterVolume = 1.0;
 let masterMuted = false;
+let normEnabled = false;
+try { normEnabled = localStorage.getItem("cf_norm") === "1"; } catch { /* ignore */ }
+let normGainDb = 0;
+let normLastReport = null;
+let normWorker = null;
+let normJobSeq = 0;
+let savedStereoMode = 2;
 let bridgeAudio = null;
 let bridgeAudioUrl = null;
 let lastMediaPosStamp = 0;
@@ -1007,6 +1016,7 @@ function rebuildStage(numSids) {
       if (chipIs6581[c]) trackOnce("/player/event/hw_used/6581");
       workletNode?.port.postMessage({ type: "chipModel", chipIdx: c, is6581: chipIs6581[c] });
       updateHwSummary();
+      requestLoudnessScan();
     });
     segCtl.setAttribute("aria-label", `SID ${c + 1} chip model`);
     const addr = document.createElement("span");
@@ -2204,6 +2214,72 @@ function stepTrackOrSubtune(delta) {
 }
 
 // ---------- master volume, playlist & shareable links ----------
+function applyNormGain() {
+  const lin = normEnabled ? Math.pow(10, normGainDb / 20) : 1.0;
+  if (normGainNode && audioCtx) {
+    normGainNode.gain.setTargetAtTime(lin, audioCtx.currentTime, 0.08);
+  }
+  el.togNorm.classList.toggle("active", normEnabled);
+  el.togNorm.setAttribute("aria-pressed", String(normEnabled));
+  if (normLastReport) {
+    const sign = normLastReport.gainDb >= 0 ? "+" : "";
+    const status = normEnabled ? `active (${sign}${normLastReport.gainDb.toFixed(1)} dB)` : `off (would apply ${sign}${normLastReport.gainDb.toFixed(1)} dB)`;
+    el.togNorm.title = `Normalize loudness to -14 LUFS: ${status} — song ${normLastReport.lufs.toFixed(1)} LUFS, peak ${normLastReport.peakDb.toFixed(1)} dBFS`;
+  } else {
+    el.togNorm.title = "Normalize loudness to -14 LUFS (static, peak-capped at -1 dBFS)";
+  }
+}
+
+function ensureNormWorker() {
+  if (normWorker || !wasmBytes || typeof Worker === "undefined") return;
+  try {
+    normWorker = new Worker("./norm-worker.js", { type: "module" });
+    normWorker.onmessage = (ev) => {
+      const m = ev.data;
+      if (!m) return;
+      if (m.type === "result" && m.jobId === normJobSeq) {
+        normLastReport = m;
+        normGainDb = Number.isFinite(m.gainDb) ? m.gainDb : 0;
+        applyNormGain();
+      }
+    };
+    normWorker.onerror = () => {
+      normWorker = null;
+    };
+    normWorker.postMessage({ type: "init", wasmBytes: wasmBytes.slice(0) });
+  } catch {
+    normWorker = null;
+  }
+}
+
+function requestLoudnessScan() {
+  if (!currentSngBytes || !currentMeta) return;
+  const jobId = ++normJobSeq;
+  normLastReport = null;
+  normGainDb = 0;
+  applyNormGain();
+  if (!normEnabled) return;
+  ensureNormWorker();
+  if (!normWorker) return;
+  let chipMask = 0;
+  for (let c = 0; c < 3; c++) if (chipIs6581[c]) chipMask |= (1 << c);
+  const stereo = (currentMeta.numSids || 1) >= 2 ? savedStereoMode : 0;
+  const bytesCopy = currentSngBytes.slice(0);
+  normWorker.postMessage(
+    {
+      type: "analyze",
+      jobId,
+      bytes: bytesCopy,
+      subtune: currentMeta.subtuneIndex || 0,
+      chipMask,
+      ms: Number(el.selMs.value),
+      ntsc: ntscUserOverride ? (isNtsc ? 1 : 0) : -1,
+      stereo
+    },
+    [bytesCopy.buffer]
+  );
+}
+
 function applyMasterVolume() {
   const eff = masterMuted ? 0 : masterVolume;
   if (gainNode && audioCtx) {
@@ -2471,9 +2547,11 @@ function handleWorkletMessage(msg) {
       el.selSubtune.disabled = msg.meta.subtuneCount <= 1;
       const isMultiSid = (msg.meta.numSids || 1) >= 2;
       el.selStereo.disabled = !isMultiSid;
+      el.selStereo.value = isMultiSid ? String(savedStereoMode) : "0";
       el.selStereo.title = isMultiSid
         ? "Stereo panning across multiple SID chips"
         : "1-SID songs always play centered (Mono)";
+      requestLoudnessScan();
       el.btnRestart.disabled = false;
       el.btnStop.disabled = false;
       el.btnShare.hidden = false;
@@ -2627,18 +2705,22 @@ async function ensureAudioReady() {
         handleWorkletMessage(ev.data);
       };
     });
+    normGainNode = audioCtx.createGain();
+    normGainNode.gain.value = normEnabled ? Math.pow(10, normGainDb / 20) : 1.0;
     gainNode = audioCtx.createGain();
     gainNode.gain.value = masterMuted ? 0 : masterVolume;
-    workletNode.connect(gainNode);
+    workletNode.connect(normGainNode);
+    normGainNode.connect(gainNode);
     gainNode.connect(audioCtx.destination);
     workletNode.connect(analyser);
     if (!wasmBytes) {
-      const resp = await fetch(WASM_URL);
+      const resp = await fetch(WASM_URL, { cache: "no-cache" });
       if (!resp.ok) throw new Error(`Failed to fetch WASM (${resp.status})`);
       wasmBytes = await resp.arrayBuffer();
     }
     workletNode.port.postMessage({ type: "init", wasmBytes: wasmBytes.slice(0) });
     await readyPromise;
+    if (normEnabled && currentSngBytes) requestLoudnessScan();
     workletNode.port.onmessage = (ev) => handleWorkletMessage(ev.data);
     // Sync any hardware settings toggled by the user before the first song load.
     if (ntscUserOverride) {
@@ -2647,7 +2729,7 @@ async function ensureAudioReady() {
     if (el.selMs.value !== "-1") {
       workletNode.port.postMessage({ type: "multispeed", ms: Number(el.selMs.value) });
     }
-    workletNode.port.postMessage({ type: "stereo", mode: Number(el.selStereo.value) });
+    workletNode.port.postMessage({ type: "stereo", mode: savedStereoMode });
     for (let c = 0; c < chipIs6581.length; c++) {
       if (chipIs6581[c]) workletNode.port.postMessage({ type: "chipModel", chipIdx: c, is6581: true });
     }
@@ -2658,10 +2740,12 @@ async function ensureAudioReady() {
   } catch (err) {
     initPromise = null;
     try { workletNode?.disconnect(); } catch { /* ignore */ }
+    try { normGainNode?.disconnect(); } catch { /* ignore */ }
     try { gainNode?.disconnect(); } catch { /* ignore */ }
     try { await audioCtx?.close(); } catch { /* ignore */ }
     audioCtx = null;
     workletNode = null;
+    normGainNode = null;
     gainNode = null;
     analyser = null;
     anaTime = null;
@@ -2928,6 +3012,7 @@ el.btnPal.onclick = () => {
   el.btnNtsc.setAttribute("aria-pressed", "false");
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: false });
   updateHwSummary();
+  requestLoudnessScan();
 };
 el.btnNtsc.onclick = () => {
   isNtsc = true;
@@ -2939,14 +3024,18 @@ el.btnNtsc.onclick = () => {
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: true });
   trackOnce("/player/event/hw_used/ntsc");
   updateHwSummary();
+  requestLoudnessScan();
 };
 el.selMs.onchange = () => {
   workletNode?.port.postMessage({ type: "multispeed", ms: Number(el.selMs.value) });
   updateHwSummary();
+  requestLoudnessScan();
 };
 el.selStereo.onchange = () => {
-  workletNode?.port.postMessage({ type: "stereo", mode: Number(el.selStereo.value) });
+  savedStereoMode = Number(el.selStereo.value);
+  workletNode?.port.postMessage({ type: "stereo", mode: savedStereoMode });
   trackOnce("/player/event/hw_used/stereo");
+  requestLoudnessScan();
 };
 
 el.fileInput.onchange = () => {
@@ -3066,7 +3155,17 @@ el.togBus.onclick = () => { showBusPanel = !showBusPanel; applyStagePanelVisibil
 el.togRoll.onclick = () => { showRollPanel = !showRollPanel; applyStagePanelVisibility(); };
 el.togRta.onclick = () => { showRtaPanel = !showRtaPanel; applyStagePanelVisibility(); };
 el.togRegs.onclick = () => { showRegsPanel = !showRegsPanel; applyStagePanelVisibility(); };
+el.togNorm.onclick = () => {
+  normEnabled = !normEnabled;
+  try { localStorage.setItem("cf_norm", normEnabled ? "1" : "0"); } catch { /* ignore */ }
+  if (normEnabled) {
+    trackOnce("/player/event/hw_used/norm");
+    if (!normLastReport) requestLoudnessScan();
+  }
+  applyNormGain();
+};
 el.togSwap23.onclick = () => { swapSid23 = !swapSid23; applyStagePanelVisibility(); };
+applyNormGain();
 
 // Draggable A/B loop boundary handles on the timeline
 function bindLoopHandle(handle, isStart) {

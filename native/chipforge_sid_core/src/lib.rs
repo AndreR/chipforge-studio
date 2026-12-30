@@ -1,5 +1,6 @@
 pub mod gt2_stepper;
 pub mod gt2_tables;
+pub mod loudness;
 pub mod resid_fp;
 pub mod sng_parser;
 pub mod sng_player;

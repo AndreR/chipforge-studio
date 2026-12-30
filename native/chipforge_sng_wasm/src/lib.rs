@@ -1,3 +1,4 @@
+use chipforge_sid_core::loudness::analyze_sng_loudness as core_analyze_sng_loudness;
 use chipforge_sid_core::sng_parser::ParsedSngSong;
 use chipforge_sid_core::sng_player::SngPlayer;
 use std::fmt::Write;
@@ -178,4 +179,30 @@ impl WasmSngPlayer {
     pub fn get_total_rows(&self) -> usize {
         self.inner.total_rows()
     }
+}
+
+/// Offline BS.1770 LUFS + peak scan returning JSON `{"lufs":...,"peakDb":...,"gainDb":...,"durationSec":...}`.
+/// Pass `ms_override < 0` for auto multispeed and `ntsc_override < 0` for song-default clock.
+#[wasm_bindgen]
+pub fn analyze_sng_loudness(
+    bytes: &[u8],
+    subtune: usize,
+    chip_is_6581_mask: u8,
+    ms_override: i32,
+    ntsc_override: i8,
+    stereo_mode: u8,
+) -> Result<String, JsValue> {
+    let chips = [
+        (chip_is_6581_mask & 1) != 0,
+        (chip_is_6581_mask & 2) != 0,
+        (chip_is_6581_mask & 4) != 0,
+    ];
+    let ms = if ms_override < 0 { None } else { Some(ms_override) };
+    let ntsc = if ntsc_override < 0 { None } else { Some(ntsc_override > 0) };
+    let r = core_analyze_sng_loudness(bytes, subtune, chips, ms, ntsc, stereo_mode)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(format!(
+        "{{\"lufs\":{:.2},\"peakDb\":{:.2},\"gainDb\":{:.2},\"durationSec\":{:.2}}}",
+        r.lufs, r.peak_db, r.gain_db, r.duration_sec
+    ))
 }
