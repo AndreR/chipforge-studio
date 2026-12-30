@@ -481,6 +481,7 @@ const el = {
   tpTime: $("tp-time"),
   timeline: $("timeline"),
   tlTicks: $("tl-ticks"),
+  tlSongLoop: $("tl-song-loop"),
   tlLoop: $("tl-loop"),
   tlHandleA: $("tl-handle-a"),
   tlHandleB: $("tl-handle-b"),
@@ -671,6 +672,13 @@ let sidFrameCount = 0;
 let sidEffectiveHz = 0;
 let sidRollEvents = [];
 let sidLastRollSec = -1;
+let sidStructJobSeq = 0;
+const sidStructPendingResolvers = new Map();
+let songLoopStartSec = 0;
+let songLoopEndSec = 0;
+let songDurationSource = "fallback";
+const SID_STRUCT_CACHE_KEY = "chipforge.sidStruct.v1";
+const SID_STRUCT_CACHE_MAX = 512;
 const songlengthsMap = new Map();
 let songlengthsDbPromise = null;
 let currentRow = 0;
@@ -941,6 +949,47 @@ function loopEndRow() {
   return loopB > loopA ? loopB : total;
 }
 
+function activeRollHeadFrac() {
+  return currentMeta?.isSid ? 0.92 : ROLL_HEAD_FRAC;
+}
+
+function updateSongLoopUi() {
+  if (!el.tlSongLoop) return;
+  const dur = durationSec();
+  if (currentMeta?.isSid) {
+    if (songLoopEndSec > songLoopStartSec + 1.0 && dur > 0) {
+      const a = clamp(songLoopStartSec / dur, 0, 1);
+      const b = clamp(Math.min(songLoopEndSec, dur) / dur, a, 1);
+      el.tlSongLoop.hidden = false;
+      el.tlSongLoop.style.left = `${a * 100}%`;
+      el.tlSongLoop.style.width = `${Math.max(0.5, (b - a) * 100)}%`;
+      const tip = t("songLoopTip", "Detected song loop from {0}").replace("{0}", fmtClock(songLoopStartSec, false));
+      el.tlSongLoop.title = tip;
+      el.timeline.title = tip;
+    } else {
+      el.tlSongLoop.hidden = true;
+      el.tlSongLoop.title = "";
+      el.timeline.title = "";
+    }
+    return;
+  }
+  const lr = currentMeta?.loopRow || 0;
+  if (lr > 0 && dur > 0 && rowSecs.length > lr) {
+    const ls = rowSecs[lr] || 0;
+    const a = clamp(ls / dur, 0, 1);
+    el.tlSongLoop.hidden = false;
+    el.tlSongLoop.style.left = `${a * 100}%`;
+    el.tlSongLoop.style.width = `${Math.max(0.5, (1 - a) * 100)}%`;
+    const tip = t("songLoopTip", "Detected song loop from {0}").replace("{0}", fmtClock(ls, false));
+    el.tlSongLoop.title = tip;
+    el.timeline.title = tip;
+  } else {
+    el.tlSongLoop.hidden = true;
+    el.tlSongLoop.title = "";
+    el.timeline.title = "";
+  }
+}
+
 function updateLoopUi() {
   el.btnLoop.classList.toggle("active", loopEnabled);
   el.btnLoop.setAttribute("aria-pressed", String(loopEnabled));
@@ -953,7 +1002,9 @@ function updateLoopUi() {
     el.loopLabel.textContent = !loopEnabled
       ? "LOOP OFF"
       : full
-        ? t("loopFull", "LOOP FULL")
+        ? (songLoopEndSec > songLoopStartSec + 1.0
+          ? `LOOP ↻ ${fmtClock(songLoopStartSec, false)}`
+          : t("loopFull", "LOOP FULL"))
         : `${fmtClock(loopStartSec, false)}–${fmtClock(endS, false)}`;
     if (loopEnabled && dur > 0) {
       const a = clamp(loopStartSec / dur, 0, 1);
@@ -1008,6 +1059,7 @@ function updateTimingUi() {
   const dur = durationSec();
   el.seek.max = String(Math.max(0.01, dur));
   rebuildTicks();
+  updateSongLoopUi();
   updateLoopUi();
 }
 
@@ -1472,7 +1524,7 @@ function renderTelemetry(t) {
     }
     sidRollEvents.push({ t: t.sec, notes });
     sidLastRollSec = t.sec;
-    const cutoff = t.sec - (ROLL_WINDOW_SEC + 1.5);
+    const cutoff = t.sec - Math.max(ROLL_WINDOW_SEC * 1.15, 16);
     while (sidRollEvents.length > 0 && sidRollEvents[0].t < cutoff) sidRollEvents.shift();
     rollDirty = true;
   }
@@ -1838,7 +1890,7 @@ function drawPianoRoll(playSec) {
   ctx.drawImage(rollGrid.canvas, 0, 0, w, h);
 
   const colsPerSec = maxCols / ROLL_WINDOW_SEC;
-  const headCol = clamp(Math.round(maxCols * ROLL_HEAD_FRAC), 0, maxCols - 1);
+  const headCol = clamp(Math.round(maxCols * activeRollHeadFrac()), 0, maxCols - 1);
   const scrollCol = Math.floor(playSec * colsPerSec) - headCol;
   const winStart = scrollCol / colsPerSec;
   const winEnd = (scrollCol + maxCols) / colsPerSec;
@@ -2234,11 +2286,24 @@ function renderTransport(outT, frameDt) {
   }
 
   const frac = dur > 0 ? clamp(smoothPlaySec / dur, 0, 1) : 0;
-  el.tlProgress.style.transform = `scaleX(${frac.toFixed(4)})`;
-  el.tlHead.style.transform = `translateX(${(frac * timelineWidth).toFixed(1)}px)`;
-  const curStr = fmtClock(smoothPlaySec, true);
+  let displaySec = smoothPlaySec;
+  if (
+    currentMeta?.isSid
+    && !scrubbing
+    && loopEnabled
+    && !(loopEndSec > loopStartSec + 0.1)
+    && songLoopEndSec > songLoopStartSec + 1.0
+    && smoothPlaySec >= songLoopEndSec
+  ) {
+    const period = songLoopEndSec - songLoopStartSec;
+    displaySec = songLoopStartSec + ((smoothPlaySec - songLoopStartSec) % period);
+  }
+  const dispFrac = dur > 0 ? clamp(displaySec / dur, 0, 1) : frac;
+  el.tlProgress.style.transform = `scaleX(${dispFrac.toFixed(4)})`;
+  el.tlHead.style.transform = `translateX(${(dispFrac * timelineWidth).toFixed(1)}px)`;
+  const curStr = fmtClock(displaySec, true);
   setTimecode(curStr, fmtClock(dur, true));
-  if (playing && !scrubbing) syncMediaSessionPosition(smoothPlaySec, false);
+  if (playing && !scrubbing) syncMediaSessionPosition(displaySec, false);
 
   const mTab = activeMobileTab();
   if (((!mTab && showRollPanel) || mTab === "mix") && (playing || rollDirty || scrubbing || el.pianoRoll._dirty)) {
@@ -2554,11 +2619,25 @@ function ensureNormWorker() {
           normPendingResolvers.delete(m.jobId);
           resolver(null);
         }
+      } else if (m.type === "structureResult") {
+        const resolver = sidStructPendingResolvers.get(m.jobId);
+        if (resolver) {
+          sidStructPendingResolvers.delete(m.jobId);
+          resolver(m);
+        }
+      } else if (m.type === "structureError") {
+        const resolver = sidStructPendingResolvers.get(m.jobId);
+        if (resolver) {
+          sidStructPendingResolvers.delete(m.jobId);
+          resolver(null);
+        }
       }
     };
     normWorker.onerror = () => {
       for (const resolve of normPendingResolvers.values()) resolve(null);
       normPendingResolvers.clear();
+      for (const resolve of sidStructPendingResolvers.values()) resolve(null);
+      sidStructPendingResolvers.clear();
       normWorker = null;
     };
     normWorker.postMessage({ type: "init", wasmBytes: wasmBytes.slice(0) });
@@ -2895,8 +2974,101 @@ function lookupSonglength(md5, subtuneIdx) {
   return arr[subtuneIdx | 0] || 0;
 }
 
+function loadSidStructCache() {
+  try {
+    const raw = localStorage.getItem(SID_STRUCT_CACHE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSidStructCache(cache) {
+  try {
+    const keys = Object.keys(cache);
+    if (keys.length > SID_STRUCT_CACHE_MAX) {
+      for (const k of keys.slice(0, keys.length - SID_STRUCT_CACHE_MAX)) delete cache[k];
+    }
+    localStorage.setItem(SID_STRUCT_CACHE_KEY, JSON.stringify(cache));
+  } catch { /* ignore quota */ }
+}
+
+function applySidStructureResult(res, runLoudnessAfter) {
+  if (!currentMeta?.isSid) return;
+  if (res && res.kind === "loop" && res.loopEndSec > res.loopStartSec + 1.0) {
+    songLoopStartSec = res.loopStartSec;
+    songLoopEndSec = res.loopEndSec;
+  } else {
+    songLoopStartSec = 0;
+    songLoopEndSec = 0;
+  }
+  if (
+    res
+    && songDurationSource !== "md5"
+    && (res.kind === "silence" || res.kind === "loop")
+    && Number.isFinite(res.durationSec)
+    && res.durationSec > 0
+  ) {
+    songDurationSource = "detected";
+    currentMeta.durationSec = res.durationSec;
+    if (loopEndSec > res.durationSec) {
+      loopEndSec = 0;
+    }
+    workletNode?.port.postMessage({ type: "durationSec", sec: res.durationSec });
+  }
+  updateTimingUi();
+  if (runLoudnessAfter) requestLoudnessScan(true);
+}
+
+function requestSidStructureScan(runLoudnessAfter = false) {
+  if (!currentMeta?.isSid || !currentSngBytes) return;
+  const sub = currentMeta.subtuneIndex || 0;
+  const md5 = currentMeta.md5 || "";
+  const key = md5 ? `${md5}:${sub}:${isNtsc ? 1 : 0}` : "";
+  const jobId = ++sidStructJobSeq;
+  if (key) {
+    const cached = loadSidStructCache()[key];
+    if (cached && typeof cached.kind === "string") {
+      applySidStructureResult(cached, runLoudnessAfter);
+      return;
+    }
+  }
+  ensureNormWorker();
+  if (!normWorker) {
+    if (runLoudnessAfter) requestLoudnessScan(true);
+    return;
+  }
+  sidStructPendingResolvers.set(jobId, (res) => {
+    if (res && key) {
+      const cache = loadSidStructCache();
+      cache[key] = {
+        kind: res.kind,
+        durationSec: res.durationSec,
+        loopStartSec: res.loopStartSec,
+        loopEndSec: res.loopEndSec
+      };
+      saveSidStructCache(cache);
+    }
+    if (jobId !== sidStructJobSeq || !currentMeta?.isSid) return;
+    applySidStructureResult(res, runLoudnessAfter);
+  });
+  const bytesCopy = currentSngBytes.slice(0);
+  normWorker.postMessage(
+    {
+      type: "structure",
+      jobId,
+      bytes: bytesCopy,
+      subtune: sub,
+      ntscOverride: isNtsc ? 1 : 0,
+      maxScanSec: 360
+    },
+    [bytesCopy.buffer]
+  );
+}
+
 function applySidDuration(sec) {
   if (!currentMeta?.isSid || !(sec > 0)) return;
+  songDurationSource = "md5";
   currentMeta.durationSec = sec;
   workletNode?.port.postMessage({ type: "durationSec", sec });
   updateTimingUi();
@@ -2978,6 +3150,10 @@ function handleWorkletMessage(msg) {
       sidEffectiveHz = msg.meta.effectiveHz || 0;
       loopStartSec = 0;
       loopEndSec = 0;
+      songLoopStartSec = 0;
+      songLoopEndSec = 0;
+      songDurationSource = "fallback";
+      sidStructJobSeq++;
       ntscUserOverride = false;
       if (Array.isArray(msg.meta.chipModels6581)) {
         for (let c = 0; c < 3; c++) {
@@ -2986,9 +3162,12 @@ function handleWorkletMessage(msg) {
       } else {
         chipIs6581.fill(false);
       }
+      let sidHasMd5Duration = false;
       if (msg.meta.isSid) {
         const matched = lookupSonglength(msg.meta.md5, msg.meta.subtuneIndex || 0);
         if (matched > 0) {
+          sidHasMd5Duration = true;
+          songDurationSource = "md5";
           currentMeta.durationSec = matched;
           workletNode?.port.postMessage({ type: "durationSec", sec: matched });
         }
@@ -3040,7 +3219,12 @@ function handleWorkletMessage(msg) {
       el.selStereo.title = isMultiSid
         ? t("stereoTip", "Stereo panning across multiple SID chips")
         : t("stereoMonoTip", "1-SID songs always play centered (Mono)");
-      requestLoudnessScan(true);
+      if (msg.meta.isSid && !sidHasMd5Duration) {
+        requestSidStructureScan(true);
+      } else {
+        requestLoudnessScan(true);
+        if (msg.meta.isSid) requestSidStructureScan(false);
+      }
       el.btnRestart.disabled = false;
       el.btnStop.disabled = false;
       el.btnShare.hidden = false;
@@ -3705,6 +3889,7 @@ el.btnPal.onclick = () => {
   el.btnNtsc.setAttribute("aria-pressed", "false");
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: false });
   updateHwSummary();
+  if (currentMeta?.isSid) requestSidStructureScan(false);
   requestLoudnessScan();
 };
 el.btnNtsc.onclick = () => {
@@ -3717,6 +3902,7 @@ el.btnNtsc.onclick = () => {
   workletNode?.port.postMessage({ type: "ntsc", isNtsc: true });
   trackOnce("/player/event/hw_used/ntsc");
   updateHwSummary();
+  if (currentMeta?.isSid) requestSidStructureScan(false);
   requestLoudnessScan();
 };
 el.selMs.onchange = () => {
@@ -4019,7 +4205,7 @@ el.pianoRoll.addEventListener("pointerup", (e) => {
     if (!currentMeta) return;
     const r = el.pianoRoll.getBoundingClientRect();
     const frac = clamp((e.clientX - r.left - 3) / Math.max(12, r.width - 6), 0, 1);
-    const targetSec = smoothPlaySec + (frac - ROLL_HEAD_FRAC) * ROLL_WINDOW_SEC;
+    const targetSec = smoothPlaySec + (frac - activeRollHeadFrac()) * ROLL_WINDOW_SEC;
     seekSec(clamp(targetSec, 0, durationSec()));
   }
 });

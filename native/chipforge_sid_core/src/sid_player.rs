@@ -410,6 +410,25 @@ impl SidPlayer {
                 } else {
                     self.seek_sec(self.loop_start_sec);
                 }
+            } else if self.loop_enabled {
+                if self.cur_sample > silence_grace && self.silent_samples >= silence_limit && self.snapshot_count > 0 {
+                    let (snap_sample, ref snap) = self.snapshots[0];
+                    self.machine.copy_from(snap);
+                    for (c, sid) in self.sids.iter_mut().enumerate() {
+                        if c < 3 {
+                            for r in 0..25 {
+                                sid.write_reg(r as u8, self.machine.sid_shadow_regs[c][r]);
+                            }
+                        }
+                    }
+                    self.cur_sample = snap_sample;
+                    self.cycle_accum = 0.0;
+                    self.silent_samples = 0;
+                    for ring in self.scope_rings.iter_mut().chain(self.bus_rings.iter_mut()) {
+                        ring.fill(0.0);
+                    }
+                    self.scope_write = 0;
+                }
             } else if !self.loop_enabled {
                 if self.duration_sec > 0.0 && cur_sec >= self.duration_sec {
                     return false;

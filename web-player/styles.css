@@ -530,6 +530,16 @@ canvas.scope.tube {
 .tl-tick:first-child::after { left: 0; }
 .tl-tick::after { content: ""; position: absolute; left: 50%; top: 13px; width: 1px; height: 4px; background: var(--line-strong); }
 .tl-track { position: absolute; left: 0; right: 0; top: 18px; height: 6px; border-radius: 3px; background: #1A212B; overflow: visible; }
+.tl-song-loop {
+  position: absolute; top: 0; bottom: 0; pointer-events: none; z-index: 2;
+  background: repeating-linear-gradient(135deg, rgba(56, 189, 248, 0.22) 0 4px, rgba(56, 189, 248, 0.06) 4px 8px);
+  border-left: 1.5px solid var(--cyan); border-radius: 0 3px 3px 0;
+}
+.tl-song-loop-pin {
+  position: absolute; left: -3.5px; top: -4px; width: 5px; height: 5px;
+  background: var(--cyan); border-radius: 1px; transform: rotate(45deg);
+  box-shadow: 0 0 6px var(--cyan);
+}
 .tl-loop { position: absolute; top: -3px; bottom: -3px; background: var(--cyan-soft); border-left: 1px solid var(--cyan-line); border-right: 1px solid var(--cyan-line); border-radius: 2px; pointer-events: none; z-index: 3; }
 .tl-ab {
   position: absolute; top: -4px; bottom: -4px; width: 11px;

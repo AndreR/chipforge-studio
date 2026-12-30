@@ -340,6 +340,7 @@ pub struct C64Machine {
     pub sid_addresses: [u16; 3],
     pub num_sids: usize,
     pub sid_shadow_regs: [[u8; 25]; 3],
+    pub sid_d418_writes: u32,
     cpu_idle: bool,
     in_play_call: bool,
     play_call_cycles: u32,
@@ -431,6 +432,9 @@ impl CpuBus for MachineBus<'_> {
                 if let Some((chip_idx, reg)) = self.match_sid_chip(addr) {
                     self.flush_sid_cycles();
                     self.m.sid_write_count = self.m.sid_write_count.wrapping_add(1);
+                    if reg == 0x18 {
+                        self.m.sid_d418_writes = self.m.sid_d418_writes.saturating_add(1);
+                    }
                     if chip_idx < 3 && (reg as usize) < 25 {
                         self.m.sid_shadow_regs[chip_idx][reg as usize] = val;
                     }
@@ -477,6 +481,7 @@ impl C64Machine {
             sid_addresses: [0xD400, 0xD420, 0xD440],
             num_sids: 1,
             sid_shadow_regs: [[0u8; 25]; 3],
+            sid_d418_writes: 0,
             cpu_idle: true,
             in_play_call: false,
             play_call_cycles: 0,
@@ -511,6 +516,7 @@ impl C64Machine {
         self.sid_addresses = other.sid_addresses;
         self.num_sids = other.num_sids;
         self.sid_shadow_regs = other.sid_shadow_regs;
+        self.sid_d418_writes = other.sid_d418_writes;
         self.cpu_idle = other.cpu_idle;
         self.in_play_call = other.in_play_call;
         self.play_call_cycles = other.play_call_cycles;
@@ -579,6 +585,7 @@ impl C64Machine {
         self.sid_addresses = header.sid_addresses;
         self.num_sids = header.num_sids.clamp(1, 3);
         self.sid_shadow_regs = [[0u8; 25]; 3];
+        self.sid_d418_writes = 0;
 
         self.port_ddr = 0x2F;
         self.port_data = if self.is_rsid {

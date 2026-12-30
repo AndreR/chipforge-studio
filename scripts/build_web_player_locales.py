@@ -70,6 +70,7 @@ KEY_MAP = {
     "playPauseTip": "WebPlayerPlayPauseTip",
     "nextTip": "WebPlayerNextTip",
     "loopTip": "WebPlayerLoopTip",
+    "songLoopTip": "WebPlayerSongLoopTip",
     "muteTip": "WebPlayerMuteTip",
     "loopFull": "WebPlayerLoopFull",
     "rollSeekTip": "WebPlayerRollSeekTip",

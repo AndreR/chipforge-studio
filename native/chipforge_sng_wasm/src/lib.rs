@@ -1,4 +1,5 @@
 use chipforge_sid_core::loudness::{analyze_sid_loudness, analyze_sng_loudness};
+use chipforge_sid_core::sid_length::analyze_sid_structure;
 use chipforge_sid_core::sid_parser::{is_sid_magic, ParsedSidHeader};
 use chipforge_sid_core::sid_player::SidPlayer;
 use chipforge_sid_core::sng_parser::ParsedSngSong;
@@ -403,5 +404,33 @@ pub fn analyze_song_loudness(
     Ok(format!(
         "{{\"lufs\":{:.2},\"peakDb\":{:.2},\"gainDb\":{:.2},\"durationSec\":{:.2}}}",
         r.lufs, r.peak_db, r.gain_db, r.duration_sec
+    ))
+}
+
+/// Fast CPU-only `.sid` structure analysis (silence end / verified loop), returning JSON
+/// `{"kind":"loop"|"silence"|"fallback","durationSec":...,"loopStartSec":...,"loopEndSec":...,"scannedSec":...}`.
+/// Pass `subtune < 0` for the file's default start song and `ntsc_override < 0` for song-default clock.
+#[wasm_bindgen]
+pub fn analyze_sid_structure_wasm(
+    bytes: &[u8],
+    subtune: i32,
+    ntsc_override: i32,
+    max_scan_sec: f64,
+) -> Result<String, JsValue> {
+    let sub = if subtune < 0 { None } else { Some(subtune as usize) };
+    let ntsc = if ntsc_override < 0 {
+        None
+    } else {
+        Some(ntsc_override > 0)
+    };
+    let r = analyze_sid_structure(bytes, sub, ntsc, max_scan_sec)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(format!(
+        "{{\"kind\":\"{}\",\"durationSec\":{:.3},\"loopStartSec\":{:.3},\"loopEndSec\":{:.3},\"scannedSec\":{:.3}}}",
+        r.kind.as_str(),
+        r.duration_sec,
+        r.loop_start_sec,
+        r.loop_end_sec,
+        r.scanned_sec
     ))
 }
