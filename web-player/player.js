@@ -3528,6 +3528,10 @@ async function playPlaylistIndex(idx, autoPlay = true, nextPlaylist = null) {
       await loadSngBuffer(buf, autoPlay, false, { demoId: item.demoId, playlist: list, playlistIdx: idx });
     } else if (item.hvscPath) {
       await playHvscByPath(item.hvscPath, autoPlay, { playlist: list, playlistIdx: idx });
+    } else if (item.url) {
+      await loadRemoteUrl(item.url, autoPlay, { playlist: list, playlistIdx: idx });
+    } else if (item.bytes) {
+      await loadSngBuffer(item.bytes.slice(0).buffer, autoPlay, true, { playlist: list, playlistIdx: idx });
     } else if (item.lazyFile) {
       const file = await item.lazyFile();
       if (!file) throw new Error(`Could not read local file: ${item.name}`);
@@ -3637,8 +3641,8 @@ async function loadRemoteUrl(rawUrl, autoPlay = true, opts = {}) {
     await loadSngBuffer(buf, autoPlay, false, {
       url: parsed.href,
       hvscPath,
-      playlist: [],
-      playlistIdx: -1
+      playlist: opts.playlist ?? [],
+      playlistIdx: opts.playlistIdx ?? -1
     });
   } catch (e) {
     showError(String(e));
@@ -4166,6 +4170,9 @@ library = createLibraryController({
     } else if (!playlist.length && currentSourceUrl) {
       playlist = [{ hvscPath: null, url: currentSourceUrl, name: currentMeta.title || "Current song" }, item];
       playlistIdx = 0;
+    } else if (!playlist.length && currentSngBytes) {
+      playlist = [{ bytes: currentSngBytes.slice(0), name: currentMeta.title || "Current song" }, item];
+      playlistIdx = 0;
     } else {
       if (playlistIdx < 0) playlistIdx = 0;
       playlist = [...playlist, item];
@@ -4184,7 +4191,6 @@ library = createLibraryController({
   },
   onStatus: (state, msg) => setStatus(state, msg),
   onError: (msg) => showError(msg),
-  trackEvent,
   trackOnce
 });
 

@@ -1359,21 +1359,22 @@ export function createLibraryController(deps) {
       // Resolve C64Music subfolder upfront so both fast-path and generic walk use the same root handle.
       let effectiveHandle = dirHandle;
       let docsDir = await tryGetChildDir(effectiveHandle, ["DOCUMENTS", "documents", "Documents"]);
-      if (!docsDir) {
+      let hasHvscTree = Boolean(
+        docsDir && await tryGetChildDir(effectiveHandle, ["MUSICIANS", "GAMES", "DEMOS", "musicians", "games", "demos"])
+      );
+      if (!hasHvscTree) {
         const subHvsc = await tryGetChildDir(dirHandle, ["C64Music", "c64music", "C64MUSIC"]);
         if (subHvsc) {
           effectiveHandle = subHvsc;
           docsDir = await tryGetChildDir(subHvsc, ["DOCUMENTS", "documents", "Documents"]);
+          hasHvscTree = Boolean(
+            docsDir && await tryGetChildDir(subHvsc, ["MUSICIANS", "GAMES", "DEMOS", "musicians", "games", "demos"])
+          );
         }
       }
 
-      if (docsDir) {
-        const hasHvscTree = Boolean(
-          await tryGetChildDir(effectiveHandle, ["MUSICIANS", "GAMES", "DEMOS", "musicians", "games", "demos"])
-        );
-        const md5File = hasHvscTree
-          ? await tryGetChildFile(docsDir, ["Songlengths.md5", "songlengths.md5"])
-          : null;
+      if (hasHvscTree && docsDir) {
+        const md5File = await tryGetChildFile(docsDir, ["Songlengths.md5", "songlengths.md5"]);
         if (md5File && md5File.size <= maxMd5Bytes) {
           const text = await md5File.text();
           const parsed = parseHvscCatalogFromMd5(text, "local");
@@ -1548,7 +1549,7 @@ export function createLibraryController(deps) {
       if (md5File && md5File.size <= maxMd5Bytes) {
         const text = await md5File.text();
         const parsed = parseHvscCatalogFromMd5(text, "local");
-        onSonglengthsParsed?.(parsed.md5Map, text);
+        onSonglengthsParsed?.(parsed.md5Map);
         // Enrich matching local entries with durations & MD5
         const metaByLower = new Map();
         for (const pe of parsed.entries) metaByLower.set(pe.relPath.toLowerCase(), pe);
@@ -1563,7 +1564,7 @@ export function createLibraryController(deps) {
         }
       }
 
-      entries.sort((a, b) => a.relPath.localeCompare(b.relPath, undefined, { numeric: true }));
+      entries.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
       state.localEntries = entries;
       state.localDirName = rootName;
       indexLocalRelPaths();
