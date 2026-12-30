@@ -192,7 +192,15 @@ public static class AudioJudgeDiffer
                 if (bm.SidTransientCrest > 1.05f)
                 {
                     double drop = (bm.SidTransientCrest - am.SidTransientCrest) / bm.SidTransientCrest;
-                    if (drop > MaxTransientCrestDropFraction)
+                    // Exempt relative drops when an over-spiky baseline (> 1.0x SF2 crest) moves closer
+                    // to 1.0x SF2 parity (>= 0.85x floor, matching DiagVitalityFlags.TransientCrestLost).
+                    bool closerToSf2CrestParity = bm.RefTransientCrest > 0.5f
+                        && am.RefTransientCrest > 0.5f
+                        && (bm.SidTransientCrest / bm.RefTransientCrest) > 1.0
+                        && (am.SidTransientCrest / am.RefTransientCrest) >= 0.85
+                        && Math.Abs((am.SidTransientCrest / am.RefTransientCrest) - 1.0)
+                            <= Math.Abs((bm.SidTransientCrest / am.RefTransientCrest) - 1.0);
+                    if (drop > MaxTransientCrestDropFraction && !closerToSf2CrestParity)
                     {
                         breaches.Add(new VitalityBreach(
                             songId,
