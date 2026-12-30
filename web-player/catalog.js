@@ -275,6 +275,7 @@ export function createLibraryController(deps) {
     maxSongBytes = 2 * 1024 * 1024,
     fetchTimeoutMs = 15000,
     normalizeHvscPath,
+    isAllowedHvscUrl,
     readResponseWithLimit,
     onSonglengthsParsed,
     onHvscIndexCleared,
@@ -1330,6 +1331,9 @@ export function createLibraryController(deps) {
     }
     const resp = await fetch(normalized.url, fetchOpts);
     if (!resp.ok) throw new Error(`Could not fetch HVSC song (${resp.status})`);
+    if (resp.url && typeof isAllowedHvscUrl === "function" && !isAllowedHvscUrl(resp.url)) {
+      throw new Error("Blocked unexpected redirect outside hvsc.c64.org.");
+    }
     const buf = await readResponseWithLimit(resp, maxSongBytes);
     if (buf.byteLength <= LRU_MAX_BYTES / 2) {
       idbPut(state.db, STORE_LRU, normalized.relPath, { bytes: buf.slice(0), ts: Date.now() }).then(() =>
@@ -1591,6 +1595,9 @@ export function createLibraryController(deps) {
       }
       const resp = await fetch(HVSC_SONGLENGTHS_URL, fetchOpts);
       if (!resp.ok) throw new Error(`Could not fetch Songlengths.md5 (${resp.status})`);
+      if (resp.url && typeof isAllowedHvscUrl === "function" && !isAllowedHvscUrl(resp.url)) {
+        throw new Error("Blocked unexpected redirect outside hvsc.c64.org.");
+      }
       const buf = await readResponseWithLimit(resp, maxMd5Bytes);
       const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
       const parsed = parseHvscCatalogFromMd5(text, "hvsc");

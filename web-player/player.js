@@ -16,8 +16,18 @@ const MAX_ZIP_TOTAL_EXTRACTED = 64 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 512;
 const REMOTE_FETCH_TIMEOUT_MS = 15000;
 const HVSC_ORIGIN = "https://www.hvsc.c64.org";
+const HVSC_ALLOWED_ORIGINS = new Set(["https://www.hvsc.c64.org", "https://hvsc.c64.org"]);
 const HVSC_PATH_PREFIX = "/download/C64Music/";
 const HVSC_BASE_URL = `${HVSC_ORIGIN}${HVSC_PATH_PREFIX}`;
+
+function isAllowedHvscUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return HVSC_ALLOWED_ORIGINS.has(u.origin) && u.pathname.startsWith(HVSC_PATH_PREFIX);
+  } catch {
+    return false;
+  }
+}
 const PAL_CLOCK_HZ = 985248;
 const NTSC_CLOCK_HZ = 1022727;
 const SEEK_STEP_SEC = 5;
@@ -553,6 +563,10 @@ function applyI18nDom() {
   for (const node of document.querySelectorAll("[data-i18n-aria]")) {
     const val = i18nDict[node.dataset.i18nAria];
     if (val) node.setAttribute("aria-label", val);
+  }
+  for (const node of document.querySelectorAll("[data-i18n-placeholder]")) {
+    const val = i18nDict[node.dataset.i18nPlaceholder];
+    if (val) node.setAttribute("placeholder", val);
   }
   const isMultiSid = currentMeta ? (currentMeta.numSids || 1) >= 2 : false;
   el.selStereo.title = isMultiSid
@@ -3636,6 +3650,9 @@ async function loadRemoteUrl(rawUrl, autoPlay = true, opts = {}) {
     }
     const resp = await fetch(parsed.href, fetchOpts);
     if (!resp.ok) throw new Error(`Could not fetch song (${resp.status})`);
+    if (isAllowlistedHvsc && resp.url && !isAllowedHvscUrl(resp.url)) {
+      throw new Error("Blocked unexpected redirect outside hvsc.c64.org.");
+    }
     const buf = await readResponseWithLimit(resp, MAX_SNG_BYTES);
     const hvscPath = isAllowlistedHvsc && opts.hvscPath ? opts.hvscPath : null;
     await loadSngBuffer(buf, autoPlay, false, {
@@ -4118,6 +4135,7 @@ library = createLibraryController({
   maxSongBytes: MAX_SNG_BYTES,
   fetchTimeoutMs: REMOTE_FETCH_TIMEOUT_MS,
   normalizeHvscPath,
+  isAllowedHvscUrl,
   readResponseWithLimit,
   onSonglengthsParsed: (md5Map) => {
     for (const [md5, times] of md5Map) {

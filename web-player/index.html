@@ -67,7 +67,7 @@
       <span class="pill pill-mode" id="mode-pill">GT2 .sng</span>
       <span class="pill pill-hw" id="hw-pill"><svg class="ico"><use href="#i-chip"/></svg><span id="hw-pill-text">— SID · PAL</span></span>
       <span class="pill pill-engine" id="engine-status" data-state="idle">reSID-fp · WASM</span>
-      <button id="btn-library" class="btn btn-ghost" type="button" title="Browse library — Built-in demos, local folder &amp; HVSC online (Ctrl+K)" aria-haspopup="dialog" aria-controls="lib-drawer"><svg class="ico"><use href="#i-library"/></svg><span class="btn-text">Library</span></button>
+      <button id="btn-library" class="btn btn-ghost" type="button" title="Browse library — Built-in demos, local folder &amp; HVSC online (Ctrl+K)" data-i18n-title="libTip" aria-haspopup="dialog" aria-controls="lib-drawer"><svg class="ico"><use href="#i-library"/></svg><span class="btn-text" data-i18n="libBtn">Library</span></button>
       <label class="btn btn-ghost file-label" for="sng-file-input" title="Open .sng, .sid, .zip, or Songlengths.md5 files" data-i18n-title="openTip">
         <svg class="ico"><use href="#i-open"/></svg><span class="btn-text" data-i18n="openFiles">Open .sng/.sid</span>
         <input id="sng-file-input" class="sr-only" type="file" accept=".sng,.sid,.psid,.rsid,.md5,.zip" multiple>
@@ -167,7 +167,7 @@
           <div class="empty-actions">
             <button id="btn-empty-demo" class="btn btn-amber btn-lg" type="button"><svg class="ico"><use href="#i-play"/></svg><span data-i18n="play2SidDemo">Play 2-SID Demo</span></button>
             <button id="btn-empty-demo1" class="btn btn-graphite btn-lg" type="button" data-i18n="oneSidDemo">1-SID Demo</button>
-            <button id="btn-empty-library" class="btn btn-graphite btn-lg" type="button"><svg class="ico"><use href="#i-library"/></svg><span>Browse Library</span></button>
+            <button id="btn-empty-library" class="btn btn-graphite btn-lg" type="button"><svg class="ico"><use href="#i-library"/></svg><span data-i18n="browseLib">Browse Library</span></button>
             <label class="btn btn-graphite btn-lg" for="sng-file-input"><svg class="ico"><use href="#i-open"/></svg><span data-i18n="openDots">Open .sng / .sid…</span></label>
           </div>
           <p class="empty-hint" data-i18n="emptyHint">or drop .sng, .sid, .zip, or Songlengths.md5 files anywhere on this page</p>
@@ -276,46 +276,46 @@
     <header class="lib-head">
       <div class="lib-title-wrap">
         <svg class="ico"><use href="#i-library"/></svg>
-        <h2 class="lib-title">Song Library</h2>
+        <h2 class="lib-title" data-i18n="libTitle">Song Library</h2>
       </div>
       <button id="lib-close" class="btn btn-ghost" type="button" aria-label="Close library" title="Close (Esc)"><svg class="ico"><use href="#i-close"/></svg></button>
     </header>
 
     <nav class="lib-tabs" role="tablist" aria-label="Library source">
-      <button class="lib-tab active" type="button" role="tab" data-lib-tab="builtin" aria-selected="true">Built-in <span class="lib-tab-badge" id="lib-badge-builtin">0</span></button>
-      <button class="lib-tab" type="button" role="tab" data-lib-tab="local" aria-selected="false">Local <span class="lib-tab-badge" id="lib-badge-local">0</span></button>
+      <button class="lib-tab active" type="button" role="tab" data-lib-tab="builtin" aria-selected="true"><span data-i18n="libTabBuiltin">Built-in</span> <span class="lib-tab-badge" id="lib-badge-builtin">0</span></button>
+      <button class="lib-tab" type="button" role="tab" data-lib-tab="local" aria-selected="false"><span data-i18n="libTabLocal">Local</span> <span class="lib-tab-badge" id="lib-badge-local">0</span></button>
       <button class="lib-tab" type="button" role="tab" data-lib-tab="hvsc" aria-selected="false">HVSC <span class="lib-tab-badge" id="lib-badge-hvsc">0</span></button>
-      <button class="lib-tab" type="button" role="tab" data-lib-tab="playlists" aria-selected="false">Playlists <span class="lib-tab-badge" id="lib-badge-playlists">0</span></button>
+      <button class="lib-tab" type="button" role="tab" data-lib-tab="playlists" aria-selected="false"><span data-i18n="libTabPlaylists">Playlists</span> <span class="lib-tab-badge" id="lib-badge-playlists">0</span></button>
     </nav>
 
     <div class="lib-source-bar" id="lib-pl-bar" hidden>
       <span class="lib-source-name" id="lib-pl-name">Favorites</span>
-      <button class="btn btn-amber" id="lib-btn-pl-play" type="button" hidden><svg class="ico"><use href="#i-play"/></svg><span>Play all</span></button>
-      <button class="btn btn-ghost" id="lib-btn-pl-saveq" type="button" title="Save current playback queue as a new playlist" hidden>Save queue</button>
-      <button class="btn btn-ghost" id="lib-btn-pl-new" type="button"><svg class="ico"><use href="#i-plus"/></svg><span>New</span></button>
-      <button class="btn btn-ghost" id="lib-btn-pl-rename" type="button" hidden>Rename</button>
+      <button class="btn btn-amber" id="lib-btn-pl-play" type="button" hidden><svg class="ico"><use href="#i-play"/></svg><span data-i18n="libPlayAll">Play all</span></button>
+      <button class="btn btn-ghost" id="lib-btn-pl-saveq" type="button" title="Save current playback queue as a new playlist" data-i18n="libSaveQueue" hidden>Save queue</button>
+      <button class="btn btn-ghost" id="lib-btn-pl-new" type="button"><svg class="ico"><use href="#i-plus"/></svg><span data-i18n="libNewPlaylist">New</span></button>
+      <button class="btn btn-ghost" id="lib-btn-pl-rename" type="button" data-i18n="libRename" hidden>Rename</button>
       <button class="btn btn-ghost" id="lib-btn-pl-delete" type="button" title="Delete playlist" hidden><svg class="ico"><use href="#i-trash"/></svg></button>
     </div>
 
     <div class="lib-source-bar" id="lib-local-bar" hidden>
       <svg class="ico"><use href="#i-folder"/></svg>
       <span class="lib-source-name" id="lib-local-name">No folder selected — works with C64Music or any .sid/.sng folder</span>
-      <button class="btn btn-ghost" id="lib-btn-local-reconnect" type="button" hidden>Reconnect</button>
-      <button class="btn btn-amber" id="lib-btn-local-pick" type="button">Choose Folder…</button>
-      <button class="btn btn-ghost" id="lib-btn-local-disconnect" type="button" title="Disconnect saved folder" hidden>Disconnect</button>
+      <button class="btn btn-ghost" id="lib-btn-local-reconnect" type="button" data-i18n="libReconnect" hidden>Reconnect</button>
+      <button class="btn btn-amber" id="lib-btn-local-pick" type="button" data-i18n="libChooseFolder">Choose Folder…</button>
+      <button class="btn btn-ghost" id="lib-btn-local-disconnect" type="button" title="Disconnect saved folder" data-i18n="libDisconnect" hidden>Disconnect</button>
     </div>
 
     <div class="lib-source-bar" id="lib-hvsc-bar" hidden>
       <span class="lib-source-name" id="lib-hvsc-status">Cached HVSC index</span>
-      <button class="btn btn-ghost" id="lib-btn-hvsc-refresh" type="button" title="Refresh Songlengths.md5 from www.hvsc.c64.org"><svg class="ico"><use href="#i-refresh"/></svg><span>Refresh</span></button>
-      <button class="btn btn-ghost" id="lib-btn-hvsc-clear" type="button" title="Delete cached online index">Clear</button>
+      <button class="btn btn-ghost" id="lib-btn-hvsc-refresh" type="button" title="Refresh Songlengths.md5 from www.hvsc.c64.org"><svg class="ico"><use href="#i-refresh"/></svg><span data-i18n="libRefresh">Refresh</span></button>
+      <button class="btn btn-ghost" id="lib-btn-hvsc-clear" type="button" title="Delete cached online index" data-i18n="libClear">Clear</button>
     </div>
 
     <div class="lib-toolbar" id="lib-toolbar">
       <div class="lib-toolbar-row">
         <div class="lib-search-wrap">
           <svg class="ico lib-search-ico"><use href="#i-search"/></svg>
-          <input id="lib-search" class="lib-search" type="search" placeholder="Search composer, title, path…" autocomplete="off" spellcheck="false" aria-label="Search songs">
+          <input id="lib-search" class="lib-search" type="search" placeholder="Search composer, title, path…" data-i18n-placeholder="libSearchPlaceholder" autocomplete="off" spellcheck="false" aria-label="Search songs">
           <button id="lib-search-clear" class="lib-search-clear" type="button" aria-label="Clear search" hidden><svg class="ico"><use href="#i-close"/></svg></button>
         </div>
         <button class="chip lib-filter" id="lib-filter-multi" type="button" data-lib-cat="MULTI" aria-pressed="false" title="Show only Multi-SID (_2SID–_15SID) tunes">Multi-SID</button>
@@ -325,10 +325,10 @@
     <div class="lib-breadcrumbs" id="lib-breadcrumbs" aria-label="Current folder" hidden></div>
 
     <section class="lib-optin" id="lib-optin" hidden>
-      <h3>Browse HVSC Online (Opt-in)</h3>
+      <h3 data-i18n="libOptinTitle">Browse HVSC Online (Opt-in)</h3>
       <p>Loads the path index <code>DOCUMENTS/Songlengths.md5</code> (~5.3&nbsp;MB) directly from <a href="https://hvsc.c64.org" target="_blank" rel="noopener noreferrer">hvsc.c64.org</a> and caches it in your browser’s IndexedDB. Individual tunes are fetched on demand (or served from your local folder if connected). ChipForge hosts no SID files.</p>
       <p class="lib-optin-legal">All HVSC tunes remain copyrighted by their respective authors and rights holders — private, non-commercial listening only. See <a id="lib-disclaimer-link" href="https://www.hvsc.c64.org/download/C64Music/DOCUMENTS/Disclaimer.txt" target="_blank" rel="noopener noreferrer">HVSC Disclaimer.txt</a>.</p>
-      <button class="btn btn-amber btn-lg" id="lib-btn-load-hvsc" type="button">Load HVSC index (~5.3&nbsp;MB)</button>
+      <button class="btn btn-amber btn-lg" id="lib-btn-load-hvsc" type="button" data-i18n="libLoadHvsc">Load HVSC index (~5.3&nbsp;MB)</button>
       <p class="lib-optin-meta" id="lib-optin-meta"></p>
     </section>
 
@@ -343,7 +343,7 @@
     <footer class="lib-foot">
       <span id="lib-foot-status">Ready</span>
       <span class="lib-foot-sep"></span>
-      <span class="lib-foot-legal">HVSC tunes are © their original authors (<a href="https://hvsc.c64.org" target="_blank" rel="noopener noreferrer">hvsc.c64.org</a>) · No files hosted by ChipForge</span>
+      <span class="lib-foot-legal"><span data-i18n="libLegalShort">HVSC tunes are © their original authors · No files hosted by ChipForge</span> (<a href="https://hvsc.c64.org" target="_blank" rel="noopener noreferrer">hvsc.c64.org</a>)</span>
     </footer>
   </aside>
 
