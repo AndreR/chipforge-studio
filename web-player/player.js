@@ -1931,9 +1931,11 @@ function drawPianoRoll(playSec) {
       for (let ei = 0; ei < sidRollEvents.length; ei++) {
         const ev = sidRollEvents[ei];
         const nextT = ei + 1 < sidRollEvents.length ? sidRollEvents[ei + 1].t : ev.t + 0.04;
-        const c0 = Math.max(0, Math.round(ev.t * colsPerSec) - scrollCol);
-        const c1 = Math.min(maxCols - 1, Math.max(c0, Math.round(nextT * colsPerSec) - scrollCol));
-        if (c1 < 0 || c0 >= maxCols) continue;
+        const rawC0 = Math.round(ev.t * colsPerSec) - scrollCol;
+        const rawC1 = Math.max(rawC0, Math.round(nextT * colsPerSec) - scrollCol);
+        if (rawC1 < 0 || rawC0 >= maxCols) continue;
+        const c0 = Math.max(0, rawC0);
+        const c1 = Math.min(maxCols - 1, rawC1);
         const isPlay = Math.abs(playSec - ev.t) < 0.08;
         for (let v = 0; v < ev.notes.length; v++) {
           if ((mask & (1 << v)) !== 0) continue;
