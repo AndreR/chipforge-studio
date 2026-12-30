@@ -428,6 +428,7 @@ const el = {
   btnNtsc: $("btn-ntsc"),
   selMs: $("sel-ms"),
   selStereo: $("sel-stereo"),
+  selLang: $("sel-lang"),
   tmSyncLamp: $("tm-sync-lamp"),
   tmSync: $("tm-sync"),
   tmTempoBtn: $("tm-tempo-btn"),
@@ -514,6 +515,58 @@ let normWorker = null;
 let normJobSeq = 0;
 let savedStereoMode = 2;
 
+const SUPPORTED_LANGS = ["en", "de", "es", "fi", "fr", "hu", "it", "nl", "pl", "sv"];
+let currentLang = "en";
+let i18nDict = {};
+function detectBrowserLang() {
+  const nav = (navigator.language || "en").slice(0, 2).toLowerCase();
+  return SUPPORTED_LANGS.includes(nav) ? nav : "en";
+}
+function t(key, fallback) {
+  return (i18nDict && i18nDict[key]) || fallback;
+}
+function applyI18nDom() {
+  document.documentElement.lang = currentLang;
+  if (el.selLang) el.selLang.value = currentLang;
+  for (const node of document.querySelectorAll("[data-i18n]")) {
+    const key = node.dataset.i18n;
+    if (key === "noSong" && currentMeta) continue;
+    const val = i18nDict[key];
+    if (val) node.textContent = val;
+  }
+  for (const node of document.querySelectorAll("[data-i18n-title]")) {
+    const val = i18nDict[node.dataset.i18nTitle];
+    if (val) node.title = val;
+  }
+  for (const node of document.querySelectorAll("[data-i18n-aria]")) {
+    const val = i18nDict[node.dataset.i18nAria];
+    if (val) node.setAttribute("aria-label", val);
+  }
+  const isMultiSid = currentMeta ? (currentMeta.numSids || 1) >= 2 : false;
+  el.selStereo.title = isMultiSid
+    ? t("stereoTip", "Stereo panning across multiple SID chips")
+    : t("stereoMonoTip", "1-SID songs always play centered (Mono)");
+  applyNormGain();
+}
+async function loadLanguage(lang, persist = false) {
+  const safe = SUPPORTED_LANGS.includes(lang) ? lang : "en";
+  currentLang = safe;
+  if (persist) savePrefs();
+  if (safe === "en" && Object.keys(i18nDict).length === 0) {
+    if (el.selLang) el.selLang.value = "en";
+  }
+  try {
+    const resp = await fetch(`./locales/${safe}.json`, { cache: "no-cache" });
+    if (resp.ok) {
+      i18nDict = await resp.json();
+    } else if (safe !== "en") {
+      const fb = await fetch("./locales/en.json", { cache: "no-cache" });
+      if (fb.ok) i18nDict = await fb.json();
+    }
+  } catch { /* keep bundled English text offline */ }
+  applyI18nDom();
+}
+
 const PREFS_KEY = "cf_prefs";
 function loadPrefs() {
   try {
@@ -526,6 +579,9 @@ function loadPrefs() {
   }
 }
 const savedPrefs = loadPrefs();
+currentLang = (typeof savedPrefs.lang === "string" && SUPPORTED_LANGS.includes(savedPrefs.lang))
+  ? savedPrefs.lang
+  : detectBrowserLang();
 if (typeof savedPrefs.norm === "boolean") normEnabled = savedPrefs.norm;
 if (typeof savedPrefs.volume === "number" && Number.isFinite(savedPrefs.volume)) {
   masterVolume = clamp(savedPrefs.volume, 0, 1);
@@ -547,7 +603,8 @@ function savePrefs() {
       volume: Number(masterVolume.toFixed(3)),
       loop: loopEnabled,
       rawTempo: showRawTempo,
-      wakeLock: wakeLockWanted
+      wakeLock: wakeLockWanted,
+      lang: currentLang
     }));
   } catch { /* ignore storage quota or privacy-mode denial */ }
 }
@@ -2587,8 +2644,8 @@ function handleWorkletMessage(msg) {
       el.selStereo.disabled = !isMultiSid;
       el.selStereo.value = isMultiSid ? String(savedStereoMode) : "0";
       el.selStereo.title = isMultiSid
-        ? "Stereo panning across multiple SID chips"
-        : "1-SID songs always play centered (Mono)";
+        ? t("stereoTip", "Stereo panning across multiple SID chips")
+        : t("stereoMonoTip", "1-SID songs always play centered (Mono)");
       requestLoudnessScan();
       el.btnRestart.disabled = false;
       el.btnStop.disabled = false;
@@ -3078,6 +3135,9 @@ el.selStereo.onchange = () => {
   requestLoudnessScan();
   savePrefs();
 };
+el.selLang.onchange = () => {
+  loadLanguage(el.selLang.value, true);
+};
 
 el.fileInput.onchange = () => {
   const files = el.fileInput.files ? Array.from(el.fileInput.files) : [];
@@ -3211,6 +3271,7 @@ applyMasterVolume();
 applyStagePanelVisibility();
 updateLoopUi();
 applyNormGain();
+loadLanguage(currentLang, false);
 
 // Draggable A/B loop boundary handles on the timeline
 function bindLoopHandle(handle, isStart) {

@@ -52,56 +52,68 @@
       </a>
       <div class="song-pill" id="song-pill" title="Loaded song">
         <svg class="ico"><use href="#i-note"/></svg>
-        <span id="song-pill-title">No song loaded</span>
+        <span id="song-pill-title" data-i18n="noSong">No song loaded</span>
         <span id="playlist-badge" class="pl-badge" hidden>1/1</span>
       </div>
       <div class="appbar-spacer"></div>
       <span class="pill pill-mode">GT2 .sng-Mode</span>
       <span class="pill pill-hw" id="hw-pill"><svg class="ico"><use href="#i-chip"/></svg><span id="hw-pill-text">— SID · PAL</span></span>
       <span class="pill pill-engine" id="engine-status" data-state="idle">reSID-fp · WASM</span>
-      <label class="btn btn-ghost file-label" for="sng-file-input" title="Open one or more GoatTracker .sng files">
-        <svg class="ico"><use href="#i-open"/></svg><span class="btn-text">Open .sng</span>
+      <label class="btn btn-ghost file-label" for="sng-file-input" title="Open one or more GoatTracker .sng files" data-i18n-title="openTip">
+        <svg class="ico"><use href="#i-open"/></svg><span class="btn-text" data-i18n="openSng">Open .sng</span>
         <input id="sng-file-input" class="sr-only" type="file" accept=".sng" multiple>
       </label>
-      <button id="btn-demo" class="btn btn-ghost" type="button" title="Play bundled demo playlist (2-SID &amp; 1-SID)"><span class="btn-text">Demo</span></button>
-      <button id="btn-share" class="btn btn-ghost" type="button" aria-label="Copy shareable link" title="Copy shareable link to this song" hidden><svg class="ico"><use href="#i-share"/></svg></button>
-      <button id="btn-wakelock" class="btn btn-ghost" type="button" aria-label="Keep screen awake" aria-pressed="false" title="Keep screen awake while playing" hidden><svg class="ico"><use href="#i-sun"/></svg></button>
-      <a class="btn btn-ghost" href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-top"><span class="btn-text">Feedback</span></a>
-      <a class="btn btn-ghost" href="../" id="studio-link" title="ChipForge Studio desktop app"><span class="btn-text">Studio</span><svg class="ico"><use href="#i-ext"/></svg></a>
+      <button id="btn-demo" class="btn btn-ghost" type="button" title="Play bundled demo playlist (2-SID &amp; 1-SID)" data-i18n-title="demoTip"><span class="btn-text" data-i18n="demo">Demo</span></button>
+      <button id="btn-share" class="btn btn-ghost" type="button" aria-label="Copy shareable link" title="Copy shareable link to this song" data-i18n-title="shareTip" data-i18n-aria="shareTip" hidden><svg class="ico"><use href="#i-share"/></svg></button>
+      <button id="btn-wakelock" class="btn btn-ghost" type="button" aria-label="Keep screen awake" aria-pressed="false" title="Keep screen awake while playing" data-i18n-title="wakeLockTip" data-i18n-aria="wakeLockTip" hidden><svg class="ico"><use href="#i-sun"/></svg></button>
+      <select id="sel-lang" class="dense" aria-label="Language" title="Interface language" data-i18n-title="languageTip" data-i18n-aria="languageTip">
+        <option value="en">EN</option>
+        <option value="de">DE</option>
+        <option value="es">ES</option>
+        <option value="fi">FI</option>
+        <option value="fr">FR</option>
+        <option value="hu">HU</option>
+        <option value="it">IT</option>
+        <option value="nl">NL</option>
+        <option value="pl">PL</option>
+        <option value="sv">SV</option>
+      </select>
+      <a class="btn btn-ghost" href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-top"><span class="btn-text" data-i18n="feedback">Feedback</span></a>
+      <a class="btn btn-ghost" href="../" id="studio-link" title="ChipForge Studio desktop app" data-i18n-title="studioTip"><span class="btn-text">Studio</span><svg class="ico"><use href="#i-ext"/></svg></a>
     </header>
 
     <!-- Row 2a: mobile-only stage view tabs (pinned above contextual toolbar so tabs never jump) -->
     <nav class="mobile-tabs" id="mobile-tabs" aria-label="Stage view">
-      <button type="button" class="mtab active" data-tab="mix" aria-pressed="true">Mix &amp; RTA</button>
-      <button type="button" class="mtab" data-tab="voices" aria-pressed="false">Voices</button>
-      <button type="button" class="mtab" data-tab="hw" aria-pressed="false">HW &amp; Regs</button>
+      <button type="button" class="mtab active" data-tab="mix" aria-pressed="true" data-i18n="tabMix">Mix &amp; RTA</button>
+      <button type="button" class="mtab" data-tab="voices" aria-pressed="false" data-i18n="tabVoices">Voices</button>
+      <button type="button" class="mtab" data-tab="hw" aria-pressed="false" data-i18n="tabHw">HW &amp; Regs</button>
     </nav>
 
     <!-- Row 2b: stage toolbar -->
     <div class="toolbar">
-      <span class="stage-label">SID Oscilloscope Stage</span>
+      <span class="stage-label" data-i18n="stageLabel">SID Oscilloscope Stage</span>
       <span class="pill pill-dense" id="chip-summary">—</span>
       <div class="voice-chips" id="voice-chips" role="group" aria-label="Voice mute toggles"></div>
       <div class="toolbar-spacer"></div>
       <div class="stage-toggles" id="stage-toggles" role="group" aria-label="Stage panels">
-        <button id="tog-swap23" class="chip" type="button" aria-pressed="false" title="Swap SID 2 and SID 3 columns (Center in middle)" hidden>SID 2↔3</button>
-        <button id="tog-bus" class="chip active" type="button" aria-pressed="true" title="Toggle SID Bus oscilloscopes">Bus</button>
-        <button id="tog-roll" class="chip active" type="button" aria-pressed="true" title="Toggle VFD Piano Roll">Roll</button>
-        <button id="tog-rta" class="chip active" type="button" aria-pressed="true" title="Toggle Spectrum RTA">RTA</button>
-        <button id="tog-regs" class="chip active" type="button" aria-pressed="true" title="Toggle $D400 live registers">Regs</button>
-        <button id="tog-norm" class="chip" type="button" aria-pressed="false" title="Normalize loudness to -14 LUFS (static, peak-capped at -1 dBFS)">Norm</button>
+        <button id="tog-swap23" class="chip" type="button" aria-pressed="false" title="Swap SID 2 and SID 3 columns (Center in middle)" data-i18n-title="swap23Tip" hidden>SID 2↔3</button>
+        <button id="tog-bus" class="chip active" type="button" aria-pressed="true" title="Toggle SID Bus oscilloscopes" data-i18n-title="busTip">Bus</button>
+        <button id="tog-roll" class="chip active" type="button" aria-pressed="true" title="Toggle VFD Piano Roll" data-i18n-title="rollTip">Roll</button>
+        <button id="tog-rta" class="chip active" type="button" aria-pressed="true" title="Toggle Spectrum RTA" data-i18n-title="rtaTip">RTA</button>
+        <button id="tog-regs" class="chip active" type="button" aria-pressed="true" title="Toggle $D400 live registers" data-i18n-title="regsTip">Regs</button>
+        <button id="tog-norm" class="chip" type="button" aria-pressed="false" title="Normalize loudness to -14 LUFS (static, peak-capped at -1 dBFS)" data-i18n="norm" data-i18n-title="normTip">Norm</button>
       </div>
-      <label class="tb-field"><span>Subtune</span>
+      <label class="tb-field"><span data-i18n="subtune">Subtune</span>
         <select id="sel-subtune" class="dense" disabled><option value="0">1 / 1</option></select>
       </label>
-      <div class="tb-field"><span>Clock</span>
+      <div class="tb-field"><span data-i18n="clock">Clock</span>
         <div class="seg" role="group" aria-label="Video standard">
           <button id="btn-pal" class="seg-btn active" type="button" aria-pressed="true">PAL</button>
           <button id="btn-ntsc" class="seg-btn" type="button" aria-pressed="false">NTSC</button>
         </div>
       </div>
-      <label class="tb-field"><span>Speed</span>
-        <select id="sel-ms" class="dense">
+      <label class="tb-field"><span data-i18n="speed">Speed</span>
+        <select id="sel-ms" class="dense" data-i18n-title="speedTip">
           <option value="-1">Auto</option>
           <option value="0">0.5×</option>
           <option value="1">1×</option>
@@ -110,11 +122,11 @@
           <option value="4">4×</option>
         </select>
       </label>
-      <label class="tb-field"><span>Stereo</span>
+      <label class="tb-field"><span data-i18n="stereo">Stereo</span>
         <select id="sel-stereo" class="dense" disabled title="Stereo panning applies to 2/3-SID songs">
-          <option value="2" selected>Headphone</option>
-          <option value="1">Hard L/R</option>
-          <option value="0">Mono</option>
+          <option value="2" selected data-i18n="stereoHeadphone">Headphone</option>
+          <option value="1" data-i18n="stereoHardLR">Hard L/R</option>
+          <option value="0" data-i18n="stereoMono">Mono</option>
         </select>
       </label>
     </div>
@@ -140,15 +152,15 @@
       <section class="empty-state" id="empty-state" aria-label="Welcome">
         <div class="empty-card">
           <canvas class="vfd vfd-hero" data-w="9" data-h="64" data-text="CHIPFORGE"></canvas>
-          <p class="empty-sub">C64 Multi-SID <strong>.sng</strong> Web Player</p>
-          <p class="empty-desc">GoatTracker 2 / GTUltra songs (GTS3–GTS5, 1–3 SID) rendered by ChipForge’s cycle-modelled
-            <code>reSID-fp</code> engine in WebAssembly — <strong>100% local</strong>, nothing is uploaded.</p>
+          <p class="empty-sub" data-i18n="emptySub">C64 Multi-SID .sng Web Player</p>
+          <p class="empty-desc" data-i18n="emptyDesc">GoatTracker 2 / GTUltra songs (GTS3–GTS5, 1–3 SID) rendered by ChipForge’s cycle-modelled
+            reSID-fp engine in WebAssembly — 100% local, nothing is uploaded.</p>
           <div class="empty-actions">
-            <button id="btn-empty-demo" class="btn btn-amber btn-lg" type="button"><svg class="ico"><use href="#i-play"/></svg>Play 2-SID Demo</button>
-            <button id="btn-empty-demo1" class="btn btn-graphite btn-lg" type="button">1-SID Demo</button>
-            <label class="btn btn-graphite btn-lg" for="sng-file-input"><svg class="ico"><use href="#i-open"/></svg>Open .sng…</label>
+            <button id="btn-empty-demo" class="btn btn-amber btn-lg" type="button"><svg class="ico"><use href="#i-play"/></svg><span data-i18n="play2SidDemo">Play 2-SID Demo</span></button>
+            <button id="btn-empty-demo1" class="btn btn-graphite btn-lg" type="button" data-i18n="oneSidDemo">1-SID Demo</button>
+            <label class="btn btn-graphite btn-lg" for="sng-file-input"><svg class="ico"><use href="#i-open"/></svg><span data-i18n="openDots">Open .sng…</span></label>
           </div>
-          <p class="empty-hint">or drop one or more <code>.sng</code> files anywhere on this page</p>
+          <p class="empty-hint" data-i18n="emptyHint">or drop one or more .sng files anywhere on this page</p>
         </div>
       </section>
 
@@ -171,7 +183,7 @@
             <div class="panel-head strip">
               <canvas class="strip-line" id="roll-head"></canvas>
             </div>
-            <canvas class="scope tube" id="piano-roll" title="Drag, scroll, or click to seek"></canvas>
+            <canvas class="scope tube" id="piano-roll" title="Drag, scroll, or click to seek" data-i18n-title="rollSeekTip"></canvas>
           </div>
           <div class="panel scope-panel spectrum-panel" id="panel-spectrum">
             <div class="panel-head strip">
@@ -192,10 +204,10 @@
     <!-- Transport bar -->
     <footer class="transport" aria-label="Transport">
       <div class="tp-buttons">
-        <button id="btn-restart" class="tp-btn" type="button" aria-label="Restart or previous track" title="Restart / Previous track (Home)" disabled><svg class="ico"><use href="#i-prev"/></svg></button>
-        <button id="btn-play" class="tp-btn tp-play" type="button" aria-label="Play or pause" title="Play / Pause (Space)"><svg class="ico" id="btn-play-icon"><use href="#i-play"/></svg></button>
-        <button id="btn-stop" class="tp-btn" type="button" aria-label="Stop" title="Stop" disabled><svg class="ico"><use href="#i-stop"/></svg></button>
-        <button id="btn-next" class="tp-btn" type="button" aria-label="Next track" title="Next track in playlist" hidden><svg class="ico"><use href="#i-next"/></svg></button>
+        <button id="btn-restart" class="tp-btn" type="button" aria-label="Restart or previous track" title="Restart / Previous track (Home)" data-i18n-title="restartTip" data-i18n-aria="restartTip" disabled><svg class="ico"><use href="#i-prev"/></svg></button>
+        <button id="btn-play" class="tp-btn tp-play" type="button" aria-label="Play or pause" title="Play / Pause (Space)" data-i18n-title="playPauseTip" data-i18n-aria="playPauseTip"><svg class="ico" id="btn-play-icon"><use href="#i-play"/></svg></button>
+        <button id="btn-stop" class="tp-btn" type="button" aria-label="Stop" title="Stop" data-i18n-title="stop" data-i18n-aria="stop" disabled><svg class="ico"><use href="#i-stop"/></svg></button>
+        <button id="btn-next" class="tp-btn" type="button" aria-label="Next track" title="Next track in playlist" data-i18n-title="nextTip" data-i18n-aria="nextTip" hidden><svg class="ico"><use href="#i-next"/></svg></button>
       </div>
       <div class="tp-time"><span class="dot" id="tp-dot"></span><canvas id="tp-time" data-h="17"></canvas></div>
       <div class="timeline" id="timeline">
@@ -211,38 +223,38 @@
         <input id="seek-slider" class="tl-input" type="range" min="0" max="1" step="0.01" value="0" aria-label="Seek">
       </div>
       <div class="tp-loop">
-        <button id="btn-loop" class="chip active" type="button" aria-label="Toggle loop" aria-pressed="true" title="Loop (L)"><svg class="ico"><use href="#i-loop"/></svg></button>
+        <button id="btn-loop" class="chip active" type="button" aria-label="Toggle loop" aria-pressed="true" title="Loop (L)" data-i18n-title="loopTip" data-i18n-aria="loopTip"><svg class="ico"><use href="#i-loop"/></svg></button>
         <span class="ab-group">
-          <button id="btn-loop-a" class="chip" type="button" aria-label="Set loop start A" title="Set loop start A at playhead (A)">[A</button>
-          <button id="btn-loop-b" class="chip" type="button" aria-label="Set loop end B" title="Set loop end B at playhead (B)">B]</button>
-          <button id="btn-loop-clr" class="chip" type="button" aria-label="Reset A-B loop" title="Reset A-B loop"><svg class="ico"><use href="#i-close"/></svg></button>
+          <button id="btn-loop-a" class="chip" type="button" aria-label="Set loop start A" title="Set loop start A at playhead (A)" data-i18n-title="loopATip" data-i18n-aria="loopATip">[A</button>
+          <button id="btn-loop-b" class="chip" type="button" aria-label="Set loop end B" title="Set loop end B at playhead (B)" data-i18n-title="loopBTip" data-i18n-aria="loopBTip">B]</button>
+          <button id="btn-loop-clr" class="chip" type="button" aria-label="Reset A-B loop" title="Reset A-B loop" data-i18n-title="loopClearTip" data-i18n-aria="loopClearTip"><svg class="ico"><use href="#i-close"/></svg></button>
         </span>
-        <span class="loop-label" id="loop-range-label">LOOP FULL</span>
+        <span class="loop-label" id="loop-range-label" data-i18n="loopFull">LOOP FULL</span>
       </div>
       <div class="tp-vol">
-        <button id="btn-mute" class="chip" type="button" aria-label="Mute or unmute master audio" title="Mute / Unmute (M)" aria-pressed="false"><svg class="ico" id="btn-mute-icon"><use href="#i-vol"/></svg></button>
+        <button id="btn-mute" class="chip" type="button" aria-label="Mute or unmute master audio" title="Mute / Unmute (M)" data-i18n-title="muteTip" data-i18n-aria="muteTip" aria-pressed="false"><svg class="ico" id="btn-mute-icon"><use href="#i-vol"/></svg></button>
         <input id="vol-slider" class="vol-slider" type="range" min="0" max="100" value="100" aria-label="Master volume">
       </div>
     </footer>
 
     <div class="statusbar">
-      <span class="st-state" id="st-state"><span class="dot"></span><span id="st-text">Ready</span></span>
+      <span class="st-state" id="st-state"><span class="dot"></span><span id="st-text" data-i18n="ready">Ready</span></span>
       <span class="st-sep"></span>
       <span class="st-item">reSID-fp · Rust → WASM · AudioWorklet</span>
-      <span class="st-item st-local">100% local — files never leave your device</span>
+      <span class="st-item st-local" data-i18n="local">100% local — files never leave your device</span>
       <span class="st-keys"><kbd>Space</kbd> Play/Pause · <kbd>←</kbd><kbd>→</kbd> Seek · <kbd>Home</kbd> Start · <kbd>L</kbd> Loop · <kbd>A</kbd>/<kbd>B</kbd> Loop · <kbd>M</kbd> Mute · <kbd>1</kbd>–<kbd>9</kbd> Voices</span>
       <span class="st-spacer"></span>
-      <a id="dsp-report-link" class="st-warn" href="https://github.com/AndreR/chipforge-studio/issues/79" target="_blank" rel="noopener noreferrer" hidden>High DSP · Report device</a>
+      <a id="dsp-report-link" class="st-warn" href="https://github.com/AndreR/chipforge-studio/issues/79" target="_blank" rel="noopener noreferrer" data-i18n="highDsp" hidden>High DSP · Report device</a>
       <a href="https://github.com/AndreR/chipforge-studio" target="_blank" rel="noopener noreferrer">GitHub</a>
-      <a href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-footer"><span class="fb-long">Android app / .sid support? </span>Feedback</a>
-      <span class="st-item" id="metrics-note" hidden>Cookieless visit counter (no song data)</span>
+      <a href="https://github.com/AndreR/chipforge-studio/issues/69" target="_blank" rel="noopener noreferrer" id="feedback-link-footer"><span class="fb-long" data-i18n="feedbackLong">Android app / .sid support? </span><span data-i18n="feedback">Feedback</span></a>
+      <span class="st-item" id="metrics-note" data-i18n="metrics" hidden>Cookieless visit counter (no song data)</span>
     </div>
   </div>
 
   <div class="drop-overlay" id="drop-overlay" hidden>
     <div class="drop-card">
       <canvas class="vfd vfd-hero" data-w="8" data-h="64" data-text="DROP SNG"></canvas>
-      <p>Release to load your GoatTracker <code>.sng</code> — processed locally.</p>
+      <p data-i18n="dropTitle">Release to load your GoatTracker .sng — processed locally.</p>
     </div>
   </div>
 

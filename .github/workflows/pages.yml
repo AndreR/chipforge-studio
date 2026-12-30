@@ -9,6 +9,8 @@ on:
       - 'native/chipforge_sid_core/**'
       - 'native/chipforge_sng_wasm/**'
       - 'src/ChipForge.Gui/Examples/chiptune_march.sng'
+      - 'src/ChipForge.Gui/Locales/**'
+      - 'scripts/build_web_player_locales.py'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -56,7 +58,8 @@ jobs:
           cp native/chipforge_sng_wasm/pkg/chipforge_sng_wasm.js _site/player/pkg/
           cp native/chipforge_sng_wasm/pkg/chipforge_sng_wasm_bg.wasm _site/player/pkg/
           cp src/ChipForge.Gui/Examples/chiptune_march.sng _site/player/demos/
-          ls -lh _site/player/pkg/chipforge_sng_wasm_bg.wasm
+          python3 scripts/build_web_player_locales.py _site/player/locales
+          ls -lh _site/player/pkg/chipforge_sng_wasm_bg.wasm _site/player/locales/en.json
           gzip -c _site/player/pkg/chipforge_sng_wasm_bg.wasm | wc -c | awk '{print "gzipped wasm bytes:", $1}'
 
       - name: Upload Pages artifact
