@@ -616,5 +616,71 @@ public class AutotuneExportTests
         int ptrMx = instsMx[0].FtPtr - 1;
         Assert.Equal((byte)0x00, tablesMx.FtL[ptrMx + 1]);
         Assert.Equal((byte)0xFF, tablesMx.FtR[ptrMx + 1]);
+
+        // Keytracking-pushed wrap (FiltRes=0x42 -> 100% KT at midiPitch=96)
+        var fKt = fUp;
+        fKt.FiltEnvStart = 120;
+        fKt.FiltEnvTicks = 20;
+        fKt.FiltEnvStep = 10;
+        fKt.FiltRes = 0x42;
+        var tablesKt = new SongTables();
+        var emitterKt = new TableEmitter(tablesKt);
+        var instsKt = new List<InstrumentDef>();
+        int? idKt = GenomeTables.ExportGenomeAsInstrument(instsKt, tablesKt, emitterKt, in g, "wrap_kt", perNoteFilter: fKt, midiPitch: 96, is6581: false);
+        Assert.NotNull(idKt);
+        int ptrKt = instsKt[0].FtPtr - 1;
+        if (tablesKt.FtL[ptrKt + 1] == 0x00 && ptrKt + 2 < tablesKt.FtL.Count && tablesKt.FtL[ptrKt + 2] >= 0x01 && tablesKt.FtL[ptrKt + 2] <= 0x7F)
+        {
+            Assert.InRange(tablesKt.FtR[ptrKt + 1] + tablesKt.FtL[ptrKt + 2] * unchecked((sbyte)tablesKt.FtR[ptrKt + 2]), 0x04, 0xFF);
+        }
+
+        // FiltEnvDelta cap
+        var fDelta = new NativeFilterSpec
+        {
+            FiltEnabled = 1,
+            FiltMode = Gt2Constants.FilterLp,
+            FiltCutoff = 220,
+            FiltRes = 0x02,
+            FiltVoiceMask = 0x01,
+            FiltEnvTicks = 10,
+            FiltEnvDelta = 10, // 220 + 10*10 = 320 (would wrap!)
+        };
+        var tablesDl = new SongTables();
+        var emitterDl = new TableEmitter(tablesDl);
+        var instsDl = new List<InstrumentDef>();
+        int? idDl = GenomeTables.ExportGenomeAsInstrument(instsDl, tablesDl, emitterDl, in g, "wrap_delta", perNoteFilter: fDelta, midiPitch: 60, is6581: false);
+        Assert.NotNull(idDl);
+        int ptrDl = instsDl[0].FtPtr - 1;
+        Assert.Equal((byte)3, tablesDl.FtL[ptrDl + 2]); // (255 - 220) / 10 = 3
+        Assert.InRange(220 + tablesDl.FtL[ptrDl + 2] * 10, 0x04, 0xFF);
+
+        // Raw FtLen > 0 path with keytracking-induced sweep wrap
+        var fRaw = new NativeFilterSpec
+        {
+            FiltEnabled = 1,
+            FiltMode = Gt2Constants.FilterLp,
+            FiltCutoff = 180,
+            FiltRes = 0x42,
+            FiltVoiceMask = 0x01,
+            FtLen = 4,
+            FtLoop = -1,
+        };
+        unsafe
+        {
+            fRaw.FtL[0] = 0x90; fRaw.FtR[0] = 0x21;
+            fRaw.FtL[1] = 0x00; fRaw.FtR[1] = 180;
+            fRaw.FtL[2] = 20;   fRaw.FtR[2] = 10; // would wrap past 255 after KT
+            fRaw.FtL[3] = 0x00; fRaw.FtR[3] = 250;
+        }
+        var tablesRw = new SongTables();
+        var emitterRw = new TableEmitter(tablesRw);
+        var instsRw = new List<InstrumentDef>();
+        int? idRw = GenomeTables.ExportGenomeAsInstrument(instsRw, tablesRw, emitterRw, in g, "wrap_raw", perNoteFilter: fRaw, midiPitch: 96, is6581: false);
+        Assert.NotNull(idRw);
+        int ptrRw = instsRw[0].FtPtr - 1;
+        if (tablesRw.FtL[ptrRw + 2] >= 0x01 && tablesRw.FtL[ptrRw + 2] <= 0x7F)
+        {
+            Assert.InRange(tablesRw.FtR[ptrRw + 1] + tablesRw.FtL[ptrRw + 2] * unchecked((sbyte)tablesRw.FtR[ptrRw + 2]), 0x04, 0xFF);
+        }
     }
 }

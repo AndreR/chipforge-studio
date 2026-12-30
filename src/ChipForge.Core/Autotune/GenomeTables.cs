@@ -178,18 +178,46 @@ public sealed class TableEmitter
             byte ftCutFloor = is6581 ? (byte)0x34 : (byte)0x04;
             bool applyKt = (f.FiltRes >> 4) > 0 && midiPitch != 60;
             var rawRows = new List<(byte L, byte R)>(len);
+            int? rawLoop = null;
+            int? curCut = null;
             for (int i = 0; i < len; i++)
             {
+                if (f.FtLoop >= 0 && f.FtLoop == i)
+                    rawLoop = rawRows.Count;
                 byte l = f.FtL[i];
                 byte r = f.FtR[i];
-                if (applyKt && l == 0x00)
+                if (l == 0x00)
                 {
-                    r = Math.Clamp(r, ftCutFloor, (byte)0xFF);
-                    r = GenomeTables.ApplyFilterKeytrack(r, midiPitch, f.FiltRes, is6581);
+                    if (applyKt)
+                    {
+                        r = Math.Clamp(r, ftCutFloor, (byte)0xFF);
+                        r = GenomeTables.ApplyFilterKeytrack(r, midiPitch, f.FiltRes, is6581);
+                    }
+                    curCut = r;
+                    rawRows.Add((l, r));
                 }
-                rawRows.Add((l, r));
+                else if (l >= 0x01 && l <= 0x7F && r != 0x00 && curCut.HasValue)
+                {
+                    int step = unchecked((sbyte)r);
+                    int maxTicks = step > 0
+                        ? (0xFF - curCut.Value) / step
+                        : (curCut.Value - ftCutFloor) / (-step);
+                    int safeTicks = Math.Min((int)l, maxTicks);
+                    if (safeTicks > 0)
+                    {
+                        curCut = curCut.Value + safeTicks * step;
+                        rawRows.Add(((byte)safeTicks, r));
+                    }
+                }
+                else
+                {
+                    if (l >= 0x80 && l <= 0xEF)
+                        curCut = null;
+                    rawRows.Add((l, r));
+                }
             }
-            int? rawLoop = (f.FtLoop >= 0 && f.FtLoop < len) ? f.FtLoop : null;
+            if (rawLoop.HasValue && rawLoop.Value >= rawRows.Count)
+                rawLoop = null;
             string rawKey = BuildTableKey(rawRows, rawLoop);
             if (_ftCache.TryGetValue(rawKey, out int rawCached))
                 return rawCached;

@@ -252,7 +252,7 @@ fn eval_headroom_loss(
     let max_att_frac = 0.30_f64.max(ref_att_frac);
     let att_lag_ex = ((cand_att_ms / eff_gate_ms) - max_att_frac).max(0.0);
     let att_lag_w = 4.5;
-    let peak_floor = (ref_f.raw_peak as f64).min(0.40);
+    let peak_floor = (ref_f.raw_peak as f64).min(0.32);
     let peak_deficit = (peak_floor / (cand_f.raw_peak as f64).max(1e-4)).ln().max(0.0);
     // Gentle continuous reference-relative headroom penalty above max(ref.raw_peak, 1.65)
     // so self_loss(x, x) == 0 and clean unfiltered pulse/saw waves stay unpenalized
@@ -264,10 +264,10 @@ fn eval_headroom_loss(
     let sid_mix_rms_floor = 0.24 * sust_rms_scale;
     let target_rms = (ref_f.raw_rms as f64).max(sid_mix_rms_floor) * vel_dyn.clamp(0.20, 1.0);
     let rms_deficit = (target_rms / (cand_f.raw_rms as f64).max(1e-4)).ln().max(0.0);
-    let rms_def_w = 1.2 * sust_rms_scale.max(0.35);
+    let rms_def_w = 1.2 * sust_rms_scale.max(0.20);
     3.0 * env_starv * env_starv
         + att_lag_w * att_lag_ex * att_lag_ex
-        + 2.2 * peak_deficit * peak_deficit
+        + 1.8 * peak_deficit * peak_deficit
         + 3.0 * peak_excess * peak_excess
         + rms_def_w * rms_deficit * rms_deficit
 }

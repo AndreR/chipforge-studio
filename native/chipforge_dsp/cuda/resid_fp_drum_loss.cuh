@@ -592,40 +592,26 @@ __device__ __noinline__ void drum_loss_part1_tid0(
         for (int i = 0; i < 5; ++i)  s_ep += fabsf(__ldg(&rf->env_curve[i]) - D.env_curve[i]);
         #pragma unroll 1
         for (int i = 5; i < 20; ++i) s_et += fabsf(__ldg(&rf->env_curve[i]) - D.env_curve[i]);
-        float ex_pen = 0.0f;
-        if (rf->has_far_tail != 0 && dm->has_far_tail != 0) {
-            float ex_sum = 0.0f, ex_max = 0.0f, max_rf = 0.0f;
-            #pragma unroll 1
-            for (int i = 0; i < 6; ++i) {
-                const float r = __ldg(&rf->far_tail_curve[i]);
-                const float c = D.far_tail_curve[i];
-                s_ef += fabsf(r - c);
-                if (r > max_rf) max_rf = r;
-                const float ex = fmaxf(c - r - 0.03f, 0.0f);
-                ex_sum += ex;
-                if (ex > ex_max) ex_max = ex;
-            }
-            s_ef *= (1.0f / 6.0f);
-            const float ex_mean = ex_sum * (1.0f / 6.0f);
-            const float quiet_w = fminf(fmaxf((0.08f - max_rf) * (1.0f / 0.06f), 0.0f), 1.0f);
-            ex_pen = (1.50f * ex_mean + 3.00f * ex_max * ex_max)
-                   + quiet_w * (6.00f * ex_mean + 14.00f * ex_max * ex_max);
-        } else {
-            float ex_sum = 0.0f, ex_max = 0.0f, max_rf = 0.0f;
-            #pragma unroll 1
-            for (int i = 14; i < 20; ++i) {
-                const float r = __ldg(&rf->env_curve[i]);
-                const float c = D.env_curve[i];
-                if (r > max_rf) max_rf = r;
-                const float ex = fmaxf(c - r - 0.03f, 0.0f);
-                ex_sum += ex;
-                if (ex > ex_max) ex_max = ex;
-            }
-            const float ex_mean = ex_sum * (1.0f / 6.0f);
-            const float quiet_w = fminf(fmaxf((0.08f - max_rf) * (1.0f / 0.06f), 0.0f), 1.0f);
-            ex_pen = (1.50f * ex_mean + 3.00f * ex_max * ex_max)
-                   + quiet_w * (6.00f * ex_mean + 14.00f * ex_max * ex_max);
+        const bool has_far = (rf->has_far_tail != 0 && dm->has_far_tail != 0);
+        const float* r_tail = has_far ? rf->far_tail_curve : (rf->env_curve + 14);
+        const float* c_tail = has_far ? D.far_tail_curve   : (D.env_curve + 14);
+        const float tail_scale = has_far ? 1.0f : 0.40f;
+        float ex_sum = 0.0f, ex_max = 0.0f, max_rf = 0.0f;
+        #pragma unroll 1
+        for (int i = 0; i < 6; ++i) {
+            const float r = __ldg(&r_tail[i]);
+            const float c = c_tail[i];
+            if (has_far) s_ef += fabsf(r - c);
+            if (r > max_rf) max_rf = r;
+            const float ex = fmaxf(c - r - 0.03f, 0.0f);
+            ex_sum += ex;
+            if (ex > ex_max) ex_max = ex;
         }
+        if (has_far) s_ef *= (1.0f / 6.0f);
+        const float ex_mean = ex_sum * (1.0f / 6.0f);
+        const float quiet_w = fminf(fmaxf((0.08f - max_rf) * (1.0f / 0.06f), 0.0f), 1.0f);
+        const float ex_pen = tail_scale * ((1.50f * ex_mean + 3.00f * ex_max * ex_max)
+                           + quiet_w * (6.00f * ex_mean + 14.00f * ex_max * ex_max));
         total += 2.60f * (s_ep * 0.20f)
                + 1.00f * (s_et / 15.0f)
                + 2.20f * s_ef
