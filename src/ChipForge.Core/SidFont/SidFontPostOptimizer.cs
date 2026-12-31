@@ -85,6 +85,7 @@ public static class SidFontPostOptimizer
                     double centHz = 440.0 * Math.Pow(2.0, (medPitch - 69.0) / 12.0);
                     int? domProg = evs[0].Prog;
                     var modeWeights = new Dictionary<byte, double>();
+                    var cutWeights = new Dictionary<byte, double>();
                     double filtRows = 0.0;
                     foreach (var ev in evs)
                     {
@@ -99,10 +100,30 @@ public static class SidFontPostOptimizer
                         double ew = Math.Max(1, ev.R1 - ev.R0);
                         filtRows += ew;
                         modeWeights[fm] = modeWeights.GetValueOrDefault(fm) + ew;
+                        if (ins.FtPtr < tables.FtL.Count)
+                        {
+                            int maxStep = Math.Min(tables.FtL.Count, ins.FtPtr + 8);
+                            for (int step = ins.FtPtr; step < maxStep; step++)
+                            {
+                                byte fl = tables.FtL[step];
+                                if (fl == Gt2Constants.TableEndJump)
+                                    break;
+                                if (fl == 0x00 && tables.FtR[step] > 0)
+                                {
+                                    cutWeights[tables.FtR[step]] = cutWeights.GetValueOrDefault(tables.FtR[step]) + ew;
+                                    break;
+                                }
+                            }
+                        }
                     }
                     byte primaryFilterMode = 0;
+                    byte primaryFilterCutoff = 0;
                     if (modeWeights.Count > 0 && filtRows >= (totalRows - filtRows))
+                    {
                         primaryFilterMode = modeWeights.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key;
+                        if (cutWeights.Count > 0)
+                            primaryFilterCutoff = cutWeights.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key).First().Key;
+                    }
                     list.Add(new ChipPartitionTask
                     {
                         SecId = secGrp.Key,
@@ -114,6 +135,7 @@ public static class SidFontPostOptimizer
                         MeanPan = evs.Average(e => (double)e.Pan),
                         HasExplicitPan = evs.Any(e => e.HasExplicitPan),
                         PrimaryFilterMode = primaryFilterMode,
+                        PrimaryFilterCutoff = primaryFilterCutoff,
                     });
                 }
                 tasksBySec[secGrp.Key] = list;
@@ -503,6 +525,100 @@ public static class SidFontPostOptimizer
         // Pass 2: apply closed-loop hardware-accurate attenuation once per instrument in deterministic ID order.
         var achievedDropByInstId = ApplyClosedLoopAdsrAttenuation(
             constraints, meas.InstMedianGateById, instruments, tables, multispeed, ProbeSr);
+
+        // Pass 2b: continuity-match DryTwinFallback loudness/sustain to its filtered sibling so
+        // Stage3Fx shared-filter swaps never jump louder or hold 2-3x higher sustain mid-melody.
+        if (dryTwinMap is { Count: > 0 })
+        {
+            static bool TryFindOwnerProbeCtx(
+                int instId,
+                TrackLoudnessMeasurements m,
+                out TrackLoudnessProbeContext? found)
+            {
+                if (m.InstOwnerTracks.TryGetValue(instId, out var owners))
+                {
+                    foreach (int trk in owners.OrderBy(t => t))
+                    {
+                        if (m.TrackProbeCtx.TryGetValue(trk, out var ctx))
+                        {
+                            found = ctx;
+                            return true;
+                        }
+                    }
+                }
+                found = null;
+                return false;
+            }
+
+            var dryMatchConstraints = new InstExcessConstraints([], [], [], []);
+            foreach (var (filtId, dryFb) in dryTwinMap.OrderBy(kv => kv.Key))
+            {
+                if (filtId < 1 || filtId > instruments.Count || dryFb.DryInstId < 1 || dryFb.DryInstId > instruments.Count)
+                    continue;
+                // Protect dry twins that are directly owned as standalone foreground instruments.
+                if (meas.InstOwnerTracks.TryGetValue(dryFb.DryInstId, out var dryOwners) && dryOwners.Count > 0)
+                    continue;
+                if (!constraints.ProbeCtxByInstId.TryGetValue(filtId, out var pCtx)
+                    && !constraints.ProbeCtxByInstId.TryGetValue(dryFb.DryInstId, out pCtx)
+                    && !TryFindOwnerProbeCtx(filtId, meas, out pCtx)
+                    && !TryFindOwnerProbeCtx(dryFb.DryInstId, meas, out pCtx))
+                {
+                    continue;
+                }
+                if (pCtx is null)
+                    continue;
+                try
+                {
+                    var filtDef = instruments[filtId - 1];
+                    var dryDef = instruments[dryFb.DryInstId - 1];
+                    if (dryDef.IsAutotunedPerc || dryDef.IsRingmodModulator)
+                        continue;
+                    var (fGen, fFilt, _, _) = GenomeTables.ReadGenomeDetailed(filtDef, tables, multispeed);
+                    ScalePrimaryLayerSustain(ref fGen, filtDef.PrimaryLayerVol);
+                    var (dGen, dFilt, _, _) = GenomeTables.ReadGenomeDetailed(dryDef, tables, multispeed);
+                    ScalePrimaryLayerSustain(ref dGen, dryDef.PrimaryLayerVol);
+                    double fDb = LoudnessProfiler.MeasureGenomeEffectiveLufs(
+                        in fGen, in fFilt, pCtx.Pitch, pCtx.Gate, pCtx.Is6581, multispeed, ProbeSr, velocityDyn: pCtx.Dyn);
+                    double dDb = LoudnessProfiler.MeasureGenomeEffectiveLufs(
+                        in dGen, in dFilt, pCtx.Pitch, pCtx.Gate, pCtx.Is6581, multispeed, ProbeSr, velocityDyn: pCtx.Dyn);
+                    double diffDb = dDb - fDb;
+                    if (double.IsFinite(fDb) && double.IsFinite(dDb))
+                    {
+                        double clampedDiff = Math.Max(0.0, diffDb);
+                        bool shouldUpdate = !dryMatchConstraints.MinExcessByInstId.TryGetValue(dryFb.DryInstId, out double existingDiff)
+                            || clampedDiff < existingDiff - 1e-9;
+                        if (shouldUpdate)
+                        {
+                            dryMatchConstraints.MinExcessByInstId[dryFb.DryInstId] = clampedDiff;
+                            dryMatchConstraints.ProbeCtxByInstId[dryFb.DryInstId] = pCtx;
+                            if (constraints.PropagatedGateByInstId.TryGetValue(filtId, out float pg))
+                                dryMatchConstraints.PropagatedGateByInstId[dryFb.DryInstId] = pg;
+                            else
+                                dryMatchConstraints.PropagatedGateByInstId.Remove(dryFb.DryInstId);
+                            if (constraints.InstSf2DropDb.TryGetValue(filtId, out double sd))
+                                dryMatchConstraints.InstSf2DropDb[dryFb.DryInstId] = sd;
+                            else
+                                dryMatchConstraints.InstSf2DropDb.Remove(dryFb.DryInstId);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
+                {
+                    System.Diagnostics.Trace.TraceWarning($"[SidFontPostOptimizer] Dry-twin continuity match skipped for {filtId}->{dryFb.DryInstId}: {ex.Message}");
+                }
+            }
+            if (dryMatchConstraints.MinExcessByInstId.Count > 0)
+            {
+                var dryDrops = ApplyClosedLoopAdsrAttenuation(
+                    dryMatchConstraints, meas.InstMedianGateById, instruments, tables, multispeed, ProbeSr, minAttenDb: 1.5);
+                foreach (var (dryId, dropDb) in dryDrops)
+                {
+                    achievedDropByInstId[dryId] = achievedDropByInstId.TryGetValue(dryId, out double prevDrop)
+                        ? prevDrop + dropDb
+                        : dropDb;
+                }
+            }
+        }
 
         // Pass 3: Quiet-chip 8580 $D418 fallback when ADSR calibration hit the BaseS<=1 / BaseD<=3 floor
         // and EVERY active track on a chip span (no louder track or drum present) still has > 2.5 dB excess.
@@ -968,12 +1084,13 @@ public static class SidFontPostOptimizer
         List<InstrumentDef> instruments,
         SongTables tables,
         int multispeed,
-        uint probeSr)
+        uint probeSr,
+        double minAttenDb = 2.5)
     {
         var achievedDropByInstId = new Dictionary<int, double>();
         foreach (var (instId, attenDb) in constraints.MinExcessByInstId.OrderBy(kv => kv.Key))
         {
-            if (attenDb <= 2.5)
+            if (attenDb <= minAttenDb)
                 continue;
 
             var ins = instruments[instId - 1];

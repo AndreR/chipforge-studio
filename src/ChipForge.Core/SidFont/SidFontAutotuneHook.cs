@@ -9,7 +9,8 @@ namespace ChipForge.Core.SidFont;
 internal sealed record PhraseCellObservation(
     IReadOnlyList<(string CellKey, SidFontCell Cell, SidFontTier Tier, double Weight)> Observations,
     bool PrecededByRest,
-    double TotalWeight);
+    double TotalWeight,
+    IReadOnlyList<double>? ObservationDurationsSec);
 
 /// <summary>
 /// <see cref="IAutotuneHook"/> implementation that resolves GM melodic instruments and GM drum notes
@@ -231,14 +232,37 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         }
     }
 
+    internal static bool IsSameInstrumentKind(SidFontTier a, SidFontTier b)
+    {
+        if (Math.Max(1, a.Voices) != Math.Max(1, b.Voices))
+            return false;
+        if (!string.Equals(a.Kind, b.Kind, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (a.NeedsFilter != b.NeedsFilter)
+            return false;
+        return true;
+    }
+
+    private static bool IsTierWithinHeadroom(SidFontTier tier, int maxVoices, int maxVoicesPerChip)
+    {
+        int voices = Math.Max(1, tier.Voices);
+        if (voices > maxVoices)
+            return false;
+        int tierChips = tier.Chips is { Count: > 0 } ? tier.Chips.Count : 1;
+        return SidFontTierKinds.ComputeMaxVoicesPerChip(voices, tierChips) <= maxVoicesPerChip;
+    }
+
     /// <summary>
     /// Solves per-phrase cell assignment for a single track via exact forward Viterbi DP over the
     /// track's observed cells, balancing cross-evaluated stay-loss against seam-aware switch cost.
+    /// Switching instrument kinds (1V/2V/3V, dry vs. filtered) is permitted only across an audible
+    /// rest (<see cref="PhraseCellObservation.PrecededByRest"/>) or when headroom forces a downgrade.
     /// </summary>
     internal static IReadOnlyList<(string CellKey, SidFontCell Cell, SidFontTier Tier)> SolveTrackPhraseViterbi(
         SidFontEntry entry,
         IReadOnlyList<PhraseCellObservation> phrases,
-        double lambdaBudget)
+        double lambdaBudget,
+        IReadOnlyList<(int MaxVoices, int MaxVoicesPerChip)>? phraseHeadrooms)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(phrases);
@@ -331,6 +355,11 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     continue;
                 double stayLoss = FilterMaskAndCoherencePrimitives.ResolveCrossEvalStayLoss(
                     entry, cand.CellKey, cand.Tier, obs.CellKey, obs.Tier);
+                if (phrase.ObservationDurationsSec is { } obsDurs && oi < obsDurs.Count && obsDurs[oi] > 0.0)
+                {
+                    stayLoss += FilterMaskAndCoherencePrimitives.ComputeSustainDropMismatchPenalty(
+                        cand.Tier, obs.Tier, obsDurs[oi]);
+                }
                 weightedAvgStayLoss += (w / denom) * stayLoss;
             }
 
@@ -343,23 +372,39 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
         var dpCurr = new double[kCount];
         var backPtr = new int[pCount, kCount];
 
+        bool IsCandidateAllowedInPhrase(int pIdx, int cIdx)
+        {
+            if (phraseHeadrooms is null || pIdx >= phraseHeadrooms.Count)
+                return true;
+            var (maxV, maxPerChip) = phraseHeadrooms[pIdx];
+            return IsTierWithinHeadroom(candidates[cIdx].Tier, maxV, maxPerChip);
+        }
+
+        const double BlockedTransitionPenalty = 1e6;
         for (int ci = 0; ci < kCount; ci++)
         {
-            dpPrev[ci] = ComputeEmissionCost(0, ci);
+            dpPrev[ci] = ComputeEmissionCost(0, ci) + (IsCandidateAllowedInPhrase(0, ci) ? 0.0 : BlockedTransitionPenalty);
             backPtr[0, ci] = ci;
         }
 
         for (int p = 1; p < pCount; p++)
         {
-            double restDiscount = phrases[p].PrecededByRest ? 0.35 : 1.0;
+            bool hasRest = phrases[p].PrecededByRest;
+            double restDiscount = hasRest ? 0.35 : 1.0;
             for (int nextIdx = 0; nextIdx < kCount; nextIdx++)
             {
+                bool nextAllowed = IsCandidateAllowedInPhrase(p, nextIdx);
                 int bestPrev = nextIdx;
                 double bestCost = dpPrev[nextIdx];
 
                 for (int prevIdx = 0; prevIdx < kCount; prevIdx++)
                 {
                     if (prevIdx == nextIdx)
+                        continue;
+                    bool isKindSwitch = !IsSameInstrumentKind(candidates[prevIdx].Tier, candidates[nextIdx].Tier);
+                    // Block mid-phrase instrument-kind switches (1V/2V/3V, dry/filtered) when
+                    // the previous tier is still playable in this phrase; allow freely after a rest.
+                    if (!hasRest && isKindSwitch && IsCandidateAllowedInPhrase(p, prevIdx))
                         continue;
                     double switchCost = (safeLambda + 0.65 * seamDist[prevIdx, nextIdx]) * restDiscount;
                     double candCost = dpPrev[prevIdx] + switchCost;
@@ -370,7 +415,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     }
                 }
 
-                dpCurr[nextIdx] = bestCost + ComputeEmissionCost(p, nextIdx);
+                double headroomPenalty = nextAllowed ? 0.0 : BlockedTransitionPenalty;
+                dpCurr[nextIdx] = bestCost + ComputeEmissionCost(p, nextIdx) + headroomPenalty;
                 backPtr[p, nextIdx] = bestPrev;
             }
             (dpPrev, dpCurr) = (dpCurr, dpPrev);
@@ -807,15 +853,6 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 return bestIdx;
             }
 
-            static bool IsTierWithinHeadroom(SidFontTier tier, int maxVoices, int maxVoicesPerChip)
-            {
-                int voices = Math.Max(1, tier.Voices);
-                if (voices > maxVoices)
-                    return false;
-                int tierChips = tier.Chips is { Count: > 0 } ? tier.Chips.Count : 1;
-                return SidFontTierKinds.ComputeMaxVoicesPerChip(voices, tierChips) <= maxVoicesPerChip;
-            }
-
             static int ComputeMedianPitch(IReadOnlyList<MelodicEventQuery> items)
             {
                 var pitches = new int[items.Count];
@@ -856,25 +893,59 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                 foreach (var (pIdx, pItems) in itemsByPhrase)
                 {
                     bool baseRest = pIdx < songPhrases.Count && songPhrases[pIdx].PrecededByRest;
-                    bool precededByRest = prevActivePhraseIdx < 0
+                    bool phrasePrecededByRest = prevActivePhraseIdx < 0
                         ? baseRest
                         : (baseRest || pIdx > prevActivePhraseIdx + 1);
                     prevActivePhraseIdx = pIdx;
 
-                    var obsList = new List<(string CellKey, SidFontCell Cell, SidFontTier Tier, double Weight)>(pItems.Count);
-                    double totalWeight = 0.0;
-                    for (int i = 0; i < pItems.Count; i++)
+                    // Split contiguous runs that change cell duration class (short/long/sustained)
+                    // within the same phrase into sub-buckets with PrecededByRest = false so
+                    // instrument kinds (1V/2V/3V, dry/filtered) stay locked while incompatible ADSR
+                    // sustain envelopes can adapt continuously via ComputeSustainDropMismatchPenalty.
+                    pItems.Sort((a, b) =>
                     {
-                        var it = pItems[i];
-                        SidFontCell cell = it.Resolved!.Cell;
-                        string cellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
-                        double weight = Math.Max(1.0, it.Ev.R1 - it.Ev.R0);
-                        obsList.Add((cellKey, cell, it.Selection!.Tier, weight));
-                        totalWeight += weight;
-                    }
+                        int cmp = a.Ev.R0.CompareTo(b.Ev.R0);
+                        return cmp != 0 ? cmp : a.Ev.Id.CompareTo(b.Ev.Id);
+                    });
 
-                    phraseItemsList.Add(pItems);
-                    phraseObsList.Add(new PhraseCellObservation(obsList, precededByRest, totalWeight));
+                    int runStart = 0;
+                    bool isFirstRunInPhrase = true;
+                    while (runStart < pItems.Count)
+                    {
+                        string runDur = pItems[runStart].Resolved!.Cell.Duration;
+                        int runEnd = runStart + 1;
+                        while (runEnd < pItems.Count
+                            && string.Equals(pItems[runEnd].Resolved!.Cell.Duration, runDur, StringComparison.OrdinalIgnoreCase))
+                        {
+                            runEnd++;
+                        }
+
+                        int count = runEnd - runStart;
+                        var subItems = new List<MelodicEventQuery>(count);
+                        var obsList = new List<(string CellKey, SidFontCell Cell, SidFontTier Tier, double Weight)>(count);
+                        var obsDurs = new List<double>(count);
+                        double totalWeight = 0.0;
+                        for (int i = runStart; i < runEnd; i++)
+                        {
+                            var it = pItems[i];
+                            subItems.Add(it);
+                            SidFontCell cell = it.Resolved!.Cell;
+                            string cellKey = SidFontCellKey.Format(cell.Register, cell.Duration, cell.VelocityBand, cell.Articulation);
+                            double weight = Math.Max(1.0, it.Ev.R1 - it.Ev.R0);
+                            obsList.Add((cellKey, cell, it.Selection!.Tier, weight));
+                            obsDurs.Add(Math.Max(1, it.Ev.R1 - it.Ev.R0) * request.SecPerRow);
+                            totalWeight += weight;
+                        }
+
+                        phraseItemsList.Add(subItems);
+                        phraseObsList.Add(new PhraseCellObservation(
+                            obsList,
+                            isFirstRunInPhrase && phrasePrecededByRest,
+                            totalWeight,
+                            obsDurs));
+                        isFirstRunInPhrase = false;
+                        runStart = runEnd;
+                    }
                 }
 
                 _trackOverrides.TryGetValue(trkGrp.Key.Trk, out var trkOv);
@@ -893,9 +964,72 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     for (int gi = 0; gi < trackGroups.Count; gi++)
                     {
                         var grp = trackGroups[gi];
-                        results[gi] = SolveTrackPhraseViterbi(grp.Entry, grp.PhraseObservations, lambda);
+                        var headrooms = new (int MaxVoices, int MaxVoicesPerChip)[grp.PhraseItems.Count];
+                        for (int bi = 0; bi < grp.PhraseItems.Count; bi++)
+                        {
+                            int minV = int.MaxValue;
+                            foreach (var it in grp.PhraseItems[bi])
+                            {
+                                int sec = ResolveSectionId(it.Ev.R0);
+                                int mv = secMaxVoices[Math.Clamp(sec, 0, secMaxVoices.Length - 1)];
+                                if (mv < minV) minV = mv;
+                            }
+                            int effMinV = minV == int.MaxValue ? 1 : minV;
+                            headrooms[bi] = (effMinV, Math.Min(3, effMinV));
+                        }
+                        results[gi] = SolveTrackPhraseViterbi(grp.Entry, grp.PhraseObservations, lambda, headrooms);
                     }
                     return results;
+                }
+
+                var phraseDowngradeCache = new Dictionary<(TrackPhraseGroup Group, SidFontCell Cell, SidFontTier Tier, int MaxV, int MaxPerChip), (SidFontCell Cell, SidFontTier Tier)>();
+
+                (SidFontCell Cell, SidFontTier Tier) ResolvePhraseHeadroomTier(
+                    TrackPhraseGroup grp,
+                    SidFontCell chosenCell,
+                    SidFontTier chosenTier,
+                    int minMaxVoices,
+                    int minMaxPerChip)
+                {
+                    if (IsTierWithinHeadroom(chosenTier, minMaxVoices, minMaxPerChip))
+                        return (chosenCell, chosenTier);
+
+                    var cacheKey = (grp, chosenCell, chosenTier, minMaxVoices, minMaxPerChip);
+                    if (phraseDowngradeCache.TryGetValue(cacheKey, out var cached))
+                        return cached;
+
+                    // Prefer a compatible tier inside the exact same cell first.
+                    var sameCellSel = SelectExportableBestTier(
+                        chosenCell, minMaxVoices, chipModels, filterAllowed, maxWtRows, grp.TrackOverride?.SidFontTierKind, minMaxPerChip);
+                    if (sameCellSel is not null)
+                    {
+                        var res = (chosenCell, sameCellSel.Tier);
+                        phraseDowngradeCache[cacheKey] = res;
+                        return res;
+                    }
+
+                    // Otherwise pick the single phrase-wide playable tier minimizing timbre seam distance.
+                    SidFontCell bestCell = chosenCell;
+                    SidFontTier bestTier = chosenTier;
+                    double bestDist = double.PositiveInfinity;
+                    foreach (var candCell in grp.Entry.Cells)
+                    {
+                        var candSel = SelectExportableBestTier(
+                            candCell, minMaxVoices, chipModels, filterAllowed, maxWtRows, grp.TrackOverride?.SidFontTierKind, minMaxPerChip);
+                        if (candSel is null)
+                            continue;
+                        double d = FilterMaskAndCoherencePrimitives.ComputePatchSeamDistance(chosenTier, candSel.Tier);
+                        if (d < bestDist - 1e-9 || (Math.Abs(d - bestDist) <= 1e-9 && candSel.Tier.Loss < bestTier.Loss))
+                        {
+                            bestDist = d;
+                            bestCell = candCell;
+                            bestTier = candSel.Tier;
+                        }
+                    }
+
+                    var chosen = (bestCell, bestTier);
+                    phraseDowngradeCache[cacheKey] = chosen;
+                    return chosen;
                 }
 
                 (SidFontCell Cell, SidFontTier Tier) ResolveEffectiveCellAndTier(
@@ -904,28 +1038,17 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     SidFontCell chosenCell,
                     SidFontTier chosenTier)
                 {
-                    if (item.Resolved is { } rawResolved && item.Selection is { } rawSel
-                        && !ReferenceEquals(chosenCell, rawResolved.Cell))
-                    {
-                        double durSec = Math.Max(1, item.Ev.R1 - item.Ev.R0) * request.SecPerRow;
-                        if (FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(
-                            chosenCell, chosenTier, rawResolved.Cell, rawSel.Tier, durSec))
-                        {
-                            chosenCell = rawResolved.Cell;
-                            chosenTier = rawSel.Tier;
-                        }
-                    }
-
                     int evSec = ResolveSectionId(item.Ev.R0);
                     int evMaxVoices = secMaxVoices[Math.Clamp(evSec, 0, secMaxVoices.Length - 1)];
                     int evMaxPerChip = Math.Min(3, evMaxVoices);
-                    if (IsTierWithinHeadroom(chosenTier, evMaxVoices, evMaxPerChip))
-                        return (chosenCell, chosenTier);
-                    var fallbackSel = SelectExportableBestTier(
-                        chosenCell, evMaxVoices, chipModels, filterAllowed, maxWtRows, grp.TrackOverride?.SidFontTierKind, evMaxPerChip);
-                    if (fallbackSel is not null)
-                        return (chosenCell, fallbackSel.Tier);
-                    return (item.Resolved!.Cell, item.Selection!.Tier);
+                    var resolved = ResolvePhraseHeadroomTier(grp, chosenCell, chosenTier, evMaxVoices, evMaxPerChip);
+                    if (!IsTierWithinHeadroom(resolved.Tier, evMaxVoices, evMaxPerChip)
+                        && item.Resolved is { } rawResolved && item.Selection is { } rawSel
+                        && IsTierWithinHeadroom(rawSel.Tier, evMaxVoices, evMaxPerChip))
+                    {
+                        return (rawResolved.Cell, rawSel.Tier);
+                    }
+                    return resolved;
                 }
 
                 Dictionary<(int GroupIdx, string CellKey), int> BuildCellMedianPitches(
@@ -1101,6 +1224,16 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                     var grp = trackGroups[gi];
                     if (!selectedSlotsByEntry.TryGetValue(grp.Entry.Id, out var entrySlots) || entrySlots.Count < 2)
                         continue;
+                    // Count simultaneous chord rows across the ENTIRE track group (before duration
+                    // sub-bucket splitting) so mixed-duration chord notes sharing R0 are never split
+                    // onto different instrument kinds.
+                    var rowCounts = new Dictionary<int, int>();
+                    for (int biAll = 0; biAll < grp.PhraseItems.Count; biAll++)
+                    {
+                        var allItems = grp.PhraseItems[biAll];
+                        for (int ri = 0; ri < allItems.Count; ri++)
+                            rowCounts[allItems[ri].Ev.R0] = rowCounts.GetValueOrDefault(allItems[ri].Ev.R0) + 1;
+                    }
                     var sol = bestSolutions[gi];
                     for (int bi = 0; bi < grp.PhraseItems.Count; bi++)
                     {
@@ -1110,6 +1243,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                         for (int ii = 0; ii < pItems.Count; ii++)
                         {
                             var item = pItems[ii];
+                            if (rowCounts.GetValueOrDefault(item.Ev.R0) > 1)
+                                continue;
                             if (item.Resolved is not { } rawResolved || item.Selection is not { } rawSel)
                                 continue;
                             var (effCell, effTier) = ResolveEffectiveCellAndTier(grp, item, chosenCell, chosenTier);
@@ -1118,6 +1253,8 @@ public sealed class SidFontAutotuneHook : IAutotuneHook
                             int evMaxPerChip = Math.Min(3, evMaxVoices);
                             var eligibleSlots = entrySlots.Where(s =>
                             {
+                                if (!IsSameInstrumentKind(effTier, s.Tier))
+                                    return false;
                                 if (!IsTierWithinHeadroom(s.Tier, evMaxVoices, evMaxPerChip))
                                     return false;
                                 if (!TierHasFilterKeytrack(s.Tier))

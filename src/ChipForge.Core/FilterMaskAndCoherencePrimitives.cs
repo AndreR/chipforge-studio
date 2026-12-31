@@ -735,29 +735,22 @@ internal static class FilterMaskAndCoherencePrimitives
     }
 
     /// <summary>
-    /// Returns <see langword="true"/> when a phrase-unified tier decays by at least half-amplitude
-    /// (6 dB) more than the note's own higher-sustain resolved tier over <paramref name="durationSec"/>
-    /// according to MOS 6581/8580 hardware ADSR physics, <b>without</b> jumping across registers or
-    /// incompatible waveform/filter timbres.
+    /// Continuous, physically grounded emission penalty (in autotune loss units) when rendering an
+    /// observation with a candidate tier whose MOS 6581/8580 hardware ADSR envelope decays further
+    /// than the observation's own tier over <paramref name="durationSec"/>.
     /// </summary>
-    internal static bool ShouldPreserveSustainedRawCell(
-        SidFontCell chosenCell,
-        SidFontTier chosenTier,
-        SidFontCell rawCell,
-        SidFontTier rawTier,
+    internal static double ComputeSustainDropMismatchPenalty(
+        SidFontTier candidateTier,
+        SidFontTier targetTier,
         double durationSec)
     {
-        if (!string.Equals(chosenCell.Register, rawCell.Register, StringComparison.OrdinalIgnoreCase))
-            return false;
+        if (durationSec <= 0.0 || ReferenceEquals(candidateTier, targetTier))
+            return 0.0;
 
-        if (ComputePatchTimbreDistance(chosenTier, rawTier) > 0.45)
-            return false;
-
-        var (chosenMaxS, chosenDropDb) = EvaluateTierSustainProfile(chosenTier, durationSec);
-        var (rawMaxS, rawDropDb) = EvaluateTierSustainProfile(rawTier, durationSec);
-        if (rawMaxS <= chosenMaxS)
-            return false;
-        return chosenDropDb - rawDropDb >= 6.0;
+        var (_, candDropDb) = EvaluateTierSustainProfile(candidateTier, durationSec);
+        var (_, targetDropDb) = EvaluateTierSustainProfile(targetTier, durationSec);
+        double excessDropDb = candDropDb - targetDropDb;
+        return excessDropDb > 0.0 ? 0.08 * excessDropDb : 0.0;
     }
 
     /// <summary>

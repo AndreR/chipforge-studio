@@ -76,52 +76,31 @@ public sealed class Stage8SustainedTailProtectionTests
     }
 
     [Fact]
-    public void ShouldPreserveSustainedRawCell_ProtectsCompatibleLongNotes_AndRejectsRegisterOrTimbreJumps()
+    public void ComputeSustainDropMismatchPenalty_IsContinuousMonotonic_AndZeroWhenCandidateSustains()
     {
-        var midShortCell = new SidFontCell { Register = "mid", Duration = "short", VelocityBand = "mid", Articulation = "retrigger" };
-        var midLongCell = new SidFontCell { Register = "mid", Duration = "long", VelocityBand = "mid", Articulation = "retrigger" };
-        var highLongCell = new SidFontCell { Register = "high", Duration = "long", VelocityBand = "mid", Articulation = "retrigger" };
-
         var shortDead = MakeSimpleTier(SidFontTierKinds.Dry1v, ad: 0x1A, sr: 0x02, loss: 0.45f, wave: 0x21);
         var longSust = MakeSimpleTier(SidFontTierKinds.Dry1v, ad: 0x0C, sr: 0x73, loss: 0.83f, wave: 0x21);
-        var longSustTri = MakeSimpleTier(SidFontTierKinds.Dry1v, ad: 0x0C, sr: 0x73, loss: 0.83f, wave: 0x11);
 
-        // Compatible same-register, same-waveform long 0.85 s note -> preserve sustained cell
-        Assert.True(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, shortDead, midLongCell, longSust, durationSec: 0.85));
+        // Long 0.85 s note rendered with decaying S=0 tier incurs substantial continuous penalty
+        double longPenalty = FilterMaskAndCoherencePrimitives.ComputeSustainDropMismatchPenalty(shortDead, longSust, durationSec: 0.85);
+        // Short 0.14 s note incurs much smaller continuous penalty (monotonically increasing with duration)
+        double shortPenalty = FilterMaskAndCoherencePrimitives.ComputeSustainDropMismatchPenalty(shortDead, longSust, durationSec: 0.14);
+        Assert.InRange(shortPenalty, 0.0, 0.5);
+        Assert.True(longPenalty > shortPenalty);
+        Assert.InRange(longPenalty, 1.0, 2.0);
 
-        // Cross-register jump (mid -> high) must be rejected even with identical waveform
-        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, shortDead, highLongCell, longSust, durationSec: 0.85));
+        // Never penalizes when candidate sustains at least as well as target (or matches itself)
+        Assert.Equal(0.0, FilterMaskAndCoherencePrimitives.ComputeSustainDropMismatchPenalty(longSust, shortDead, durationSec: 0.85));
+        Assert.Equal(0.0, FilterMaskAndCoherencePrimitives.ComputeSustainDropMismatchPenalty(shortDead, shortDead, durationSec: 0.85));
 
-        // Orthogonal waveform family jump (Sawtooth 0x21 -> Triangle 0x11) must be rejected
-        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, shortDead, midLongCell, longSustTri, durationSec: 0.85));
-
-        // Severe filter cutoff+resonance jump (cut=11,res=3 -> cut=39,res=12, matching Lead 8 M8) must be rejected
+        // Orthogonal timbre / severe filter mismatch remains guarded continuously by seam distance
         var gShortF = shortDead.Layers[0].ResolveGenome();
         var gLongF = longSust.Layers[0].ResolveGenome();
         var fShort = new NativeFilterSpec { FiltEnabled = 1, FiltMode = 0x90, FiltCutoff = 11, FiltRes = 3, FiltVoiceMask = 7 };
         var fLongBright = new NativeFilterSpec { FiltEnabled = 1, FiltMode = 0x90, FiltCutoff = 39, FiltRes = 12, FiltVoiceMask = 7 };
         var filtShort = new SidFontTier { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Chips = ["8580"], Loss = 0.45f, Layers = [SidFontLayer.FromNative(in gShortF, in fShort, "8580")] };
         var filtLongBright = new SidFontTier { Kind = SidFontTierKinds.Filtered1v, Voices = 1, Chips = ["8580"], Loss = 0.83f, Layers = [SidFontLayer.FromNative(in gLongF, in fLongBright, "8580")] };
-        // Same-register severe filter cutoff+resonance jump (cut=11,res=3 -> cut=39,res=12) must be rejected
-        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, filtShort, midLongCell, filtLongBright, durationSec: 0.85));
         Assert.True(FilterMaskAndCoherencePrimitives.ComputePatchTimbreDistance(filtShort, filtLongBright) > 0.45);
-
-        // Short 0.14 s note: drop delta stays well under 6 dB -> keep unified cell
-        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, shortDead, midLongCell, longSust, durationSec: 0.14));
-
-        // Never switch when raw cell does not have higher sustain
-        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midLongCell, longSust, midShortCell, shortDead, durationSec: 0.85));
-
-        // Multi-layer chosen tier with a sustaining second layer must NOT trigger override
-        var multiSust = new SidFontTier
-        {
-            Kind = SidFontTierKinds.CrossSid2v,
-            Voices = 2,
-            Chips = ["8580", "8580"],
-            Loss = 0.25f,
-            Layers = [shortDead.Layers[0], longSust.Layers[0]],
-        };
-        Assert.False(FilterMaskAndCoherencePrimitives.ShouldPreserveSustainedRawCell(midShortCell, multiSust, midLongCell, longSust, durationSec: 0.85));
     }
 
     [Fact]

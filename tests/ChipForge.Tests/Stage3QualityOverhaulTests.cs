@@ -1,4 +1,5 @@
 using ChipForge.Core;
+using ChipForge.Core.Autotune;
 using ChipForge.Core.MixOptimization;
 using ChipForge.Core.SidFont;
 using Xunit;
@@ -312,12 +313,12 @@ public sealed class Stage3QualityOverhaulTests
 
         var phrases = new List<PhraseCellObservation>
         {
-            new([(midKey, midCell, midTier, 32.0)], PrecededByRest: false, TotalWeight: 32.0),
-            new([(highKey, highCell, highTier, 4.0)], PrecededByRest: false, TotalWeight: 4.0),
-            new([(midKey, midCell, midTier, 32.0)], PrecededByRest: false, TotalWeight: 32.0),
+            new([(midKey, midCell, midTier, 32.0)], PrecededByRest: false, TotalWeight: 32.0, ObservationDurationsSec: null),
+            new([(highKey, highCell, highTier, 4.0)], PrecededByRest: false, TotalWeight: 4.0, ObservationDurationsSec: null),
+            new([(midKey, midCell, midTier, 32.0)], PrecededByRest: false, TotalWeight: 32.0, ObservationDurationsSec: null),
         };
 
-        var resolved = SidFontAutotuneHook.SolveTrackPhraseViterbi(entry, phrases, lambdaBudget: 0.18);
+        var resolved = SidFontAutotuneHook.SolveTrackPhraseViterbi(entry, phrases, lambdaBudget: 0.18, phraseHeadrooms: null);
 
         Assert.Equal(3, resolved.Count);
         Assert.Equal(midKey, resolved[0].CellKey);
@@ -364,15 +365,144 @@ public sealed class Stage3QualityOverhaulTests
 
         var phrases = new List<PhraseCellObservation>
         {
-            new([(lowKey, lowCell, lowTier, 48.0)], PrecededByRest: false, TotalWeight: 48.0),
-            new([(highKey, highCell, highTier, 48.0)], PrecededByRest: true, TotalWeight: 48.0),
+            new([(lowKey, lowCell, lowTier, 48.0)], PrecededByRest: false, TotalWeight: 48.0, ObservationDurationsSec: null),
+            new([(highKey, highCell, highTier, 48.0)], PrecededByRest: true, TotalWeight: 48.0, ObservationDurationsSec: null),
         };
 
-        var resolved = SidFontAutotuneHook.SolveTrackPhraseViterbi(entry, phrases, lambdaBudget: 0.18);
+        var resolved = SidFontAutotuneHook.SolveTrackPhraseViterbi(entry, phrases, lambdaBudget: 0.18, phraseHeadrooms: null);
 
         Assert.Equal(2, resolved.Count);
         Assert.Equal(lowKey, resolved[0].CellKey);
         Assert.Equal(highKey, resolved[1].CellKey);
+    }
+
+    [Fact]
+    public void PhraseViterbi_BlocksMidPhraseInstrumentKindSwitch_WhenNoRestPrecedes()
+    {
+        const string dryKey = "mid/long/mid/retrigger";
+        const string filtKey = "low/long/mid/retrigger";
+
+        var dryTier = BuildTier(
+            SidFontTierKinds.Dry1v,
+            sustainWave: 0x21,
+            filtEnabled: false,
+            loss: 0.30f,
+            crossEvalMatrix: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                [filtKey] = 3.50f,
+            });
+        var filtTier = BuildTier(
+            SidFontTierKinds.Filtered1v,
+            sustainWave: 0x41,
+            filtEnabled: true,
+            filtMode: Gt2Constants.FilterLp,
+            filtCutoff: 24,
+            loss: 0.30f,
+            crossEvalMatrix: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                [dryKey] = 3.50f,
+            });
+
+        var dryCell = new SidFontCell { Register = "mid", Duration = "long", Tiers = [dryTier] };
+        var filtCell = new SidFontCell { Register = "low", Duration = "long", Tiers = [filtTier] };
+        var entry = new SidFontEntry
+        {
+            Id = "gm:042",
+            Name = "Cello",
+            GmProgram = 42,
+            Cells = [dryCell, filtCell],
+        };
+
+        var phrases = new List<PhraseCellObservation>
+        {
+            new([(dryKey, dryCell, dryTier, 48.0)], PrecededByRest: false, TotalWeight: 48.0, ObservationDurationsSec: null),
+            new([(filtKey, filtCell, filtTier, 48.0)], PrecededByRest: false, TotalWeight: 48.0, ObservationDurationsSec: null),
+        };
+
+        var resolved = SidFontAutotuneHook.SolveTrackPhraseViterbi(entry, phrases, lambdaBudget: 0.18, phraseHeadrooms: null);
+
+        Assert.Equal(2, resolved.Count);
+        Assert.Equal(resolved[0].Tier.Kind, resolved[1].Tier.Kind);
+        Assert.Equal(resolved[0].Tier.NeedsFilter, resolved[1].Tier.NeedsFilter);
+    }
+
+    [Fact]
+    public void PhraseViterbi_EnforcesPhraseHeadroomCeiling_AndAvoidsUnplayableTier()
+    {
+        const string oneVoiceKey = "mid/long/mid/retrigger";
+        const string twoVoiceKey = "low/long/mid/retrigger";
+
+        var oneVoiceTier = BuildTier(
+            SidFontTierKinds.Dry1v,
+            sustainWave: 0x21,
+            filtEnabled: false,
+            loss: 0.80f,
+            crossEvalMatrix: new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                [twoVoiceKey] = 1.10f,
+            });
+        var twoVoiceTier = new SidFontTier
+        {
+            Kind = SidFontTierKinds.CrossSid2v,
+            Voices = 2,
+            Chips = ["8580", "8580"],
+            NeedsFilter = true,
+            Loss = 0.25f,
+            Layers =
+            [
+                BuildTier(SidFontTierKinds.Filtered1v, sustainWave: 0x41, filtEnabled: true, filtMode: Gt2Constants.FilterLp, filtCutoff: 24, loss: 0.25f).Layers[0],
+                BuildTier(SidFontTierKinds.Dry1v, sustainWave: 0x21, filtEnabled: false, loss: 0.25f).Layers[0],
+            ],
+            CrossEvalMatrix = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+            {
+                [oneVoiceKey] = 0.30f,
+            },
+        };
+
+        var oneCell = new SidFontCell { Register = "mid", Duration = "long", Tiers = [oneVoiceTier] };
+        var twoCell = new SidFontCell { Register = "low", Duration = "long", Tiers = [twoVoiceTier] };
+        var entry = new SidFontEntry
+        {
+            Id = "gm:042",
+            Name = "Cello",
+            GmProgram = 42,
+            Cells = [oneCell, twoCell],
+        };
+
+        var phrases = new List<PhraseCellObservation>
+        {
+            new([(twoVoiceKey, twoCell, twoVoiceTier, 48.0)], PrecededByRest: false, TotalWeight: 48.0, ObservationDurationsSec: null),
+            new([(oneVoiceKey, oneCell, oneVoiceTier, 48.0)], PrecededByRest: false, TotalWeight: 48.0, ObservationDurationsSec: null),
+        };
+        var headrooms = new (int MaxVoices, int MaxVoicesPerChip)[] { (1, 1), (1, 1) };
+
+        var resolved = SidFontAutotuneHook.SolveTrackPhraseViterbi(entry, phrases, lambdaBudget: 0.18, headrooms);
+
+        Assert.Equal(2, resolved.Count);
+        Assert.Equal(oneVoiceKey, resolved[0].CellKey);
+        Assert.Equal(oneVoiceKey, resolved[1].CellKey);
+    }
+
+    [Fact]
+    public void ChipPartitioner_SeparatesSameModeGroupsWithDivergentCutoffs()
+    {
+        var tasksBySec = new Dictionary<int, List<ChipPartitionTask>>
+        {
+            [0] =
+            [
+                new ChipPartitionTask { SecId = 0, ProgKey = "33", DominantProg = 33, RoleCh = 2, TotalActiveRows = 40, CentroidHz = 220, PrimaryFilterMode = Gt2Constants.FilterLp, PrimaryFilterCutoff = 0x06 },
+                new ChipPartitionTask { SecId = 0, ProgKey = "12", DominantProg = 12, RoleCh = 1, TotalActiveRows = 40, CentroidHz = 440, PrimaryFilterMode = Gt2Constants.FilterLp, PrimaryFilterCutoff = 0x10 },
+                new ChipPartitionTask { SecId = 0, ProgKey = "42", DominantProg = 42, RoleCh = 0, TotalActiveRows = 40, CentroidHz = 330, PrimaryFilterMode = Gt2Constants.FilterLp, PrimaryFilterCutoff = 0x80 },
+            ]
+        };
+
+        var result = ChipPartitioner.PartitionSectionTasksByChip(tasksBySec, numSids: 2, stereoStage: "orchestral");
+
+        int chipBass = result.ChipAffinity[(0, "33")];
+        int chipMarimba = result.ChipAffinity[(0, "12")];
+        int chipBright = result.ChipAffinity[(0, "42")];
+        Assert.Equal(chipBass, chipMarimba);
+        Assert.NotEqual(chipBass, chipBright);
     }
 
     [Fact]
