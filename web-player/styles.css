@@ -676,7 +676,8 @@ kbd {
   .appbar .btn-ghost { padding: 0 6px; height: 24px; }
   #btn-demo .btn-text { display: inline; }
   #feedback-link-top { display: none; }
-  .stage-label, #chip-summary, .stage-toggles { display: none; }
+  .stage-label, #chip-summary, #tog-swap23, #tog-bus, #tog-roll, #tog-rta, #tog-regs { display: none; }
+  .stage-toggles { display: inline-flex; gap: 4px; }
   .song-pill { order: 10; flex: 1 1 100%; max-width: none; padding: 2px 8px; font-size: 12px; }
   .pill-hw { display: none; }
 
@@ -711,7 +712,10 @@ kbd {
 
   /* Show only the controls & stage sections relevant to the active mobile tab */
   .app-shell[data-loaded="false"] .toolbar { display: none; }
-  .app-shell[data-mtab="mix"] .toolbar { display: none; }
+  .app-shell[data-mtab="mix"] .toolbar { padding: 4px 8px; gap: 4px; justify-content: flex-end; }
+  .app-shell[data-mtab="mix"] .toolbar .voice-chips,
+  .app-shell[data-mtab="mix"] .toolbar .tb-field,
+  .app-shell[data-mtab="mix"] .toolbar .toolbar-spacer { display: none; }
   .app-shell[data-mtab="mix"] .chip-row,
   .app-shell[data-mtab="mix"] .voice-stage,
   .app-shell[data-mtab="mix"] .regs-panel { display: none; }
