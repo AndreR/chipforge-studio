@@ -17,6 +17,7 @@ const HVSC_DISCLAIMER_URL = "https://www.hvsc.c64.org/download/C64Music/DOCUMENT
 const LRU_MAX_ENTRIES = 64;
 const LRU_MAX_BYTES = 2 * 1024 * 1024;
 const MAX_PAGE_TRACKS = 250;
+const HVSC_ONLINE_FLAG_KEY = "cf_enable_hvsc_online";
 const SEARCH_HISTORY_KEY = "cf_library_search_history_v1";
 const SEARCH_HISTORY_MAX_STORED = 30;
 const SEARCH_HISTORY_TOP_SHOW = 6;
@@ -334,6 +335,29 @@ export function createLibraryController(deps) {
 
   const mobileMq = window.matchMedia ? window.matchMedia("(max-width: 720px)") : null;
   const isMobileLayout = () => Boolean(mobileMq?.matches);
+
+  function readHvscOnlineFlag() {
+    try {
+      const p = new URLSearchParams(location.search).get("hvsc-online");
+      if (p === "1" || p === "true") {
+        localStorage.setItem(HVSC_ONLINE_FLAG_KEY, "1");
+        return true;
+      }
+      if (p === "0" || p === "false") {
+        localStorage.removeItem(HVSC_ONLINE_FLAG_KEY);
+        return false;
+      }
+      return localStorage.getItem(HVSC_ONLINE_FLAG_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  const hvscOnlineEnabled = readHvscOnlineFlag();
+  const hvscTabBtn = dom.tabs.find((b) => b.dataset.libTab === "hvsc");
+  const tabsNav = hvscTabBtn ? hvscTabBtn.parentElement : null;
+  if (hvscTabBtn) hvscTabBtn.hidden = !hvscOnlineEnabled;
+  if (tabsNav) tabsNav.dataset.cols = hvscOnlineEnabled ? "4" : "3";
 
   const state = {
     db: null,
@@ -1650,6 +1674,7 @@ export function createLibraryController(deps) {
 
   function switchTab(tab) {
     if (tab !== "builtin" && tab !== "local" && tab !== "hvsc" && tab !== "playlists") return;
+    if (tab === "hvsc" && !hvscOnlineEnabled) return;
     state.activeTab = tab;
     state.dirPrefix = "";
     state.trackLimit = MAX_PAGE_TRACKS;
@@ -1703,8 +1728,8 @@ export function createLibraryController(deps) {
       }
     }
 
-    // Restore cached online HVSC index from its dedicated key (never collides with user-imported Songlengths.md5).
-    const hvscMeta = await idbGet(state.db, STORE_META, META_HVSC_KEY);
+    // Restore cached online HVSC index only when the HVSC Online tab is enabled.
+    const hvscMeta = hvscOnlineEnabled ? await idbGet(state.db, STORE_META, META_HVSC_KEY) : null;
     if (hvscMeta?.source === "online") {
       const rawMd5 = await idbGet(state.db, STORE_ENTRIES, HVSC_ONLINE_MD5_KEY);
       if (typeof rawMd5 === "string" && rawMd5.length) {
