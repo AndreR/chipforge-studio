@@ -635,7 +635,7 @@ export function createLibraryController(deps) {
       const dt = state.hvscMeta.fetchedAt
         ? new Date(state.hvscMeta.fetchedAt).toLocaleDateString()
         : "";
-      dom.hvscStatus.textContent = `Cached ${state.hvscEntries.length.toLocaleString()} HVSC SIDs${dt ? ` · ${dt}` : ""}`;
+      dom.hvscStatus.textContent = `${state.hvscEntries.length.toLocaleString()} HVSC${dt ? ` · ${dt}` : ""}`;
     }
 
     const hasLocalData = state.localEntries.length > 0 && !state.localNeedsReconnect;
