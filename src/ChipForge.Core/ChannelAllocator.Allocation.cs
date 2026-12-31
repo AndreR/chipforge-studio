@@ -2868,6 +2868,7 @@ public static partial class ChannelAllocator
             // or any non-residual instrument that landed on this chip never suffers sudden ±9.5 dB
             // master-volume jumps mid-phrase.
             var validatedMv = new Dictionary<(int ChipIdx, int Row), byte>();
+            var blockedResidualSpans = new List<(int ChipIdx, int R0, int R1, byte TargetVol)>();
             for (int cIdx = 0; cIdx < numSids; cIdx++)
             {
                 var entries = chipMasterVolTimeline
@@ -2950,7 +2951,10 @@ public static partial class ChannelAllocator
                             }
                         }
                         if (blockedByPlacedForeground)
+                        {
+                            blockedResidualSpans.Add((cIdx, rStart, rEnd, targetVol));
                             targetVol = 15;
+                        }
                     }
                     if (targetVol != prevEffective)
                     {
@@ -2962,6 +2966,124 @@ public static partial class ChannelAllocator
             chipMasterVolTimeline = validatedMv;
 
             var mvSrBakeCache = new Dictionary<(int OrigInst, byte Sr), int>();
+            bool TryBakeInstSrClone(int srcInstId, byte srArg, out int bakedInstId)
+            {
+                var bakeKey = (srcInstId, srArg);
+                if (mvSrBakeCache.TryGetValue(bakeKey, out bakedInstId))
+                    return true;
+                if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= byte.MaxValue)
+                {
+                    bakedInstId = 0;
+                    return false;
+                }
+                var srcIns = instruments[srcInstId - 1];
+                var cloneIns = srcIns.Clone();
+                cloneIns.Id = instruments.Count + 1;
+                cloneIns.Sr = srArg;
+                if (cloneIns.WtPtr > 0 && cloneIns.WtPtr <= tables.WtL.Count)
+                {
+                    int origHdrS = srcIns.BaseS;
+                    int targetS = (srArg >> 4) & 0x0F;
+                    if (origHdrS > 0 && targetS < origHdrS)
+                    {
+                        cloneIns.WtPtr = TryCloneScaledWtForSustain(
+                            tables, cloneIns.WtPtr, origHdrS, targetS, sharedWtScaleCache);
+                    }
+                }
+                cloneIns.IsMelodicClone = !srcIns.IsPercussion;
+                cloneIns.BakedFromInstId = srcIns.BakedFromInstId > 0 ? srcIns.BakedFromInstId : srcInstId;
+                cloneIns.DrumLayerInstId = 0;
+                cloneIns.DualLayerInstId = 0;
+                cloneIns.ExtraLayers = null;
+                cloneIns.AutoVariantRule = null;
+                instruments.Add(cloneIns);
+                bakedInstId = cloneIns.Id;
+                usedInstSet.Add(bakedInstId);
+                if (songLufsProfile.TryGetValue(srcInstId.ToString(), out var srcMvLp))
+                    songLufsProfile[bakedInstId.ToString()] = srcMvLp;
+                else if (cloneIns.LufsProfile is not null)
+                    songLufsProfile[bakedInstId.ToString()] = cloneIns.LufsProfile;
+                instMaxWtRel[bakedInstId] = instMaxWtRel.GetValueOrDefault(srcInstId, 0);
+                mvSrBakeCache[bakeKey] = bakedInstId;
+                return true;
+            }
+
+            // Per-voice attenuation fallback for residual instruments on chips whose $D418 drop was
+            // cancelled by a co-located foreground voice (preserves foreground loudness untouched).
+            if (blockedResidualSpans.Count > 0 && residualAttenInstIds is { Count: > 0 })
+            {
+                foreach (var (cIdx, r0, r1, targetVol) in blockedResidualSpans)
+                {
+                    double volRatio = Math.Clamp(targetVol / 15.0, 1.0 / 15.0, 1.0);
+                    var (vc0, vc1, vc2) = DualSid.ChipChannels(cIdx);
+                    int[] cChs = [vc0, vc1, vc2];
+                    foreach (int vc in cChs)
+                    {
+                        if (vc < 0 || vc >= numCh)
+                            continue;
+                        for (int rr = r0; rr < r1; rr++)
+                        {
+                            var row = chRows[vc][rr];
+                            if (row.Note is < Gt2Constants.NoteMin or > Gt2Constants.NoteMax)
+                                continue;
+                            int insId = row.Inst;
+                            if (insId == 0)
+                            {
+                                for (int back = rr - 1; back >= 0; back--)
+                                {
+                                    if (chRows[vc][back].Inst > 0)
+                                    {
+                                        insId = chRows[vc][back].Inst;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (insId < 1 || insId > instruments.Count)
+                                continue;
+                            var insDef = instruments[insId - 1];
+                            if (insDef.IsPercussion)
+                                continue;
+                            bool isResidual = residualAttenInstIds.Contains(insId)
+                                || (insDef.BakedFromInstId > 0 && residualAttenInstIds.Contains(insDef.BakedFromInstId));
+                            if (!isResidual)
+                                continue;
+                            byte curSr = row.Cmd == Gt2Constants.CmdSetSr ? row.Data : insDef.Sr;
+                            int curS = (curSr >> 4) & 0x0F;
+                            int curR = curSr & 0x0F;
+                            if (curS <= 1)
+                                continue;
+                            int scaledS = Math.Clamp((int)Math.Round(curS * volRatio), 1, curS);
+                            if (scaledS >= curS)
+                                continue;
+                            byte scaledSr = (byte)((scaledS << 4) | curR);
+                            if (row.Cmd == Gt2Constants.CmdNone || row.Cmd == Gt2Constants.CmdSetSr)
+                            {
+                                chRows[vc][rr].Cmd = Gt2Constants.CmdSetSr;
+                                chRows[vc][rr].Data = scaledSr;
+                            }
+                            else if (insDef.DrumLayerInstId == 0
+                                && insDef.DualLayerInstId == 0
+                                && insDef.ExtraLayers is not { Count: > 0 }
+                                && TryBakeInstSrClone(insId, scaledSr, out int bakedId))
+                            {
+                                chRows[vc][rr].Inst = (byte)bakedId;
+                                // Prevent subsequent note-ons/key-ons that omit Inst (0) from inheriting the attenuated clone.
+                                for (int rr2 = rr + 1; rr2 < totalRows; rr2++)
+                                {
+                                    if (chRows[vc][rr2].Inst > 0)
+                                        break;
+                                    if (chRows[vc][rr2].Note is (>= Gt2Constants.NoteMin and <= Gt2Constants.NoteMax) or Gt2Constants.NoteKeyOn)
+                                    {
+                                        chRows[vc][rr2].Inst = (byte)insId;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             foreach (var ((chipIdx, row), vol) in chipMasterVolTimeline.OrderBy(kv => kv.Key.ChipIdx).ThenBy(kv => kv.Key.Row))
             {
                 if (chipIdx < 0 || chipIdx >= numSids || row < 0 || row >= totalRows)
@@ -3016,41 +3138,8 @@ public static partial class ChannelAllocator
                         continue;
 
                     byte srArg = chRows[c][row].Data;
-                    var bakeKey = (insId, srArg);
-                    if (!mvSrBakeCache.TryGetValue(bakeKey, out int bakedId))
-                    {
-                        if (instruments.Count >= byte.MaxValue || usedInstSet.Count >= byte.MaxValue)
-                            continue;
-                        var srcIns = instruments[insId - 1];
-                        var cloneIns = srcIns.Clone();
-                        cloneIns.Id = instruments.Count + 1;
-                        cloneIns.Sr = srArg;
-                        if (cloneIns.WtPtr > 0 && cloneIns.WtPtr <= tables.WtL.Count)
-                        {
-                            int origHdrS = srcIns.BaseS;
-                            int targetS = (srArg >> 4) & 0x0F;
-                            if (origHdrS > 0 && targetS < origHdrS)
-                            {
-                                cloneIns.WtPtr = TryCloneScaledWtForSustain(
-                                    tables, cloneIns.WtPtr, origHdrS, targetS, sharedWtScaleCache);
-                            }
-                        }
-                        cloneIns.IsMelodicClone = !srcIns.IsPercussion;
-                        cloneIns.BakedFromInstId = srcIns.BakedFromInstId > 0 ? srcIns.BakedFromInstId : insId;
-                        cloneIns.DrumLayerInstId = 0;
-                        cloneIns.DualLayerInstId = 0;
-                        cloneIns.ExtraLayers = null;
-                        cloneIns.AutoVariantRule = null;
-                        instruments.Add(cloneIns);
-                        bakedId = cloneIns.Id;
-                        usedInstSet.Add(bakedId);
-                        if (songLufsProfile.TryGetValue(insId.ToString(), out var srcMvLp))
-                            songLufsProfile[bakedId.ToString()] = srcMvLp;
-                        else if (cloneIns.LufsProfile is not null)
-                            songLufsProfile[bakedId.ToString()] = cloneIns.LufsProfile;
-                        instMaxWtRel[bakedId] = instMaxWtRel.GetValueOrDefault(insId, 0);
-                        mvSrBakeCache[bakeKey] = bakedId;
-                    }
+                    if (!TryBakeInstSrClone(insId, srArg, out int bakedId))
+                        continue;
 
                     chRows[c][row].Inst = (byte)bakedId;
                     chRows[c][row].Cmd = Gt2Constants.CmdSetMasterVol;
