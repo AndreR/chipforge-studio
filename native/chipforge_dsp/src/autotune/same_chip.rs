@@ -345,7 +345,7 @@ pub fn optimize_melodic_same_chip_ex(
                         }
                         _ => nxt_sf.filt_cutoff = ((nxt_sf.filt_cutoff as i32) + rng.random_range(-18..=18)).clamp(0x04, 0xFF) as u8,
                     }
-                    crate::shared_opt::sanitize_filter_spec(&mut nxt_sf);
+                    crate::shared_opt::sanitize_filter_spec_for_chip(&mut nxt_sf, renderer.is_6581);
                 }
             } else if act < 60 && pick > 0 {
                 // Mutate secondary voice waveform / harmonic interval (0, +12, +19, +24, +28)

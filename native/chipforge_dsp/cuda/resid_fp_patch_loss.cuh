@@ -81,17 +81,20 @@ __device__ __forceinline__ float dev_loss_headroom(
     const float max_att_frac = fmaxf(0.30f, ref_att_frac);
     const float att_lag_ex = fmaxf((cand_att_ms / eff_gate_ms) - max_att_frac, 0.0f);
     const float att_lag_w = 4.5f;
-    const float peak_deficit = fmaxf(logf(0.25f / fmaxf(cand_raw_peak, 1e-4f)), 0.0f);
+    // Unscaled by vel_dyn: mirrors patch_loss.rs (SID renders at full chip amplitude).
+    const float peak_floor = fminf(rf->raw_peak, 0.32f);
+    const float peak_deficit = fmaxf(logf(peak_floor / fmaxf(cand_raw_peak, 1e-4f)), 0.0f);
     const float peak_ceil = fmaxf(rf->raw_peak, 1.65f);
     const float peak_excess = fmaxf(cand_raw_peak - peak_ceil, 0.0f);
     const float sust_rms_scale = fminf(fmaxf(rf->sust_late_rms / 0.35f, 0.0f), 1.0f);
     const float target_rms = fmaxf(rf->raw_rms, 0.24f * sust_rms_scale) * fminf(fmaxf(vel_dyn, 0.20f), 1.0f);
     const float rms_deficit = fmaxf(logf(target_rms / fmaxf(cand_raw_rms, 1e-4f)), 0.0f);
+    const float rms_def_w = 1.2f * fmaxf(sust_rms_scale, 0.20f);
     return 3.0f * env_starv * env_starv
         + att_lag_w * att_lag_ex * att_lag_ex
-        + 0.5f * peak_deficit * peak_deficit
+        + 1.8f * peak_deficit * peak_deficit
         + 3.0f * peak_excess * peak_excess
-        + (1.2f * sust_rms_scale) * rms_deficit * rms_deficit;
+        + rms_def_w * rms_deficit * rms_deficit;
 }
 
 __device__ __forceinline__ float dev_loss_envelope_core(

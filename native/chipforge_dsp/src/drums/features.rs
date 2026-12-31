@@ -1654,9 +1654,36 @@ pub fn compute_drum_patch_loss(
         .map(|i| (ref_feat.env_curve[i] - cand_feat.env_curve[i]).abs())
         .sum::<f32>()
         / 15.0;
-    let d_env_far = match (&ref_feat.far_tail_curve, &cand_feat.far_tail_curve) {
-        (Some(rf), Some(cf)) => (0..6).map(|i| (rf[i] - cf[i]).abs()).sum::<f32>() / 6.0,
-        _ => 0.0,
+    let (d_env_far, far_tail_ex_pen) = {
+        let (r_tail, c_tail, d_far, tail_scale) =
+            match (&ref_feat.far_tail_curve, &cand_feat.far_tail_curve) {
+                (Some(rf), Some(cf)) => {
+                    let abs_sum = (0..6).map(|i| (rf[i] - cf[i]).abs()).sum::<f32>();
+                    (&rf[..], &cf[..], abs_sum / 6.0, 1.0f32)
+                }
+                _ => (&ref_feat.env_curve[14..20], &cand_feat.env_curve[14..20], 0.0, 0.40f32),
+            };
+        let mut ex_sum = 0.0f32;
+        let mut ex_max = 0.0f32;
+        let mut max_rf = 0.0f32;
+        for i in 0..6 {
+            let r = r_tail[i];
+            let c = c_tail[i];
+            if r > max_rf {
+                max_rf = r;
+            }
+            let ex = (c - r - 0.03).max(0.0);
+            ex_sum += ex;
+            if ex > ex_max {
+                ex_max = ex;
+            }
+        }
+        let ex_mean = ex_sum / 6.0;
+        let quiet_w = ((0.08 - max_rf) / 0.06).clamp(0.0, 1.0);
+        let ex_pen = tail_scale
+            * ((1.50 * ex_mean + 3.00 * ex_max * ex_max)
+                + quiet_w * (6.00 * ex_mean + 14.00 * ex_max * ex_max));
+        (d_far, ex_pen)
     };
     let d_dec = (ref_feat.decay_ratio - cand_feat.decay_ratio).abs();
 
@@ -1896,6 +1923,7 @@ pub fn compute_drum_patch_loss(
         + 2.60 * d_env_punch
         + 1.00 * d_env_tail
         + 2.20 * d_env_far
+        + far_tail_ex_pen
         + 0.45 * d_dec
         + 0.70 * d_cent_t
         + 1.40 * d_cent_b

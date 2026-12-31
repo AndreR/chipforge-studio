@@ -61,6 +61,20 @@ pub(crate) fn build_ptbl_into(
     len
 }
 
+#[inline]
+pub(crate) fn cap_filter_sweep_ticks(cur_cut: i32, raw_ticks: u8, step: i8, cut_floor: u8) -> u8 {
+    let s = step as i32;
+    if raw_ticks == 0 || s == 0 {
+        return 0;
+    }
+    let max_ticks = if s > 0 {
+        (0xFF - cur_cut) / s
+    } else {
+        (cur_cut - cut_floor as i32) / (-s)
+    };
+    (raw_ticks as i32).min(max_ticks.max(0)) as u8
+}
+
 /// Builds a GT2 filter table into fixed stack buffers `(ft_l, ft_r)` without heap allocation.
 pub(crate) fn build_ftbl_into(
     fs: &FilterSpec,
@@ -76,24 +90,76 @@ pub(crate) fn build_ftbl_into(
     if fs.ft_len > 0 {
         let len = (fs.ft_len as usize).min(16);
         let apply_kt = filter_keytrack_factor(fs.filt_res) != 0.0 && midi_pitch != 60;
-        for i in 0..len {
-            ft_l[i] = fs.ft_l[i];
-            ft_r[i] = if ft_l[i] == 0x00 && apply_kt {
-                apply_filter_keytrack(
-                    fs.ft_r[i].clamp(cut_floor, 0xFF),
-                    midi_pitch,
-                    fs.filt_res,
-                    is_6581,
-                )
-                .clamp(cut_floor, 0xFF)
-            } else {
-                fs.ft_r[i]
-            };
-        }
-        let loop_target = if fs.ft_loop >= 0 && (fs.ft_loop as usize) < len {
-            (fs.ft_loop as u8) + 1
+        let loop_idx = if fs.ft_loop >= 0 && (fs.ft_loop as usize) < len {
+            Some(fs.ft_loop as usize)
         } else {
-            0
+            None
+        };
+        let mut cur_cut: Option<i32> = None;
+        let mut loop_starts_with_reset = false;
+        let mut loop_any_reset = false;
+        let mut loop_sweep_before_reset = false;
+        let mut loop_net_delta: i32 = 0;
+        for i in 0..len {
+            let l = fs.ft_l[i];
+            let mut r = fs.ft_r[i];
+            let in_loop = loop_idx.is_some_and(|lp| i >= lp);
+            if l == 0x00 {
+                if apply_kt {
+                    r = apply_filter_keytrack(
+                        r.clamp(cut_floor, 0xFF),
+                        midi_pitch,
+                        fs.filt_res,
+                        is_6581,
+                    )
+                    .clamp(cut_floor, 0xFF);
+                }
+                cur_cut = Some(r as i32);
+                if in_loop {
+                    loop_any_reset = true;
+                    if !loop_sweep_before_reset {
+                        loop_starts_with_reset = true;
+                    }
+                }
+                ft_l[i] = 0x00;
+                ft_r[i] = r;
+            } else if (0x01..=0x7F).contains(&l) && r != 0x00 {
+                if in_loop && !loop_starts_with_reset {
+                    loop_sweep_before_reset = true;
+                }
+                if let Some(c) = cur_cut {
+                    let step = r as i8;
+                    let safe_ticks = cap_filter_sweep_ticks(c, l, step, cut_floor);
+                    if safe_ticks > 0 {
+                        cur_cut = Some(c + safe_ticks as i32 * step as i32);
+                        ft_l[i] = safe_ticks;
+                        ft_r[i] = r;
+                        if in_loop {
+                            loop_net_delta += safe_ticks as i32 * step as i32;
+                        }
+                    } else {
+                        // Zero-step hold preserves row count and ft_loop indices without wrapping.
+                        ft_l[i] = l;
+                        ft_r[i] = 0x00;
+                    }
+                } else {
+                    ft_l[i] = l;
+                    ft_r[i] = r;
+                    if in_loop {
+                        loop_net_delta += l as i32 * (r as i8) as i32;
+                    }
+                }
+            } else {
+                // Mode/res rows (>= 0x80) without a following 0x00 keep prior filt_cutoff in exec_ftbl.
+                ft_l[i] = l;
+                ft_r[i] = r;
+            }
+        }
+        let loop_target = match loop_idx {
+            Some(lp) if loop_starts_with_reset || (!loop_any_reset && loop_net_delta == 0) => {
+                (lp as u8) + 1
+            }
+            _ => 0,
         };
         ft_l[len] = 0xFF;
         ft_r[len] = loop_target;
@@ -156,17 +222,29 @@ pub(crate) fn build_ftbl_into(
             is_6581,
         )
         .clamp(cut_floor, 0xFF);
+        let safe_ticks = cap_filter_sweep_ticks(
+            env_start as i32,
+            fs.filt_env_ticks.clamp(1, 127),
+            fs.filt_env_step,
+            cut_floor,
+        );
         ft_l[0] = 0x80 | (f_mode & 0x70);
         ft_r[0] = ((f_res & 0x0F) << 4) | f_mask;
-        ft_l[1] = 0x00;
-        ft_r[1] = env_start;
-        ft_l[2] = fs.filt_env_ticks.clamp(1, 127) & 0x7F;
-        ft_r[2] = fs.filt_env_step as u8;
-        ft_l[3] = 0x00;
-        ft_r[3] = f_cut;
-        ft_l[4] = 0xFF;
-        ft_r[4] = 0x00;
-        return 5;
+        let mut len = 1usize;
+        if safe_ticks > 0 {
+            ft_l[len] = 0x00;
+            ft_r[len] = env_start;
+            len += 1;
+            ft_l[len] = safe_ticks & 0x7F;
+            ft_r[len] = fs.filt_env_step as u8;
+            len += 1;
+        }
+        ft_l[len] = 0x00;
+        ft_r[len] = f_cut;
+        len += 1;
+        ft_l[len] = 0xFF;
+        ft_r[len] = 0x00;
+        return len + 1;
     }
 
     let mut len = 0usize;
@@ -178,9 +256,17 @@ pub(crate) fn build_ftbl_into(
     len += 1;
 
     if fs.filt_env_ticks > 0 && fs.filt_env_delta != 0 {
-        ft_l[len] = fs.filt_env_ticks.clamp(1, 127);
-        ft_r[len] = fs.filt_env_delta as u8;
-        len += 1;
+        let safe_ticks = cap_filter_sweep_ticks(
+            f_cut as i32,
+            fs.filt_env_ticks.clamp(1, 127),
+            fs.filt_env_delta,
+            cut_floor,
+        );
+        if safe_ticks > 0 {
+            ft_l[len] = safe_ticks;
+            ft_r[len] = fs.filt_env_delta as u8;
+            len += 1;
+        }
     }
     if fs.filt_lfo_ticks > 0 && fs.filt_lfo_speed > 0 {
         let loop_target = (len + 1) as u8;

@@ -178,18 +178,73 @@ public sealed class TableEmitter
             byte ftCutFloor = is6581 ? (byte)0x34 : (byte)0x04;
             bool applyKt = (f.FiltRes >> 4) > 0 && midiPitch != 60;
             var rawRows = new List<(byte L, byte R)>(len);
+            int? loopIdx = (f.FtLoop >= 0 && f.FtLoop < len) ? f.FtLoop : null;
+            int? curCut = null;
+            bool loopStartsWithReset = false;
+            bool loopAnyReset = false;
+            bool loopSweepBeforeReset = false;
+            int loopNetDelta = 0;
             for (int i = 0; i < len; i++)
             {
                 byte l = f.FtL[i];
                 byte r = f.FtR[i];
-                if (applyKt && l == 0x00)
+                bool inLoop = loopIdx.HasValue && i >= loopIdx.Value;
+                if (l == 0x00)
                 {
-                    r = Math.Clamp(r, ftCutFloor, (byte)0xFF);
-                    r = GenomeTables.ApplyFilterKeytrack(r, midiPitch, f.FiltRes, is6581);
+                    if (applyKt)
+                    {
+                        r = Math.Clamp(r, ftCutFloor, (byte)0xFF);
+                        r = GenomeTables.ApplyFilterKeytrack(r, midiPitch, f.FiltRes, is6581);
+                    }
+                    curCut = r;
+                    if (inLoop)
+                    {
+                        loopAnyReset = true;
+                        if (!loopSweepBeforeReset)
+                            loopStartsWithReset = true;
+                    }
+                    rawRows.Add((0x00, r));
                 }
-                rawRows.Add((l, r));
+                else if (l >= 0x01 && l <= 0x7F && r != 0x00)
+                {
+                    if (inLoop && !loopStartsWithReset)
+                        loopSweepBeforeReset = true;
+                    if (curCut.HasValue)
+                    {
+                        int step = unchecked((sbyte)r);
+                        int maxTicks = step > 0
+                            ? (0xFF - curCut.Value) / step
+                            : (curCut.Value - ftCutFloor) / (-step);
+                        int safeTicks = Math.Min((int)l, Math.Max(maxTicks, 0));
+                        if (safeTicks > 0)
+                        {
+                            curCut = curCut.Value + safeTicks * step;
+                            rawRows.Add(((byte)safeTicks, r));
+                            if (inLoop)
+                                loopNetDelta += safeTicks * step;
+                        }
+                        else
+                        {
+                            // Zero-step hold preserves row count and ft_loop indices without wrapping.
+                            rawRows.Add((l, 0x00));
+                        }
+                    }
+                    else
+                    {
+                        rawRows.Add((l, r));
+                        if (inLoop)
+                            loopNetDelta += l * unchecked((sbyte)r);
+                    }
+                }
+                else
+                {
+                    // Mode/res rows (>= 0x80) without a following 0x00 keep prior filt_cutoff in exec_ftbl.
+                    rawRows.Add((l, r));
+                }
             }
-            int? rawLoop = (f.FtLoop >= 0 && f.FtLoop < len) ? f.FtLoop : null;
+            int? rawLoop = (loopIdx.HasValue && (loopStartsWithReset || (!loopAnyReset && loopNetDelta == 0)))
+                ? loopIdx
+                : null;
             string rawKey = BuildTableKey(rawRows, rawLoop);
             if (_ftCache.TryGetValue(rawKey, out int rawCached))
                 return rawCached;
@@ -250,9 +305,18 @@ public sealed class TableEmitter
                 midiPitch,
                 f.FiltRes,
                 is6581);
+            int rawTicks = Math.Clamp(f.FiltEnvTicks, (byte)1, (byte)127);
+            int step = f.FiltEnvStep;
+            int maxTicks = step > 0
+                ? (0xFF - envStart) / step
+                : (envStart - cutFloor) / (-step);
+            int safeTicks = Math.Min(rawTicks, maxTicks);
             rows.Add(((byte)(0x80 | (fMode & 0x70)), resMask));
-            rows.Add((0x00, envStart));
-            rows.Add(((byte)(Math.Clamp(f.FiltEnvTicks, (byte)1, (byte)127) & 0x7F), unchecked((byte)f.FiltEnvStep)));
+            if (safeTicks > 0)
+            {
+                rows.Add((0x00, envStart));
+                rows.Add(((byte)(safeTicks & 0x7F), unchecked((byte)step)));
+            }
             rows.Add((0x00, fCut));
         }
         else
@@ -262,7 +326,16 @@ public sealed class TableEmitter
 
             if (f.FiltEnvTicks > 0 && f.FiltEnvDelta != 0)
             {
-                rows.Add((Math.Clamp(f.FiltEnvTicks, (byte)1, (byte)127), unchecked((byte)f.FiltEnvDelta)));
+                int rawTicks = Math.Clamp(f.FiltEnvTicks, (byte)1, (byte)127);
+                int delta = f.FiltEnvDelta;
+                int maxTicks = delta > 0
+                    ? (0xFF - fCut) / delta
+                    : (fCut - cutFloor) / (-delta);
+                int safeTicks = Math.Min(rawTicks, maxTicks);
+                if (safeTicks > 0)
+                {
+                    rows.Add(((byte)safeTicks, unchecked((byte)delta)));
+                }
             }
 
             if (f.FiltLfoTicks > 0 && f.FiltLfoSpeed > 0)
