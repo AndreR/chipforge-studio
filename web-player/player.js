@@ -1,5 +1,6 @@
 // ChipForge .sng Web Player — main-thread controller, desktop-parity VFD canvases and Canvas 2D scope stage.
 import { VfdLine, VFD_CYAN, VFD_AMBER, VFD_AMBER_SOFT, VFD_RED, VFD_ICE, VFD_WHITE } from "./vfd.js";
+import { createLibraryController } from "./catalog.js";
 
 const REGS_PER_CHIP = 25;
 const DEMOS = [
@@ -15,8 +16,18 @@ const MAX_ZIP_TOTAL_EXTRACTED = 64 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 512;
 const REMOTE_FETCH_TIMEOUT_MS = 15000;
 const HVSC_ORIGIN = "https://www.hvsc.c64.org";
+const HVSC_ALLOWED_ORIGINS = new Set(["https://www.hvsc.c64.org", "https://hvsc.c64.org"]);
 const HVSC_PATH_PREFIX = "/download/C64Music/";
 const HVSC_BASE_URL = `${HVSC_ORIGIN}${HVSC_PATH_PREFIX}`;
+
+function isAllowedHvscUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return HVSC_ALLOWED_ORIGINS.has(u.origin) && u.pathname.startsWith(HVSC_PATH_PREFIX);
+  } catch {
+    return false;
+  }
+}
 const PAL_CLOCK_HZ = 985248;
 const NTSC_CLOCK_HZ = 1022727;
 const SEEK_STEP_SEC = 5;
@@ -499,6 +510,8 @@ const el = {
   stState: $("st-state"),
   stText: $("st-text"),
   fileInput: $("sng-file-input"),
+  btnLibrary: $("btn-library"),
+  btnEmptyLibrary: $("btn-empty-library"),
   btnDemo: $("btn-demo"),
   btnEmptyDemo: $("btn-empty-demo"),
   btnEmptyDemo1: $("btn-empty-demo1"),
@@ -550,6 +563,10 @@ function applyI18nDom() {
   for (const node of document.querySelectorAll("[data-i18n-aria]")) {
     const val = i18nDict[node.dataset.i18nAria];
     if (val) node.setAttribute("aria-label", val);
+  }
+  for (const node of document.querySelectorAll("[data-i18n-placeholder]")) {
+    const val = i18nDict[node.dataset.i18nPlaceholder];
+    if (val) node.setAttribute("placeholder", val);
   }
   const isMultiSid = currentMeta ? (currentMeta.numSids || 1) >= 2 : false;
   el.selStereo.title = isMultiSid
@@ -2904,19 +2921,42 @@ async function shareCurrentSong() {
   }
 }
 
-// ---------- Songlengths.md5 (IndexedDB persistence) ----------
+// ---------- Unified IndexedDB (cf_songlengths_db v2) & Songlengths.md5 ----------
+const CF_DB_NAME = "cf_songlengths_db";
+const CF_DB_VERSION = 2;
+
 function openSonglengthsDb() {
   if (songlengthsDbPromise) return songlengthsDbPromise;
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   songlengthsDbPromise = new Promise((resolve) => {
     try {
-      const req = indexedDB.open("cf_songlengths_db", 1);
+      const req = indexedDB.open(CF_DB_NAME, CF_DB_VERSION);
       req.onupgradeneeded = () => {
-        if (!req.result.objectStoreNames.contains("entries")) {
-          req.result.createObjectStore("entries");
-        }
+        const db = req.result;
+        if (!db.objectStoreNames.contains("entries")) db.createObjectStore("entries");
+        if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
+        if (!db.objectStoreNames.contains("handles")) db.createObjectStore("handles");
+        if (!db.objectStoreNames.contains("lru")) db.createObjectStore("lru");
+        if (!db.objectStoreNames.contains("playlists")) db.createObjectStore("playlists");
+        try {
+          req.transaction.objectStore("meta").put(
+            { version: CF_DB_VERSION, updatedAt: Date.now() },
+            "schema"
+          );
+        } catch { /* ignore */ }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onblocked = () => {
+        console.warn("IndexedDB upgrade blocked by another tab; continuing without persistence.");
+        resolve(null);
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => {
+          try { db.close(); } catch { /* ignore */ }
+          songlengthsDbPromise = null;
+        };
+        resolve(db);
+      };
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
@@ -3500,6 +3540,23 @@ async function playPlaylistIndex(idx, autoPlay = true, nextPlaylist = null) {
       if (!resp.ok) throw new Error(`Demo track not found (${resp.status})`);
       const buf = await readResponseWithLimit(resp, MAX_SNG_BYTES);
       await loadSngBuffer(buf, autoPlay, false, { demoId: item.demoId, playlist: list, playlistIdx: idx });
+    } else if (item.hvscPath) {
+      await playHvscByPath(item.hvscPath, autoPlay, { playlist: list, playlistIdx: idx });
+    } else if (item.url) {
+      await loadRemoteUrl(item.url, autoPlay, { playlist: list, playlistIdx: idx });
+    } else if (item.bytes) {
+      await loadSngBuffer(item.bytes.slice(0).buffer, autoPlay, true, { playlist: list, playlistIdx: idx });
+    } else if (item.lazyFile) {
+      const file = await item.lazyFile();
+      if (!file) throw new Error(`Could not read local file: ${item.name}`);
+      if (file.size > MAX_SNG_BYTES) {
+        throw new Error(`“${file.name}” exceeds maximum supported file size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
+      }
+      await loadSngBuffer(await file.arrayBuffer(), autoPlay, true, {
+        hvscPath: item.localHvscPath || null,
+        playlist: list,
+        playlistIdx: idx
+      });
     } else if (item.file) {
       if (item.file.size > MAX_SNG_BYTES) {
         throw new Error(`“${item.file.name}” exceeds maximum supported file size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
@@ -3511,8 +3568,35 @@ async function playPlaylistIndex(idx, autoPlay = true, nextPlaylist = null) {
   }
 }
 
+function makeBuiltinEntry(demo) {
+  return {
+    id: `builtin:${demo.id}`,
+    source: "builtin",
+    demoId: demo.id,
+    relPath: demo.url,
+    dir: "",
+    fileName: demo.name,
+    displayName: demo.name,
+    composer: "ChipForge Studio",
+    category: "OTHER",
+    ext: "sng",
+    md5: "",
+    totalSec: 0,
+    subtuneCount: 0,
+    durationsSec: null,
+    isMultiSid: /2-SID|3-SID/i.test(demo.name),
+    isHvscCompatible: false,
+    searchKey: `${demo.name} ${demo.id} chipforge demo`.toLowerCase()
+  };
+}
+
 async function loadDemo(autoPlay = true, demoId = "piano") {
-  const nextPlaylist = DEMOS.map((d) => ({ demoId: d.id, name: d.name, url: d.url }));
+  const nextPlaylist = DEMOS.map((d) => ({
+    demoId: d.id,
+    name: d.name,
+    url: d.url,
+    _entry: makeBuiltinEntry(d)
+  }));
   const idx = Math.max(0, DEMOS.findIndex((d) => d.id === demoId));
   await playPlaylistIndex(idx, autoPlay, nextPlaylist);
 }
@@ -3566,13 +3650,16 @@ async function loadRemoteUrl(rawUrl, autoPlay = true, opts = {}) {
     }
     const resp = await fetch(parsed.href, fetchOpts);
     if (!resp.ok) throw new Error(`Could not fetch song (${resp.status})`);
+    if (isAllowlistedHvsc && resp.url && !isAllowedHvscUrl(resp.url)) {
+      throw new Error("Blocked unexpected redirect outside hvsc.c64.org.");
+    }
     const buf = await readResponseWithLimit(resp, MAX_SNG_BYTES);
     const hvscPath = isAllowlistedHvsc && opts.hvscPath ? opts.hvscPath : null;
     await loadSngBuffer(buf, autoPlay, false, {
       url: parsed.href,
       hvscPath,
-      playlist: [],
-      playlistIdx: -1
+      playlist: opts.playlist ?? [],
+      playlistIdx: opts.playlistIdx ?? -1
     });
   } catch (e) {
     showError(String(e));
@@ -3964,6 +4051,170 @@ el.selLang.onchange = () => {
   loadLanguage(el.selLang.value, true);
 };
 
+let library = null;
+
+async function copyShareText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    setStatus("ok", "Share link copied to clipboard");
+    trackOnce("/player/event/share_link_copied");
+  } catch {
+    window.prompt("Copy shareable link:", text);
+  }
+}
+
+async function playHvscByPath(rawPath, autoPlay = true, playlistOpts = {}) {
+  const normalized = normalizeHvscPath(rawPath);
+  if (!normalized) {
+    showError("Invalid ?hvsc= path. Expected a relative path to a .sid, .psid, or .rsid file in C64Music.");
+    return;
+  }
+  const nextList = playlistOpts.playlist ?? [];
+  const nextIdx = playlistOpts.playlistIdx ?? -1;
+
+  // Local-first: if a connected local folder contains this HVSC path, never hit the remote server.
+  if (library) {
+    const localFile = await library.tryResolveLocalHvsc(normalized.relPath);
+    if (localFile && localFile.size <= MAX_SNG_BYTES) {
+      try {
+        setStatus("busy", `Loading local ${localFile.name}…`);
+        const buf = await localFile.arrayBuffer();
+        await loadSngBuffer(buf, autoPlay, true, {
+          hvscPath: normalized.relPath,
+          playlist: nextList,
+          playlistIdx: nextIdx
+        });
+        return;
+      } catch (e) {
+        console.warn("Local HVSC read failed, falling back to online:", e);
+        setStatus("busy", "Local file unreadable — trying HVSC online…");
+      }
+    }
+    try {
+      await ensureAudioReady();
+      setStatus("busy", "Loading HVSC song…");
+      const res = await library.readOnlineHvscBytes(normalized.relPath);
+      if (res.fromCache) setStatus("busy", "Loading cached HVSC song…");
+      await loadSngBuffer(res.buf, autoPlay, false, {
+        url: res.url,
+        hvscPath: res.relPath,
+        playlist: nextList,
+        playlistIdx: nextIdx
+      });
+      return;
+    } catch (e) {
+      showError(String(e));
+      return;
+    }
+  }
+
+  await loadRemoteUrl(normalized.url, autoPlay, { confirmExternal: false, hvscPath: normalized.relPath });
+}
+
+function catalogEntryToPlaylistItem(entry) {
+  if (entry.source === "builtin") {
+    const demo = DEMOS.find((d) => d.id === entry.demoId);
+    return demo ? { demoId: demo.id, name: demo.name, url: demo.url, _entry: entry } : null;
+  }
+  if (entry.source === "hvsc") {
+    return { hvscPath: entry.relPath, name: entry.displayName, _entry: entry };
+  }
+  return {
+    name: entry.displayName,
+    localHvscPath: entry.isHvscCompatible ? entry.relPath : null,
+    lazyFile: () => library.readLocalEntryFile(entry),
+    _entry: entry
+  };
+}
+
+library = createLibraryController({
+  demos: DEMOS,
+  getDb: openSonglengthsDb,
+  getQueueEntries: () => playlist.map((x) => x._entry).filter(Boolean),
+  maxMd5Bytes: MAX_MD5_BYTES,
+  maxSongBytes: MAX_SNG_BYTES,
+  fetchTimeoutMs: REMOTE_FETCH_TIMEOUT_MS,
+  normalizeHvscPath,
+  isAllowedHvscUrl,
+  readResponseWithLimit,
+  onSonglengthsParsed: (md5Map) => {
+    for (const [md5, times] of md5Map) {
+      songlengthsMap.set(md5, times);
+    }
+    if (currentMeta?.isSid && currentMeta.md5) {
+      const hit = lookupSonglength(currentMeta.md5, currentMeta.subtuneIndex || 0);
+      if (hit > 0) applySidDuration(hit);
+    }
+  },
+  onHvscIndexCleared: async () => {
+    songlengthsMap.clear();
+    await restoreSonglengthsFromDb();
+  },
+  onPlayEntry: async (entry, queueContext = null) => {
+    if (Array.isArray(queueContext) && queueContext.length) {
+      const items = queueContext.map((e) => catalogEntryToPlaylistItem(e)).filter(Boolean);
+      const idx = Math.max(0, items.findIndex((it) => it._entry?.id === entry.id));
+      if (!items.length) return;
+      library.close();
+      await playPlaylistIndex(idx, true, items);
+      return;
+    }
+    const item = catalogEntryToPlaylistItem(entry);
+    if (!item) return;
+    library.close();
+    await playPlaylistIndex(0, true, [item]);
+  },
+  onQueueEntry: async (entry) => {
+    const item = catalogEntryToPlaylistItem(entry);
+    if (!item) return;
+    if (!currentMeta) {
+      await playPlaylistIndex(0, true, [item]);
+      return;
+    }
+    if (!playlist.length && currentHvscPath) {
+      const curEntry = library.makeHvscEntry(currentHvscPath);
+      const firstItem = curEntry
+        ? { hvscPath: curEntry.relPath, name: curEntry.displayName, _entry: curEntry }
+        : { hvscPath: currentHvscPath, name: currentMeta.title || currentHvscPath };
+      playlist = [firstItem, item];
+      playlistIdx = 0;
+    } else if (!playlist.length && currentDemoId) {
+      const curDemo = DEMOS.find((d) => d.id === currentDemoId);
+      const curEntry = curDemo ? makeBuiltinEntry(curDemo) : null;
+      playlist = curDemo
+        ? [{ demoId: curDemo.id, name: curDemo.name, url: curDemo.url, _entry: curEntry }, item]
+        : [item];
+      playlistIdx = 0;
+    } else if (!playlist.length && currentSourceUrl) {
+      playlist = [{ hvscPath: null, url: currentSourceUrl, name: currentMeta.title || "Current song" }, item];
+      playlistIdx = 0;
+    } else if (!playlist.length && currentSngBytes) {
+      playlist = [{ bytes: currentSngBytes.slice(0), name: currentMeta.title || "Current song" }, item];
+      playlistIdx = 0;
+    } else {
+      if (playlistIdx < 0) playlistIdx = 0;
+      playlist = [...playlist, item];
+    }
+    syncPlaylistUi();
+    setStatus("ok", `Added “${entry.displayName}” to playlist (${playlist.length})`);
+  },
+  onShareHvsc: async (entry) => {
+    const base = `${location.origin}${location.pathname}`;
+    if (entry.source === "builtin") {
+      await copyShareText(`${base}?demo=${encodeURIComponent(entry.demoId)}`);
+    } else if (entry.isHvscCompatible) {
+      const encoded = entry.relPath.split("/").map((s) => encodeURIComponent(s)).join("/");
+      await copyShareText(`${base}?hvsc=${encoded}`);
+    }
+  },
+  onStatus: (state, msg) => setStatus(state, msg),
+  onError: (msg) => showError(msg),
+  trackOnce
+});
+
+if (el.btnLibrary) el.btnLibrary.onclick = () => library.open();
+if (el.btnEmptyLibrary) el.btnEmptyLibrary.onclick = () => library.open();
+
 el.fileInput.onchange = () => {
   const files = el.fileInput.files ? Array.from(el.fileInput.files) : [];
   el.fileInput.value = "";
@@ -4002,11 +4253,25 @@ window.addEventListener("pagehide", cleanupBridgeAudio);
 
 // Keyboard shortcuts (ignored while typing in form fields or interacting with focused controls)
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !el.dropOverlay.hidden) {
-    dragDepth = 0;
-    el.dropOverlay.hidden = true;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+    e.preventDefault();
+    if (library.isOpen()) library.close();
+    else library.open();
     return;
   }
+  if (e.key === "Escape") {
+    if (library.isOpen()) {
+      e.preventDefault();
+      library.close();
+      return;
+    }
+    if (!el.dropOverlay.hidden) {
+      dragDepth = 0;
+      el.dropOverlay.hidden = true;
+      return;
+    }
+  }
+  if (library.isOpen()) return;
   if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
   const target = e.target;
   if (target?.isContentEditable) return;
@@ -4332,6 +4597,8 @@ if ("launchQueue" in window) {
 }
 (async () => {
   await restoreSonglengthsFromDb();
+  await library.init({ deferLocalScan: true });
+  const launchParams = new URLSearchParams(location.search);
   const hashMatch = /^#(sng|sid)=([A-Za-z0-9_-]+)$/.exec(location.hash);
   if (hashMatch) {
     try {
@@ -4341,34 +4608,32 @@ if ("launchQueue" in window) {
       const raw = await decompressBytes(fromBase64Url(hashMatch[2]), MAX_SNG_BYTES);
       trackOnce("/player/event/launch_hash_link");
       await loadSngBuffer(raw.buffer, true, false);
+      library.startDeferredLocalScan();
       return;
     } catch (e) {
       showError(e?.message ? `Could not decode shared link: ${e.message}` : "Could not decode shared link.");
     }
   }
-  const params = new URLSearchParams(location.search);
-  const hvscParam = params.get("hvsc");
+  const hvscParam = launchParams.get("hvsc");
   if (hvscParam) {
-    const normalized = normalizeHvscPath(hvscParam);
-    if (!normalized) {
-      showError("Invalid ?hvsc= path. Expected a relative path to a .sid, .psid, or .rsid file in C64Music.");
-      return;
-    }
     trackOnce("/player/event/launch_hvsc_link");
-    await loadRemoteUrl(normalized.url, true, { confirmExternal: false, hvscPath: normalized.relPath });
+    await playHvscByPath(hvscParam, true);
+    library.startDeferredLocalScan();
     return;
   }
-  const remoteUrl = params.get("url");
+  const remoteUrl = launchParams.get("url");
   if (remoteUrl) {
     trackOnce("/player/event/launch_url_link");
     await loadRemoteUrl(remoteUrl, true);
+    library.startDeferredLocalScan();
     return;
   }
-  const demoParam = params.get("demo");
+  const demoParam = launchParams.get("demo");
   if (demoParam) {
     const id = demoParam === "march" || demoParam === "1sid" ? "march" : "piano";
     await loadDemo(true, id);
   }
+  library.startDeferredLocalScan();
 })();
 initMediaSessionHandlers();
 setStatus("idle", "Ready — open a .sng, .sid, or .zip, or play the demo");
