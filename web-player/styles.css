@@ -743,6 +743,15 @@ kbd {
   .tm-text, .tm-sync, .tm-tempo, .tm-clock { display: none; }
   #tm-peak-meter { width: 44px; height: 9px; }
 
+  /* Compact empty-state card so all 4 actions sit in a crisp 2x2 grid without clipping */
+  .empty-card { padding: 18px 14px 16px; }
+  .empty-logo { width: 58px; height: 58px; margin-bottom: 8px; border-radius: 13px; }
+  .empty-sub { margin: 8px 0 4px; font-size: 14px; }
+  .empty-desc { margin: 0 auto 14px; font-size: 12px; line-height: 1.35; }
+  .empty-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .empty-actions .btn-lg { height: 34px; padding: 0 8px; font-size: 12px; justify-content: center; white-space: nowrap; }
+  .empty-hint { margin-top: 10px; font-size: 11px; }
+
   /* Compact stage proportions tailored to each mobile tab */
   .stage { padding: 6px 8px 8px; }
   .live { gap: 6px; }
@@ -1376,5 +1385,6 @@ kbd {
   .lib-tab-badge { padding: 0 4px; font-size: 9px; }
   .lib-pl-select { display: inline-block; flex: 1 1 110px; }
   #lib-pl-name { display: none; }
+  .lib-icon-btn { width: 30px; height: 30px; }
   .lib-foot-sep { display: none; }
 }
