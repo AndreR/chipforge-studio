@@ -1640,5 +1640,15 @@
   "SidSubtuneTip": "Cambia sottotraccia del file .sid caricato",
   "ToastSidLoaded": "SID caricato: {0}",
   "SidLoadError": "Impossibile caricare il file .sid (formato PSID/RSID non valido o non supportato).",
-  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} sottotraccia/e · {5}"
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} sottotraccia/e · {5}",
+  "WebPlayerLibOptinDesc": "Risolve il mirror ufficiale HVSC tramite hvsc.de/api/v2/version (al massimo una volta al giorno), scarica DOCUMENTS/Songlengths.md5 (~5,3\u00a0MB) e lo memorizza nell’IndexedDB del browser. I singoli brani vengono scaricati su richiesta (o letti dalla cartella locale se connessa). ChipForge non ospita file SID.",
+  "WebPlayerLibOptinLegal": "Tutti i brani HVSC restano protetti da copyright dei rispettivi autori e titolari dei diritti — solo per ascolto privato e non commerciale.",
+  "WebPlayerLibHvscUpdateAvailable": "HVSC #{0} disponibile",
+  "WebPlayerHvscFetching": "Recupero brano HVSC…",
+  "WebPlayerHvscInvalidPath": "Percorso ?hvsc= non valido. È previsto un percorso relativo a un file .sid, .psid o .rsid in C64Music.",
+  "WebPlayerHvscApiError": "Impossibile raggiungere l’API HVSC ({0}).",
+  "WebPlayerHvscRedirectBlocked": "Bloccato reindirizzamento imprevisto fuori dal mirror HVSC.",
+  "WebPlayerHvscRefreshTip": "Aggiorna Songlengths.md5 dal mirror ufficiale HVSC",
+  "WebPlayerHvscIndexDownloading": "Download dell’indice dal mirror HVSC…",
+  "WebPlayerHvscCheckingUpdate": "Controllo versione HVSC…"
 }

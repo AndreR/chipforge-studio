@@ -846,9 +846,6 @@ kbd {
   background: var(--bg-rail);
   border-bottom: 1px solid var(--line-subtle);
 }
-.lib-tabs[data-cols="3"] {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
 .lib-tab {
   display: flex;
   align-items: center;

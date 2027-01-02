@@ -1640,5 +1640,15 @@
   "SidSubtuneTip": "Vaihda ladatun .sid-tiedoston alikappaletta",
   "ToastSidLoaded": "SID ladattu: {0}",
   "SidLoadError": ".sid-tiedoston lataus epäonnistui (virheellinen tai tukematon PSID/RSID-muoto).",
-  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} alikappale(tta) · {5}"
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} alikappale(tta) · {5}",
+  "WebPlayerLibOptinDesc": "Hakee virallisen HVSC-peilin osoitteesta hvsc.de/api/v2/version (enintään kerran päivässä), lataa tiedoston DOCUMENTS/Songlengths.md5 (~5,3\u00a0Mt) ja tallentaa sen selaimen IndexedDB-tietokantaan. Yksittäiset kappaleet ladataan tarpeen mukaan (tai luetaan paikallisesta kansiosta). ChipForge ei isännöi SID-tiedostoja.",
+  "WebPlayerLibOptinLegal": "Kaikki HVSC-kappaleet ovat tekijöidensä ja oikeudenhaltijoidensa tekijänoikeuden alaisia — vain yksityiseen, ei-kaupalliseen kuunteluun.",
+  "WebPlayerLibHvscUpdateAvailable": "HVSC #{0} saatavilla",
+  "WebPlayerHvscFetching": "Ladataan HVSC-kappaletta…",
+  "WebPlayerHvscInvalidPath": "Virheellinen ?hvsc=-polku. Odotettiin suhteellista polkua C64Music-kansion .sid-, .psid- tai .rsid-tiedostoon.",
+  "WebPlayerHvscApiError": "HVSC-rajapintaan ei saatu yhteyttä ({0}).",
+  "WebPlayerHvscRedirectBlocked": "Odottamaton uudelleenohjaus HVSC-peilin ulkopuolelle estettiin.",
+  "WebPlayerHvscRefreshTip": "Päivitä Songlengths.md5 viralliselta HVSC-peililtä",
+  "WebPlayerHvscIndexDownloading": "Ladataan hakemistoa HVSC-peililtä…",
+  "WebPlayerHvscCheckingUpdate": "Tarkistetaan HVSC-versiota…"
 }
