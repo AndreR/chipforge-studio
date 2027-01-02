@@ -1640,5 +1640,15 @@
   "SidSubtuneTip": "Schakel tussen subtunes van het geladen .sid-bestand",
   "ToastSidLoaded": "SID geladen: {0}",
   "SidLoadError": "Kan het .sid-bestand niet laden (ongeldig of niet-ondersteund PSID/RSID-formaat).",
-  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} subtune(s) · {5}"
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} subtune(s) · {5}",
+  "WebPlayerLibOptinDesc": "Haalt de officiële HVSC-mirror op via hvsc.de/api/v2/version (maximaal één keer per dag), laadt DOCUMENTS/Songlengths.md5 (~5,3\u00a0MB) en slaat die op in de IndexedDB van je browser. Losse tunes worden op verzoek opgehaald (of uit je lokale map gelezen). ChipForge host geen SID-bestanden.",
+  "WebPlayerLibOptinLegal": "Alle HVSC-tunes blijven auteursrechtelijk beschermd door hun respectieve makers en rechthebbenden — alleen voor privé, niet-commercieel luisteren.",
+  "WebPlayerLibHvscUpdateAvailable": "HVSC #{0} beschikbaar",
+  "WebPlayerHvscFetching": "HVSC-nummer ophalen…",
+  "WebPlayerHvscInvalidPath": "Ongeldig ?hvsc=-pad. Verwacht wordt een relatief pad naar een .sid-, .psid- of .rsid-bestand in C64Music.",
+  "WebPlayerHvscApiError": "Kan de HVSC-API niet bereiken ({0}).",
+  "WebPlayerHvscRedirectBlocked": "Onverwachte omleiding buiten de HVSC-mirror geblokkeerd.",
+  "WebPlayerHvscRefreshTip": "Songlengths.md5 vernieuwen via de officiële HVSC-mirror",
+  "WebPlayerHvscIndexDownloading": "Index downloaden van HVSC-mirror…",
+  "WebPlayerHvscCheckingUpdate": "HVSC-versie controleren…"
 }

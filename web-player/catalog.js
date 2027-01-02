@@ -12,12 +12,9 @@ const META_CLEANUP_KEY = "cleanup_old_lib_db";
 const LEGACY_LIB_DB_NAME = "cf_library_db";
 const HANDLE_KEY_LOCAL_DIR = "localDir";
 const PLAYLIST_FAVORITES_ID = "favorites";
-const HVSC_SONGLENGTHS_URL = "https://www.hvsc.c64.org/download/C64Music/DOCUMENTS/Songlengths.md5";
-const HVSC_DISCLAIMER_URL = "https://www.hvsc.c64.org/download/C64Music/DOCUMENTS/Disclaimer.txt";
 const LRU_MAX_ENTRIES = 64;
 const LRU_MAX_BYTES = 2 * 1024 * 1024;
 const MAX_PAGE_TRACKS = 250;
-const HVSC_ONLINE_FLAG_KEY = "cf_enable_hvsc_online";
 const SEARCH_HISTORY_KEY = "cf_library_search_history_v1";
 const SEARCH_HISTORY_MAX_STORED = 30;
 const SEARCH_HISTORY_TOP_SHOW = 6;
@@ -276,7 +273,10 @@ export function createLibraryController(deps) {
     maxSongBytes = 2 * 1024 * 1024,
     fetchTimeoutMs = 15000,
     normalizeHvscPath,
-    isAllowedHvscUrl,
+    resolveHvscApi,
+    readCachedHvscApiInfo,
+    isAllowedHvscMirrorUrl,
+    t = (_k, fb) => fb,
     readResponseWithLimit,
     onSonglengthsParsed,
     onHvscIndexCleared,
@@ -331,33 +331,8 @@ export function createLibraryController(deps) {
     disclaimerLink: document.getElementById("lib-disclaimer-link")
   };
 
-  if (dom.disclaimerLink) dom.disclaimerLink.href = HVSC_DISCLAIMER_URL;
-
   const mobileMq = window.matchMedia ? window.matchMedia("(max-width: 720px)") : null;
   const isMobileLayout = () => Boolean(mobileMq?.matches);
-
-  function readHvscOnlineFlag() {
-    try {
-      const p = new URLSearchParams(location.search).get("hvsc-online");
-      if (p === "1" || p === "true") {
-        localStorage.setItem(HVSC_ONLINE_FLAG_KEY, "1");
-        return true;
-      }
-      if (p === "0" || p === "false") {
-        localStorage.removeItem(HVSC_ONLINE_FLAG_KEY);
-        return false;
-      }
-      return localStorage.getItem(HVSC_ONLINE_FLAG_KEY) === "1";
-    } catch {
-      return false;
-    }
-  }
-
-  const hvscOnlineEnabled = readHvscOnlineFlag();
-  const hvscTabBtn = dom.tabs.find((b) => b.dataset.libTab === "hvsc");
-  const tabsNav = hvscTabBtn ? hvscTabBtn.parentElement : null;
-  if (hvscTabBtn) hvscTabBtn.hidden = !hvscOnlineEnabled;
-  if (tabsNav) tabsNav.dataset.cols = hvscOnlineEnabled ? "4" : "3";
 
   const state = {
     db: null,
@@ -397,7 +372,9 @@ export function createLibraryController(deps) {
     localFastPath: false,
     // Online HVSC state
     hvscEntries: [],
-    hvscMeta: null, // { fetchedAt, etag, lastModified, entryCount, source }
+    hvscMeta: null, // { fetchedAt, etag, lastModified, entryCount, source, version }
+    hvscLatestVersion: 0,
+    hvscUpdateChecked: false,
     // Playlists state
     playlists: [
       { id: PLAYLIST_FAVORITES_ID, name: "Favorites", isDefault: true, items: [], createdAt: 0, updatedAt: 0 }
@@ -659,7 +636,19 @@ export function createLibraryController(deps) {
       const dt = state.hvscMeta.fetchedAt
         ? new Date(state.hvscMeta.fetchedAt).toLocaleDateString()
         : "";
-      dom.hvscStatus.textContent = `${state.hvscEntries.length.toLocaleString()} HVSC${dt ? ` · ${dt}` : ""}`;
+      const ver = state.hvscMeta.version > 0 ? ` #${state.hvscMeta.version}` : "";
+      const hasUpdate = state.hvscLatestVersion > 0 && state.hvscLatestVersion > (state.hvscMeta.version || 0);
+      const updSuffix = hasUpdate
+        ? ` · ${t("hvscUpdateAvailable", "HVSC #{0} available").replace("{0}", String(state.hvscLatestVersion))}`
+        : "";
+      dom.hvscStatus.textContent = `${state.hvscEntries.length.toLocaleString()} HVSC${ver}${dt ? ` · ${dt}` : ""}${updSuffix}`;
+      if (dom.btnHvscRefresh) {
+        dom.btnHvscRefresh.classList.toggle("btn-amber", hasUpdate);
+        dom.btnHvscRefresh.classList.toggle("btn-ghost", !hasUpdate);
+      }
+    } else if (dom.btnHvscRefresh) {
+      dom.btnHvscRefresh.classList.remove("btn-amber");
+      dom.btnHvscRefresh.classList.add("btn-ghost");
     }
 
     const hasLocalData = state.localEntries.length > 0 && !state.localNeedsReconnect;
@@ -1342,21 +1331,27 @@ export function createLibraryController(deps) {
   async function readOnlineHvscBytes(relPath) {
     const normalized = normalizeHvscPath ? normalizeHvscPath(relPath) : null;
     if (!normalized) {
-      throw new Error("Invalid HVSC path.");
+      throw new Error(t("hvscInvalidPath", "Invalid ?hvsc= path. Expected a relative path to a .sid, .psid, or .rsid file in C64Music."));
     }
     const cached = await idbGet(state.db, STORE_LRU, normalized.relPath);
     if (cached?.bytes instanceof ArrayBuffer && cached.bytes.byteLength > 0) {
       idbPut(state.db, STORE_LRU, normalized.relPath, { bytes: cached.bytes, ts: Date.now() });
-      return { buf: cached.bytes.slice(0), url: normalized.url, relPath: normalized.relPath, fromCache: true };
+      return { buf: cached.bytes.slice(0), url: "", relPath: normalized.relPath, fromCache: true };
     }
+    if (typeof resolveHvscApi !== "function") {
+      throw new Error(t("hvscApiError", "Could not reach the HVSC API ({0}).").replace("{0}", "unavailable"));
+    }
+    const mirror = await resolveHvscApi();
+    updateDisclaimerLink(mirror);
+    const fileUrl = `${mirror.baseUrl}${normalized.encodedPath}`;
     const fetchOpts = { referrerPolicy: "no-referrer" };
     if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
       fetchOpts.signal = AbortSignal.timeout(fetchTimeoutMs);
     }
-    const resp = await fetch(normalized.url, fetchOpts);
+    const resp = await fetch(fileUrl, fetchOpts);
     if (!resp.ok) throw new Error(`Could not fetch HVSC song (${resp.status})`);
-    if (resp.url && typeof isAllowedHvscUrl === "function" && !isAllowedHvscUrl(resp.url)) {
-      throw new Error("Blocked unexpected redirect outside hvsc.c64.org.");
+    if (resp.url && typeof isAllowedHvscMirrorUrl === "function" && !isAllowedHvscMirrorUrl(resp.url, mirror)) {
+      throw new Error(t("hvscRedirectBlocked", "Blocked unexpected redirect outside the HVSC mirror."));
     }
     const buf = await readResponseWithLimit(resp, maxSongBytes);
     if (buf.byteLength <= LRU_MAX_BYTES / 2) {
@@ -1364,7 +1359,28 @@ export function createLibraryController(deps) {
         pruneLruCache(state.db)
       );
     }
-    return { buf, url: normalized.url, relPath: normalized.relPath, fromCache: false };
+    return { buf, url: fileUrl, relPath: normalized.relPath, fromCache: false };
+  }
+
+  function updateDisclaimerLink(mirror) {
+    if (!dom.disclaimerLink || typeof mirror?.baseUrl !== "string") return;
+    try {
+      const u = new URL(`${mirror.baseUrl}DOCUMENTS/Disclaimer.txt`);
+      if (u.protocol === "https:") dom.disclaimerLink.href = u.href;
+    } catch { /* ignore */ }
+  }
+
+  async function maybeCheckHvscUpdate() {
+    if (state.hvscUpdateChecked || typeof resolveHvscApi !== "function" || !state.hvscEntries.length) return;
+    state.hvscUpdateChecked = true;
+    try {
+      const info = await resolveHvscApi();
+      updateDisclaimerLink(info);
+      if (info?.version > 0) {
+        state.hvscLatestVersion = info.version;
+        if (state.activeTab === "hvsc") updateHeaderBars();
+      }
+    } catch { /* silent background check only when user opened HVSC tab */ }
   }
 
   async function handlePlayEntry(entry) {
@@ -1611,16 +1627,25 @@ export function createLibraryController(deps) {
   async function loadOnlineHvscIndex(forceRefresh = false) {
     if (state.busy) return;
     setBusy(true, forceRefresh ? "Refreshing HVSC index…" : "Downloading Songlengths.md5 (~5.3 MB)…");
-    if (dom.optinMeta) dom.optinMeta.textContent = "Downloading index from www.hvsc.c64.org…";
+    if (dom.optinMeta) dom.optinMeta.textContent = t("hvscCheckingUpdate", "Checking HVSC version…");
     try {
+      if (typeof resolveHvscApi !== "function") {
+        throw new Error(t("hvscApiError", "Could not reach the HVSC API ({0}).").replace("{0}", "unavailable"));
+      }
+      const mirror = await resolveHvscApi();
+      updateDisclaimerLink(mirror);
+      state.hvscLatestVersion = mirror.version;
+      state.hvscUpdateChecked = true;
+      if (dom.optinMeta) dom.optinMeta.textContent = t("hvscIndexDownloading", "Downloading index from HVSC mirror…");
+      const songlengthsUrl = `${mirror.baseUrl}DOCUMENTS/Songlengths.md5`;
       const fetchOpts = { referrerPolicy: "no-referrer" };
       if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
         fetchOpts.signal = AbortSignal.timeout(30000);
       }
-      const resp = await fetch(HVSC_SONGLENGTHS_URL, fetchOpts);
+      const resp = await fetch(songlengthsUrl, fetchOpts);
       if (!resp.ok) throw new Error(`Could not fetch Songlengths.md5 (${resp.status})`);
-      if (resp.url && typeof isAllowedHvscUrl === "function" && !isAllowedHvscUrl(resp.url)) {
-        throw new Error("Blocked unexpected redirect outside hvsc.c64.org.");
+      if (resp.url && typeof isAllowedHvscMirrorUrl === "function" && !isAllowedHvscMirrorUrl(resp.url, mirror)) {
+        throw new Error(t("hvscRedirectBlocked", "Blocked unexpected redirect outside the HVSC mirror."));
       }
       const buf = await readResponseWithLimit(resp, maxMd5Bytes);
       const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
@@ -1631,7 +1656,8 @@ export function createLibraryController(deps) {
         etag: resp.headers.get("etag") || "",
         lastModified: resp.headers.get("last-modified") || "",
         entryCount: parsed.entries.length,
-        source: "online"
+        source: "online",
+        version: mirror.version || 0
       };
       state.hvscEntries = parsed.entries;
       state.hvscMeta = meta;
@@ -1644,7 +1670,8 @@ export function createLibraryController(deps) {
       onSonglengthsParsed?.(parsed.md5Map);
       if (dom.optinMeta) dom.optinMeta.textContent = "";
       if (savedOk || !state.db) {
-        onStatus?.("ok", `Loaded HVSC index (${parsed.entries.length.toLocaleString()} SIDs)`);
+        const verTag = meta.version > 0 ? ` #${meta.version}` : "";
+        onStatus?.("ok", `Loaded HVSC${verTag} index (${parsed.entries.length.toLocaleString()} SIDs)`);
       }
       trackOnce?.("/player/event/library_hvsc_loaded");
     } catch (e) {
@@ -1674,12 +1701,12 @@ export function createLibraryController(deps) {
 
   function switchTab(tab) {
     if (tab !== "builtin" && tab !== "local" && tab !== "hvsc" && tab !== "playlists") return;
-    if (tab === "hvsc" && !hvscOnlineEnabled) return;
     state.activeTab = tab;
     state.dirPrefix = "";
     state.trackLimit = MAX_PAGE_TRACKS;
     updateHeaderBars();
     applyFilters();
+    if (tab === "hvsc") maybeCheckHvscUpdate();
   }
 
   function open(preferredTab = null) {
@@ -1692,6 +1719,7 @@ export function createLibraryController(deps) {
     updateBadges();
     updateHeaderBars();
     applyFilters();
+    if (state.activeTab === "hvsc") maybeCheckHvscUpdate();
     trackOnce?.("/player/event/library_opened");
     setTimeout(() => dom.search?.focus(), 0);
   }
@@ -1728,8 +1756,19 @@ export function createLibraryController(deps) {
       }
     }
 
-    // Restore cached online HVSC index only when the HVSC Online tab is enabled.
-    const hvscMeta = hvscOnlineEnabled ? await idbGet(state.db, STORE_META, META_HVSC_KEY) : null;
+    // Restore cached HVSC API mirror URL for the Disclaimer link without contacting the network.
+    if (typeof readCachedHvscApiInfo === "function") {
+      try {
+        const cachedApi = await readCachedHvscApiInfo();
+        if (cachedApi) {
+          updateDisclaimerLink(cachedApi);
+          if (cachedApi.version > 0) state.hvscLatestVersion = cachedApi.version;
+        }
+      } catch { /* ignore */ }
+    }
+
+    // Restore cached online HVSC index (no network call on page load).
+    const hvscMeta = await idbGet(state.db, STORE_META, META_HVSC_KEY);
     if (hvscMeta?.source === "online") {
       const rawMd5 = await idbGet(state.db, STORE_ENTRIES, HVSC_ONLINE_MD5_KEY);
       if (typeof rawMd5 === "string" && rawMd5.length) {
@@ -1741,7 +1780,8 @@ export function createLibraryController(deps) {
             etag: hvscMeta.etag || "",
             lastModified: hvscMeta.lastModified || "",
             entryCount: parsed.entries.length,
-            source: "online"
+            source: "online",
+            version: Number(hvscMeta.version) || 0
           };
           onSonglengthsParsed?.(parsed.md5Map);
         } catch { /* ignore corrupt cache */ }
@@ -1896,6 +1936,7 @@ export function createLibraryController(deps) {
     close,
     isOpen,
     switchTab,
+    refreshLabels: () => updateHeaderBars(),
     tryResolveLocalHvsc,
     readLocalEntryFile,
     readOnlineHvscBytes,

@@ -15,18 +15,197 @@ const MAX_MD5_BYTES = 16 * 1024 * 1024;
 const MAX_ZIP_TOTAL_EXTRACTED = 64 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 512;
 const REMOTE_FETCH_TIMEOUT_MS = 15000;
-const HVSC_ORIGIN = "https://www.hvsc.c64.org";
-const HVSC_ALLOWED_ORIGINS = new Set(["https://www.hvsc.c64.org", "https://hvsc.c64.org"]);
-const HVSC_PATH_PREFIX = "/download/C64Music/";
-const HVSC_BASE_URL = `${HVSC_ORIGIN}${HVSC_PATH_PREFIX}`;
+const HVSC_API_VERSION_URL = "https://hvsc.de/api/v2/version";
+const HVSC_API_ALLOWED_ORIGINS = new Set(["https://hvsc.de", "https://www.hvsc.de"]);
+const HVSC_API_PATH = "/api/v2/version";
+const HVSC_API_CACHE_KEY = "hvsc_api_v2";
+const HVSC_API_FAIL_KEY = "hvsc_api_v2_fail";
+const HVSC_API_TTL_MS = 24 * 60 * 60 * 1000;
+const HVSC_API_FAIL_COOLDOWN_MS = 10 * 60 * 1000;
+const HVSC_API_MAX_BYTES = 16 * 1024;
+const HVSC_API_TIMEOUT_MS = 10000;
 
-function isAllowedHvscUrl(rawUrl) {
+let hvscApiMemoryCache = null; // { version, origin, baseUrl, pathPrefix, checkedAt }
+let hvscApiInflight = null;
+let hvscApiLastFailAt = 0;
+let hvscApiLastFailErr = "";
+
+function isDisallowedHvscHost(hostname) {
+  const h = hostname.toLowerCase().replace(/\.+$/, "");
+  if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true;
+  if (h.startsWith("[") || h.includes(":")) return true; // IPv6 literal
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true; // IPv4 literal
+  return false;
+}
+
+function validateHvscUnpackedUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f\\]/.test(trimmed)) return null;
+  try {
+    const schemeEnd = trimmed.indexOf("://");
+    if (schemeEnd < 0) return null;
+    const rawPathStart = trimmed.indexOf("/", schemeEnd + 3);
+    if (rawPathStart >= 0) {
+      const rawPath = trimmed.slice(rawPathStart);
+      if (rawPath.split("/").some((s) => {
+        const lower = s.toLowerCase();
+        return s === "." || s === ".." || lower.includes("%2e") || lower.includes("%2f") || lower.includes("%5c");
+      })) return null;
+    }
+    const u = new URL(trimmed);
+    if (u.protocol !== "https:") return null;
+    if (u.port !== "" || isDisallowedHvscHost(u.hostname)) return null;
+    if (u.username || u.password || u.search || u.hash) return null;
+    if (!u.pathname.endsWith("/")) u.pathname += "/";
+    if (u.pathname.length <= 1) return null; // require a non-root path prefix
+    if (u.pathname.split("/").some((s) => s === "." || s === "..")) return null;
+    return { origin: u.origin, baseUrl: u.href, pathPrefix: u.pathname };
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedHvscMirrorUrl(rawUrl, mirror) {
+  if (!mirror || typeof rawUrl !== "string") return false;
   try {
     const u = new URL(rawUrl);
-    return HVSC_ALLOWED_ORIGINS.has(u.origin) && u.pathname.startsWith(HVSC_PATH_PREFIX);
+    return u.protocol === "https:" && u.origin === mirror.origin && u.pathname.startsWith(mirror.pathPrefix);
   } catch {
     return false;
   }
+}
+
+function isAllowedHvscApiUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === "https:" && HVSC_API_ALLOWED_ORIGINS.has(u.origin) && u.pathname === HVSC_API_PATH;
+  } catch {
+    return false;
+  }
+}
+
+async function readHvscApiMetaKey(key) {
+  const db = await openSonglengthsDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const req = db.transaction("meta", "readonly").objectStore("meta").get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeHvscApiMetaKey(key, value) {
+  const db = await openSonglengthsDb();
+  if (!db) return;
+  await new Promise((resolve) => {
+    try {
+      const tx = db.transaction("meta", "readwrite");
+      tx.objectStore("meta").put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function readCachedHvscApiInfo() {
+  if (hvscApiMemoryCache) return hvscApiMemoryCache;
+  const saved = await readHvscApiMetaKey(HVSC_API_CACHE_KEY);
+  if (!saved || typeof saved !== "object") return null;
+  const validated = validateHvscUnpackedUrl(saved.baseUrl);
+  if (!validated || typeof saved.version !== "number" || !Number.isInteger(saved.version) || saved.version <= 0) {
+    return null;
+  }
+  const now = Date.now();
+  const checkedAt =
+    typeof saved.checkedAt === "number" && Number.isFinite(saved.checkedAt) && saved.checkedAt > 0 && saved.checkedAt <= now + HVSC_API_TTL_MS
+      ? saved.checkedAt
+      : 0;
+  hvscApiMemoryCache = { version: saved.version, ...validated, checkedAt };
+  return hvscApiMemoryCache;
+}
+
+async function writeCachedHvscApiInfo(info) {
+  hvscApiMemoryCache = info;
+  await writeHvscApiMetaKey(HVSC_API_CACHE_KEY, {
+    version: info.version,
+    baseUrl: info.baseUrl,
+    checkedAt: info.checkedAt
+  });
+}
+
+/**
+ * Resolves the official HVSC v2 API (https://hvsc.de/api/v2/version), cached for 24h in IndexedDB
+ * so the API is contacted at most once per day. Never called automatically on page load.
+ */
+function resolveHvscApi() {
+  if (hvscApiInflight) return hvscApiInflight;
+
+  hvscApiInflight = (async () => {
+    try {
+      const cached = await readCachedHvscApiInfo();
+      const now = Date.now();
+      const fresh = Boolean(cached && cached.checkedAt > 0 && now - cached.checkedAt < HVSC_API_TTL_MS);
+      if (fresh) return cached;
+
+      if (!hvscApiLastFailAt) {
+        const savedFail = await readHvscApiMetaKey(HVSC_API_FAIL_KEY);
+        if (savedFail && typeof savedFail.ts === "number" && Number.isFinite(savedFail.ts) && savedFail.ts > 0 && savedFail.ts <= now + HVSC_API_FAIL_COOLDOWN_MS) {
+          hvscApiLastFailAt = savedFail.ts;
+          hvscApiLastFailErr = typeof savedFail.err === "string" ? savedFail.err : "";
+        }
+      }
+      if (hvscApiLastFailAt > 0 && now - hvscApiLastFailAt < HVSC_API_FAIL_COOLDOWN_MS) {
+        if (cached) return cached;
+        throw new Error(hvscApiLastFailErr || t("hvscApiError", "Could not reach the HVSC API ({0}).").replace("{0}", "cooldown"));
+      }
+
+      try {
+        const fetchOpts = { referrerPolicy: "no-referrer" };
+        if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
+          fetchOpts.signal = AbortSignal.timeout(HVSC_API_TIMEOUT_MS);
+        }
+        const resp = await fetch(HVSC_API_VERSION_URL, fetchOpts);
+        if (!resp.ok) {
+          throw new Error(t("hvscApiError", "Could not reach the HVSC API ({0}).").replace("{0}", String(resp.status)));
+        }
+        if (resp.url && !isAllowedHvscApiUrl(resp.url)) {
+          throw new Error(t("hvscRedirectBlocked", "Blocked unexpected redirect outside the HVSC mirror."));
+        }
+        const buf = await readResponseWithLimit(resp, HVSC_API_MAX_BYTES);
+        const data = JSON.parse(new TextDecoder("utf-8", { fatal: false }).decode(buf));
+        const version = data?.version;
+        const mirror = validateHvscUnpackedUrl(data?.unpackedUrl);
+        if (typeof version !== "number" || !Number.isInteger(version) || version <= 0 || !mirror) {
+          throw new Error(t("hvscApiError", "Could not reach the HVSC API ({0}).").replace("{0}", "invalid payload"));
+        }
+        hvscApiLastFailAt = 0;
+        hvscApiLastFailErr = "";
+        const info = { version, ...mirror, checkedAt: Date.now() };
+        await writeCachedHvscApiInfo(info);
+        await writeHvscApiMetaKey(HVSC_API_FAIL_KEY, { ts: 0, err: "" });
+        return info;
+      } catch (err) {
+        const msg = err?.message || String(err);
+        hvscApiLastFailAt = Date.now();
+        hvscApiLastFailErr = msg;
+        await writeHvscApiMetaKey(HVSC_API_FAIL_KEY, { ts: hvscApiLastFailAt, err: msg });
+        if (cached) return cached;
+        throw err;
+      }
+    } finally {
+      hvscApiInflight = null;
+    }
+  })();
+
+  return hvscApiInflight;
 }
 const PAL_CLOCK_HZ = 985248;
 const NTSC_CLOCK_HZ = 1022727;
@@ -576,6 +755,7 @@ function applyI18nDom() {
     el.selMs.title = t("sidSpeedAutoTip", "Timing comes from C64 6510 CIA/VIC code");
   }
   applyNormGain();
+  library?.refreshLabels?.();
 }
 async function loadLanguage(lang, persist = false) {
   const safe = SUPPORTED_LANGS.includes(lang) ? lang : "en";
@@ -3601,6 +3781,8 @@ async function loadDemo(autoPlay = true, demoId = "piano") {
   await playPlaylistIndex(idx, autoPlay, nextPlaylist);
 }
 
+// Note: URLSearchParams decodes unencoded '+' as space per application/x-www-form-urlencoded;
+// links generated by shareCurrentSong() encode '+' as '%2B' and round-trip cleanly.
 function normalizeHvscPath(raw) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -3614,14 +3796,7 @@ function normalizeHvscPath(raw) {
   if (segments.some((s) => !s || s === "." || s === "..")) return null;
   if (!/\.(sid|psid|rsid)$/i.test(segments[segments.length - 1])) return null;
   const encodedPath = segments.map((s) => encodeURIComponent(s)).join("/");
-  const url = `${HVSC_BASE_URL}${encodedPath}`;
-  try {
-    const parsed = new URL(url);
-    if (parsed.origin !== HVSC_ORIGIN || !parsed.pathname.startsWith(HVSC_PATH_PREFIX)) return null;
-    return { relPath: segments.join("/"), encodedPath, url: parsed.href };
-  } catch {
-    return null;
-  }
+  return { relPath: segments.join("/"), encodedPath };
 }
 
 async function loadRemoteUrl(rawUrl, autoPlay = true, opts = {}) {
@@ -3632,8 +3807,8 @@ async function loadRemoteUrl(rawUrl, autoPlay = true, opts = {}) {
       showError("Only HTTPS or same-origin HTTP song URLs are allowed.");
       return;
     }
-    const isAllowlistedHvsc =
-      parsed.origin === HVSC_ORIGIN && parsed.pathname.startsWith(HVSC_PATH_PREFIX);
+    const hvscMirror = opts.hvscMirror || null;
+    const isAllowlistedHvsc = Boolean(hvscMirror && isAllowedHvscMirrorUrl(parsed.href, hvscMirror));
     const skipConfirm = opts.confirmExternal === false && isAllowlistedHvsc;
     if (parsed.origin !== location.origin && !skipConfirm) {
       const ok = window.confirm(`Load external song file from ${parsed.hostname}?\n\n${parsed.href}`);
@@ -3643,15 +3818,15 @@ async function loadRemoteUrl(rawUrl, autoPlay = true, opts = {}) {
       }
     }
     await ensureAudioReady();
-    setStatus("busy", isAllowlistedHvsc ? "Fetching HVSC song…" : "Fetching remote song…");
+    setStatus("busy", isAllowlistedHvsc ? t("hvscFetching", "Fetching HVSC song…") : "Fetching remote song…");
     const fetchOpts = { referrerPolicy: "no-referrer" };
     if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
       fetchOpts.signal = AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS);
     }
     const resp = await fetch(parsed.href, fetchOpts);
     if (!resp.ok) throw new Error(`Could not fetch song (${resp.status})`);
-    if (isAllowlistedHvsc && resp.url && !isAllowedHvscUrl(resp.url)) {
-      throw new Error("Blocked unexpected redirect outside hvsc.c64.org.");
+    if (isAllowlistedHvsc && resp.url && !isAllowedHvscMirrorUrl(resp.url, hvscMirror)) {
+      throw new Error(t("hvscRedirectBlocked", "Blocked unexpected redirect outside the HVSC mirror."));
     }
     const buf = await readResponseWithLimit(resp, MAX_SNG_BYTES);
     const hvscPath = isAllowlistedHvsc && opts.hvscPath ? opts.hvscPath : null;
@@ -4066,7 +4241,7 @@ async function copyShareText(text) {
 async function playHvscByPath(rawPath, autoPlay = true, playlistOpts = {}) {
   const normalized = normalizeHvscPath(rawPath);
   if (!normalized) {
-    showError("Invalid ?hvsc= path. Expected a relative path to a .sid, .psid, or .rsid file in C64Music.");
+    showError(t("hvscInvalidPath", "Invalid ?hvsc= path. Expected a relative path to a .sid, .psid, or .rsid file in C64Music."));
     return;
   }
   const nextList = playlistOpts.playlist ?? [];
@@ -4092,7 +4267,7 @@ async function playHvscByPath(rawPath, autoPlay = true, playlistOpts = {}) {
     }
     try {
       await ensureAudioReady();
-      setStatus("busy", "Loading HVSC song…");
+      setStatus("busy", t("hvscFetching", "Fetching HVSC song…"));
       const res = await library.readOnlineHvscBytes(normalized.relPath);
       if (res.fromCache) setStatus("busy", "Loading cached HVSC song…");
       await loadSngBuffer(res.buf, autoPlay, false, {
@@ -4108,7 +4283,16 @@ async function playHvscByPath(rawPath, autoPlay = true, playlistOpts = {}) {
     }
   }
 
-  await loadRemoteUrl(normalized.url, autoPlay, { confirmExternal: false, hvscPath: normalized.relPath });
+  try {
+    const mirror = await resolveHvscApi();
+    await loadRemoteUrl(`${mirror.baseUrl}${normalized.encodedPath}`, autoPlay, {
+      confirmExternal: false,
+      hvscPath: normalized.relPath,
+      hvscMirror: mirror
+    });
+  } catch (e) {
+    showError(String(e));
+  }
 }
 
 function catalogEntryToPlaylistItem(entry) {
@@ -4135,7 +4319,10 @@ library = createLibraryController({
   maxSongBytes: MAX_SNG_BYTES,
   fetchTimeoutMs: REMOTE_FETCH_TIMEOUT_MS,
   normalizeHvscPath,
-  isAllowedHvscUrl,
+  resolveHvscApi,
+  readCachedHvscApiInfo,
+  isAllowedHvscMirrorUrl,
+  t,
   readResponseWithLimit,
   onSonglengthsParsed: (md5Map) => {
     for (const [md5, times] of md5Map) {

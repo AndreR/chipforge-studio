@@ -95,6 +95,16 @@ KEY_MAP = {
     "libNewPlaylist": "WebPlayerLibNewPlaylist",
     "libRename": "WebPlayerLibRename",
     "libLegalShort": "WebPlayerLibLegalShort",
+    "hvscOptinDesc": "WebPlayerLibOptinDesc",
+    "hvscOptinLegal": "WebPlayerLibOptinLegal",
+    "hvscUpdateAvailable": "WebPlayerLibHvscUpdateAvailable",
+    "hvscFetching": "WebPlayerHvscFetching",
+    "hvscInvalidPath": "WebPlayerHvscInvalidPath",
+    "hvscApiError": "WebPlayerHvscApiError",
+    "hvscRedirectBlocked": "WebPlayerHvscRedirectBlocked",
+    "hvscRefreshTip": "WebPlayerHvscRefreshTip",
+    "hvscIndexDownloading": "WebPlayerHvscIndexDownloading",
+    "hvscCheckingUpdate": "WebPlayerHvscCheckingUpdate",
 }
 
 

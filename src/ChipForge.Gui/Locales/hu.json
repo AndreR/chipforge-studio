@@ -1640,5 +1640,15 @@
   "SidSubtuneTip": "A betöltött .sid fájl aldallamának váltása",
   "ToastSidLoaded": "SID betöltve: {0}",
   "SidLoadError": "A .sid fájl betöltése sikertelen (érvénytelen vagy nem támogatott PSID/RSID formátum).",
-  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} aldallam · {5}"
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} aldallam · {5}",
+  "WebPlayerLibOptinDesc": "A hivatalos HVSC-tükröt a hvsc.de/api/v2/version címről oldja fel (legfeljebb naponta egyszer), letölti a DOCUMENTS/Songlengths.md5 fájlt (~5,3\u00a0MB), és eltárolja a böngésző IndexedDB-jében. Az egyes zenék kérésre töltődnek le (vagy a csatlakoztatott helyi mappából). A ChipForge nem tárol SID-fájlokat.",
+  "WebPlayerLibOptinLegal": "Minden HVSC-zene a szerzők és jogtulajdonosok szerzői joga alatt marad — kizárólag magán, nem kereskedelmi hallgatásra.",
+  "WebPlayerLibHvscUpdateAvailable": "HVSC #{0} elérhető",
+  "WebPlayerHvscFetching": "HVSC-zene betöltése…",
+  "WebPlayerHvscInvalidPath": "Érvénytelen ?hvsc= útvonal. A C64Music mappán belüli .sid, .psid vagy .rsid fájlra mutató relatív útvonal várható.",
+  "WebPlayerHvscApiError": "Nem sikerült elérni a HVSC API-t ({0}).",
+  "WebPlayerHvscRedirectBlocked": "A HVSC-tükrön kívüli váratlan átirányítás blokkolva.",
+  "WebPlayerHvscRefreshTip": "Songlengths.md5 frissítése a hivatalos HVSC-tükörről",
+  "WebPlayerHvscIndexDownloading": "Index letöltése a HVSC-tükörről…",
+  "WebPlayerHvscCheckingUpdate": "HVSC-verzió ellenőrzése…"
 }

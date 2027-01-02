@@ -1640,5 +1640,15 @@
   "SidSubtuneTip": "Byt delspår i den laddade .sid-filen",
   "ToastSidLoaded": "SID laddad: {0}",
   "SidLoadError": "Kunde inte ladda .sid-filen (ogiltigt eller ostött PSID/RSID-format).",
-  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} delspår · {5}"
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} delspår · {5}",
+  "WebPlayerLibOptinDesc": "Hämtar den officiella HVSC-spegeln via hvsc.de/api/v2/version (högst en gång per dag), laddar DOCUMENTS/Songlengths.md5 (~5,3\u00a0MB) och cachar den i webbläsarens IndexedDB. Enskilda låtar hämtas vid behov (eller läses från din lokala mapp om ansluten). ChipForge lagrar inga SID-filer.",
+  "WebPlayerLibOptinLegal": "Alla HVSC-låtar omfattas av upphovsrätt från respektive upphovsmän och rättighetsinnehavare — endast för privat, icke-kommersiell lyssning.",
+  "WebPlayerLibHvscUpdateAvailable": "HVSC #{0} tillgänglig",
+  "WebPlayerHvscFetching": "Hämtar HVSC-låt…",
+  "WebPlayerHvscInvalidPath": "Ogiltig ?hvsc=-sökväg. Förväntade en relativ sökväg till en .sid-, .psid- eller .rsid-fil i C64Music.",
+  "WebPlayerHvscApiError": "Kunde inte nå HVSC-API:et ({0}).",
+  "WebPlayerHvscRedirectBlocked": "Blockerade oväntad omdirigering utanför HVSC-spegeln.",
+  "WebPlayerHvscRefreshTip": "Uppdatera Songlengths.md5 från den officiella HVSC-spegeln",
+  "WebPlayerHvscIndexDownloading": "Laddar ner index från HVSC-spegeln…",
+  "WebPlayerHvscCheckingUpdate": "Kontrollerar HVSC-version…"
 }

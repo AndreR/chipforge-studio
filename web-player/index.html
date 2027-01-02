@@ -307,7 +307,7 @@
 
     <div class="lib-source-bar" id="lib-hvsc-bar" hidden>
       <span class="lib-source-name" id="lib-hvsc-status">Cached HVSC index</span>
-      <button class="btn btn-ghost" id="lib-btn-hvsc-refresh" type="button" title="Refresh Songlengths.md5 from www.hvsc.c64.org"><svg class="ico"><use href="#i-refresh"/></svg><span data-i18n="libRefresh">Refresh</span></button>
+      <button class="btn btn-ghost" id="lib-btn-hvsc-refresh" type="button" title="Refresh Songlengths.md5 from the official HVSC mirror" data-i18n-title="hvscRefreshTip"><svg class="ico"><use href="#i-refresh"/></svg><span data-i18n="libRefresh">Refresh</span></button>
       <button class="btn btn-ghost" id="lib-btn-hvsc-clear" type="button" title="Delete cached online index" data-i18n="libClear">Clear</button>
     </div>
 
@@ -326,8 +326,8 @@
 
     <section class="lib-optin" id="lib-optin" hidden>
       <h3 data-i18n="libOptinTitle">Browse HVSC Online (Opt-in)</h3>
-      <p>Loads the path index <code>DOCUMENTS/Songlengths.md5</code> (~5.3&nbsp;MB) directly from <a href="https://hvsc.c64.org" target="_blank" rel="noopener noreferrer">hvsc.c64.org</a> and caches it in your browser’s IndexedDB. Individual tunes are fetched on demand (or served from your local folder if connected). ChipForge hosts no SID files.</p>
-      <p class="lib-optin-legal">All HVSC tunes remain copyrighted by their respective authors and rights holders — private, non-commercial listening only. See <a id="lib-disclaimer-link" href="https://www.hvsc.c64.org/download/C64Music/DOCUMENTS/Disclaimer.txt" target="_blank" rel="noopener noreferrer">HVSC Disclaimer.txt</a>.</p>
+      <p><span data-i18n="hvscOptinDesc">Resolves the official HVSC mirror via hvsc.de/api/v2/version (at most once a day), loads DOCUMENTS/Songlengths.md5 (~5.3&nbsp;MB), and caches it in your browser’s IndexedDB. Individual tunes are fetched on demand (or served from your local folder if connected). ChipForge hosts no SID files.</span> (<a href="https://hvsc.c64.org" target="_blank" rel="noopener noreferrer">hvsc.c64.org</a>)</p>
+      <p class="lib-optin-legal"><span data-i18n="hvscOptinLegal">All HVSC tunes remain copyrighted by their respective authors and rights holders — private, non-commercial listening only.</span> <a id="lib-disclaimer-link" href="https://www.hvsc.c64.org/" target="_blank" rel="noopener noreferrer">HVSC Disclaimer.txt</a></p>
       <button class="btn btn-amber btn-lg" id="lib-btn-load-hvsc" type="button" data-i18n="libLoadHvsc">Load HVSC index (~5.3&nbsp;MB)</button>
       <p class="lib-optin-meta" id="lib-optin-meta"></p>
     </section>
