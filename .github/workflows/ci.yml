@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed }}
+      web_player_changed: ${{ steps.filter.outputs.web_player_changed }}
+      locales_changed: ${{ steps.filter.outputs.locales_changed }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
@@ -26,6 +28,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            echo "web_player_changed=true" >> "$GITHUB_OUTPUT"
+            echo "locales_changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -33,40 +37,125 @@ jobs:
           if ! git fetch --no-tags origin "$base_ref"; then
             echo "Failed to fetch origin/$base_ref; running full CI matrix as safety fallback."
             echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            echo "web_player_changed=true" >> "$GITHUB_OUTPUT"
+            echo "locales_changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if ! files=$(git diff --name-only "origin/${base_ref}...HEAD"); then
             echo "Failed to compute diff against origin/$base_ref; running full CI matrix as safety fallback."
             echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            echo "web_player_changed=true" >> "$GITHUB_OUTPUT"
+            echo "locales_changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if [ -z "$files" ]; then
             echo "Empty diff detected; running full CI matrix as safety fallback."
             echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            echo "web_player_changed=true" >> "$GITHUB_OUTPUT"
+            echo "locales_changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           code_changed=false
+          web_player_changed=false
+          locales_changed=false
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
               *.md|docs/*|.agents/*|.github/ISSUE_TEMPLATE/*|.github/release.yml|LICENSE)
                 ;;
+              web-player/*|scripts/build_web_player_locales.py)
+                echo "Web player file changed: $f"
+                web_player_changed=true
+                ;;
+              src/ChipForge.Gui/Locales/*.json)
+                echo "Locale file changed: $f"
+                web_player_changed=true
+                locales_changed=true
+                ;;
               *)
                 echo "Code-relevant file changed: $f"
                 code_changed=true
-                break
                 ;;
             esac
           done <<< "$files"
 
           echo "code_changed=${code_changed}" >> "$GITHUB_OUTPUT"
+          echo "web_player_changed=${web_player_changed}" >> "$GITHUB_OUTPUT"
+          echo "locales_changed=${locales_changed}" >> "$GITHUB_OUTPUT"
+
+  web-player-check:
+    needs: changes
+    if: needs.changes.outputs.web_player_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check Web Player JS syntax
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for f in web-player/*.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+
+      - name: Validate Web Player & Locale JSON parity
+        shell: bash
+        run: |
+          python3 scripts/build_web_player_locales.py
+          python3 - <<'PY'
+          import json, pathlib, re, sys
+
+          loc_dir = pathlib.Path("src/ChipForge.Gui/Locales")
+          files = sorted(loc_dir.glob("*.json"))
+          assert files, "No locale JSON files found"
+          ph_re = re.compile(r"\{(\d+)(?::[^}]*)?\}")
+
+          def load_no_dups(path):
+              dups = []
+              def hook(pairs):
+                  seen = set()
+                  d = {}
+                  for k, v in pairs:
+                      if k in seen:
+                          dups.append(k)
+                      seen.add(k)
+                      d[k] = v
+                  return d
+              data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=hook)
+              if dups:
+                  raise ValueError(f"{path.name}: duplicate keys: {dups}")
+              return data
+
+          parsed = {p.stem: load_no_dups(p) for p in files}
+          en_keys = set(parsed["en"].keys())
+          errors = []
+          for lang, data in parsed.items():
+              keys = set(data.keys())
+              missing = sorted(en_keys - keys)
+              extra = sorted(keys - en_keys)
+              if missing:
+                  errors.append(f"{lang}: missing keys {missing[:10]}")
+              if extra:
+                  errors.append(f"{lang}: extra keys {extra[:10]}")
+              for k in en_keys & keys:
+                  if isinstance(parsed["en"][k], str) and isinstance(data[k], str):
+                      ep = sorted(set(ph_re.findall(parsed["en"][k])))
+                      lp = sorted(set(ph_re.findall(data[k])))
+                      if ep != lp:
+                          errors.append(f"{lang}.{k}: placeholders {lp} != en {ep}")
+          if errors:
+              print("\n".join(errors), file=sys.stderr)
+              sys.exit(1)
+          print(f"Validated {len(parsed)} locale files ({len(en_keys)} keys, no duplicates, placeholders match).")
+          PY
 
   build-and-test:
     needs: changes
-    if: needs.changes.outputs.code_changed == 'true'
+    if: needs.changes.outputs.code_changed == 'true' || needs.changes.outputs.locales_changed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -75,41 +164,55 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        if: needs.changes.outputs.code_changed == 'true' || matrix.os == 'windows-latest'
 
       - name: Install Linux audio dependencies
-        if: matrix.os == 'ubuntu-latest'
+        if: needs.changes.outputs.code_changed == 'true' && matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
 
       - name: Install FFmpeg (Windows)
-        if: matrix.os == 'windows-latest'
+        if: needs.changes.outputs.code_changed == 'true' && matrix.os == 'windows-latest'
         run: choco install ffmpeg -y --no-progress
 
       - name: Setup .NET 10
+        if: needs.changes.outputs.code_changed == 'true' || matrix.os == 'windows-latest'
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
       - name: Setup Rust
+        if: needs.changes.outputs.code_changed == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Test & Build Rust DSP (chipforge_sid_core + chipforge_dsp)
+        if: needs.changes.outputs.code_changed == 'true'
         run: |
           cargo test --manifest-path native/chipforge_sid_core/Cargo.toml --release
           cargo test --manifest-path native/chipforge_dsp/Cargo.toml --release
           cargo build --manifest-path native/chipforge_dsp/Cargo.toml --release
 
       - name: Check WASM Web Player Build (Linux)
-        if: matrix.os == 'ubuntu-latest'
+        if: needs.changes.outputs.code_changed == 'true' && matrix.os == 'ubuntu-latest'
         run: |
           rustup target add wasm32-unknown-unknown
           cargo check --manifest-path native/chipforge_sng_wasm/Cargo.toml --target wasm32-unknown-unknown --release
 
       - name: Build .NET Solution
+        if: needs.changes.outputs.code_changed == 'true'
         run: dotnet build ChipForge.sln --configuration Release
 
       - name: Run .NET xUnit Tests
+        if: needs.changes.outputs.code_changed == 'true'
         run: dotnet run --project tests/ChipForge.Tests/ChipForge.Tests.csproj --configuration Release --no-build
 
+      - name: Build GUI Tests (locales-only on Windows)
+        if: needs.changes.outputs.code_changed == 'false' && needs.changes.outputs.locales_changed == 'true' && matrix.os == 'windows-latest'
+        run: dotnet build tests/ChipForge.Gui.Tests/ChipForge.Gui.Tests.csproj --configuration Release
+
       - name: Run GUI Tests (Windows)
-        if: matrix.os == 'windows-latest'
+        if: needs.changes.outputs.code_changed == 'true' && matrix.os == 'windows-latest'
         run: dotnet run --project tests/ChipForge.Gui.Tests/ChipForge.Gui.Tests.csproj --configuration Release --no-build
+
+      - name: Run LocaleParityTests (locales-only on Windows)
+        if: needs.changes.outputs.code_changed == 'false' && needs.changes.outputs.locales_changed == 'true' && matrix.os == 'windows-latest'
+        run: dotnet run --project tests/ChipForge.Gui.Tests/ChipForge.Gui.Tests.csproj --configuration Release --no-build -- -class ChipForge.Gui.Tests.Headless.LocaleParityTests
