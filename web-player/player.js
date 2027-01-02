@@ -698,7 +698,7 @@ const sidStructPendingResolvers = new Map();
 let songLoopStartSec = 0;
 let songLoopEndSec = 0;
 let songDurationSource = "fallback";
-const SID_STRUCT_CACHE_KEY = "chipforge.sidStruct.v1";
+const SID_STRUCT_CACHE_KEY = "chipforge.sidStruct.v2";
 const SID_STRUCT_CACHE_MAX = 512;
 const songlengthsMap = new Map();
 let songlengthsDbPromise = null;
@@ -2325,7 +2325,18 @@ function renderTransport(outT, frameDt) {
   el.tlProgress.style.transform = `scaleX(${dispFrac.toFixed(4)})`;
   el.tlHead.style.transform = `translateX(${(dispFrac * timelineWidth).toFixed(1)}px)`;
   const curStr = fmtClock(displaySec, true);
-  setTimecode(curStr, fmtClock(dur, true));
+  const isFallbackSid = Boolean(currentMeta?.isSid && songDurationSource === "fallback");
+  const rawTotal = fmtClock(dur, true);
+  const totalStr = isFallbackSid
+    ? `~${rawTotal.startsWith("0") ? rawTotal.slice(1) : rawTotal}`
+    : rawTotal;
+  const tcTitle = isFallbackSid
+    ? "Estimated fallback duration (3:00) — load Songlengths.md5 in the HVSC/Local library for exact lengths"
+    : songDurationSource === "md5"
+      ? "Exact duration from HVSC Songlengths.md5"
+      : "";
+  if (el.tpTime.title !== tcTitle) el.tpTime.title = tcTitle;
+  setTimecode(curStr, totalStr);
   if (playing && !scrubbing) syncMediaSessionPosition(displaySec, false);
 
   const mTab = activeMobileTab();
@@ -3077,7 +3088,7 @@ function requestSidStructureScan(runLoudnessAfter = false) {
   const jobId = ++sidStructJobSeq;
   if (key) {
     const cached = loadSidStructCache()[key];
-    if (cached && typeof cached.kind === "string") {
+    if (cached && (cached.kind === "silence" || cached.kind === "loop")) {
       applySidStructureResult(cached, runLoudnessAfter);
       return;
     }
@@ -3088,7 +3099,7 @@ function requestSidStructureScan(runLoudnessAfter = false) {
     return;
   }
   sidStructPendingResolvers.set(jobId, (res) => {
-    if (res && key) {
+    if (res && key && (res.kind === "silence" || res.kind === "loop")) {
       const cache = loadSidStructCache();
       cache[key] = {
         kind: res.kind,
