@@ -1623,5 +1623,14 @@
   "WebPlayerLibSaveQueue": "Tallenna jono",
   "WebPlayerLibNewPlaylist": "Uusi",
   "WebPlayerLibRename": "Nimeä",
-  "WebPlayerLibLegalShort": "HVSC-kappaleet ovat © tekijöidensä · ChipForge ei isännöi tiedostoja"
+  "WebPlayerLibLegalShort": "HVSC-kappaleet ovat © tekijöidensä · ChipForge ei isännöi tiedostoja",
+  "ArpeggioPolicy": "Arpeggiotila",
+  "ArpeggioPolicyTip": "Sointuarpeggiotila: auto (mukautuva), klassinen C64 (nopea wavetable-arp), piano / luonnollinen (murretut soinnut), vain pyyhkäisy (roll), pois (vain polyfonia).",
+  "ArpPolicyAuto": "Auto (Mukautuva)",
+  "ArpPolicyClassic": "Klassinen C64",
+  "ArpPolicyPiano": "Piano / Luonnollinen",
+  "ArpPolicyRoll": "Vain roll",
+  "ArpPolicyOff": "Pois (Vain poly)",
+  "LufsNormalize": "LUFS",
+  "LufsNormalizeTip": "Normalisoi toisto ja WAV-vienti tasolle -14 LUFS (ITU-R BS.1770-4) -1,0 dBFS huippurajalla. Pois päältä bittitarkalle raakatulosteelle."
 }

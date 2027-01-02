@@ -362,7 +362,9 @@ public static partial class ChannelAllocator
         var baseIns = instruments[baseInstId - 1];
         if (!baseIns.IsAutotunedMelodic)
             return null;
-        int maxArpStepF = Math.Max(1, MusicMath.RoundToInt(msAlloc));
+        int maxArpStepF = isOneShotRoll
+            ? Math.Max(2, Math.Min(15, MusicMath.RoundToInt(Math.Max(msAlloc * 3.0, 4.0))))
+            : Math.Max(1, MusicMath.RoundToInt(msAlloc));
         int sf = Math.Clamp(stepF, 1, Math.Min(15, maxArpStepF));
         string ivsKey = string.Join(",", ivsT);
         var key = (baseInstId, ivsKey, sf, isOneShotRoll);

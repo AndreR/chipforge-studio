@@ -207,6 +207,9 @@ public sealed class ConversionPipeline
                     TsNum = meter.TsNum,
                     TsDen = meter.TsDen,
                     IsCompoundTriple = meter.IsCompoundDuple,
+                    ArpeggioPolicy = opts.ArpeggioPolicy,
+                    SecPerRow = trueSecPerRow,
+                    Multispeed = multispeed,
                 };
                 var style = _accompanimentRegistry.Resolve(opts.AccompanyStyle, ctx);
                 var accRes = style.Generate(ctx);
@@ -255,7 +258,8 @@ public sealed class ConversionPipeline
                 autotuneHook: effectiveAutotuneHook,
                 allowClassicFallback: sidFontStack is null,
                 isNtsc: isNtsc,
-                noMasterVol: opts.NoMasterVol);
+                noMasterVol: opts.NoMasterVol,
+                arpeggioPolicy: opts.ArpeggioPolicy);
 
             bool is6581 = DualSid.Is6581(sidModel);
             HashSet<int>? manualIds = null;

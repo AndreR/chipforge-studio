@@ -77,11 +77,17 @@ public sealed partial class PreviewController : ObservableObject
         _session = session;
         _log = log;
         _progress = progress ?? new AppProgressService();
+        Loc.Instance.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is null or "" or "Item[]")
+                FormatLufsGainText();
+        };
         _progress.PropertyChanged += OnProgressPropertyChanged;
         _session.MidiLoaded += () =>
         {
             _previewDirty = true;
             InstrumentWarningText = "";
+            ResetLoudnessAnalysis();
             Stop();
             RebuildChannels();
             SchedulePrewarmSnapshot();
@@ -94,6 +100,7 @@ public sealed partial class PreviewController : ObservableObject
         _session.TracksChanged += () =>
         {
             _previewDirty = true;
+            ResetLoudnessAnalysis();
             RebuildChannels();
             if (_session.HasMidi && !_session.IsStandaloneMode)
                 SchedulePrewarmSnapshot();
@@ -103,7 +110,24 @@ public sealed partial class PreviewController : ObservableObject
         PreviewAudioService.InstrumentsReset += OnInstrumentsReset;
         _session.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(ProjectSession.NumSidsIndex))
+            if (e.PropertyName == nameof(ProjectSession.NormalizeLufs))
+            {
+                ApplyLiveLufsGain();
+                if (_session.NormalizeLufs && IsSidPreview && _session.HasActiveSong)
+                    ScheduleLoudnessAnalysis();
+            }
+            else if (e.PropertyName is nameof(ProjectSession.Sid1ModelIndex)
+                or nameof(ProjectSession.Sid2ModelIndex)
+                or nameof(ProjectSession.Sid3ModelIndex)
+                or nameof(ProjectSession.Multispeed)
+                or nameof(ProjectSession.VideoStandardIndex)
+                or nameof(ProjectSession.ViceStereoModeIndex))
+            {
+                ResetLoudnessAnalysis();
+                if (_session.NormalizeLufs && IsSidPreview && _session.HasActiveSong)
+                    ScheduleLoudnessAnalysis();
+            }
+            else if (e.PropertyName == nameof(ProjectSession.NumSidsIndex))
             {
                 if (IsSidPreview) RebuildChannels();
                 if (_session.HasActiveSong)
@@ -281,6 +305,121 @@ public sealed partial class PreviewController : ObservableObject
     [ObservableProperty] private string _instrumentWarningText = "";
     public bool HasInstrumentWarning => !string.IsNullOrWhiteSpace(InstrumentWarningText);
     partial void OnInstrumentWarningTextChanged(string value) => OnPropertyChanged(nameof(HasInstrumentWarning));
+
+    private CancellationTokenSource? _lufsCts;
+    private Task<LoudnessReport?>? _lufsTask;
+    private long _lufsGen;
+    private bool _hasLufsReport;
+    [ObservableProperty] private double _lufsGainDb;
+    [ObservableProperty] private string _lufsGainText = "";
+    public bool HasLufsGain => _session.NormalizeLufs && IsSidPreview && !string.IsNullOrWhiteSpace(LufsGainText);
+    partial void OnLufsGainTextChanged(string value) => OnPropertyChanged(nameof(HasLufsGain));
+    partial void OnIsSidPreviewChanged(bool value) => ApplyLiveLufsGain();
+
+    private void FormatLufsGainText()
+    {
+        if (!_hasLufsReport)
+        {
+            LufsGainText = "";
+            return;
+        }
+        LufsGainText = $"{(LufsGainDb >= 0 ? "+" : "")}{LufsGainDb.ToString("0.0", Loc.Instance.CurrentCulture)} dB";
+    }
+
+    private void ResetLoudnessAnalysis()
+    {
+        Interlocked.Increment(ref _lufsGen);
+        _lufsCts?.Cancel();
+        _lufsCts?.Dispose();
+        _lufsCts = null;
+        _lufsTask = null;
+        _hasLufsReport = false;
+        LufsGainDb = 0.0;
+        LufsGainText = "";
+        ApplyLiveLufsGain();
+    }
+
+    private void ApplyLiveLufsGain()
+    {
+        OnPropertyChanged(nameof(HasLufsGain));
+        double targetGain = (_session.NormalizeLufs && IsSidPreview) ? LufsGainDb : 0.0;
+        LoudnessNormalizer.SetLivePlaybackGainDb(targetGain);
+    }
+
+    private void ScheduleLoudnessAnalysis()
+    {
+        long gen = Interlocked.Increment(ref _lufsGen);
+        _lufsCts?.Cancel();
+        _lufsCts?.Dispose();
+        _lufsCts = null;
+        _lufsTask = null;
+
+        if (!_session.NormalizeLufs || !IsSidPreview)
+        {
+            ApplyLiveLufsGain();
+            return;
+        }
+
+        string? sngPath = _session.StandaloneSong?.ImportedSngPath;
+        if ((string.IsNullOrWhiteSpace(sngPath) || !File.Exists(sngPath)) && !_session.HasUnsavedChanges)
+            sngPath = _session.OutputPath;
+        if (string.IsNullOrWhiteSpace(sngPath) || !sngPath.EndsWith(".sng", StringComparison.OrdinalIgnoreCase) || !File.Exists(sngPath))
+        {
+            _hasLufsReport = false;
+            LufsGainDb = 0.0;
+            LufsGainText = "";
+            ApplyLiveLufsGain();
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        CancellationToken token = cts.Token;
+        _lufsCts = cts;
+        byte chipMask = (byte)(
+            (_session.Sid1ModelIndex == 1 ? 1 : 0) |
+            (_session.Sid2ModelIndex == 1 ? 2 : 0) |
+            (_session.Sid3ModelIndex == 1 ? 4 : 0));
+        int ms = _session.Multispeed;
+        bool? ntsc = _session.VideoStandardIndex == 1 ? true : null;
+        byte stereo = (byte)Math.Clamp(_session.ViceStereoModeIndex, 0, 2);
+
+        _lufsTask = Task.Run<LoudnessReport?>(async () =>
+        {
+            try
+            {
+                byte[] bytes = await File.ReadAllBytesAsync(sngPath, token);
+                var rep = await LoudnessNormalizer.AnalyzeSngAsync(
+                    bytes, subtune: 0, chipIs6581Mask: chipMask,
+                    multispeedOverride: ms > 0 ? ms : null, ntscOverride: ntsc,
+                    stereoMode: stereo, ct: token);
+                if (token.IsCancellationRequested || gen != Volatile.Read(ref _lufsGen)) return null;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (token.IsCancellationRequested || gen != Volatile.Read(ref _lufsGen)) return;
+                    if (rep is not null)
+                    {
+                        _hasLufsReport = true;
+                        LufsGainDb = rep.GainDb;
+                        FormatLufsGainText();
+                    }
+                    else
+                    {
+                        _hasLufsReport = false;
+                        LufsGainDb = 0.0;
+                        LufsGainText = "";
+                    }
+                    ApplyLiveLufsGain();
+                });
+                return rep;
+            }
+            catch (OperationCanceledException) { return null; }
+            catch (Exception ex)
+            {
+                _log.Append($"[LUFS] Analysis skipped: {ex.Message}");
+                return null;
+            }
+        }, token);
+    }
 
     public ObservableCollection<MonitorChannel> Channels { get; } = [];
 
@@ -901,7 +1040,14 @@ public sealed partial class PreviewController : ObservableObject
             if (totalFrames > 0)
             {
                 if (sidMode)
+                {
                     PreviewAudioService.SetLiveVoiceMuteMask(GetSidVoiceMuteMask());
+                    ScheduleLoudnessAnalysis();
+                }
+                else
+                {
+                    ApplyLiveLufsGain();
+                }
                 ulong seekFrame = (ulong)Math.Clamp(seekSec * PreviewAudioService.DefaultSampleRate, 0, totalFrames);
                 PreviewAudioService.Seek(seekFrame);
                 if (_loopEndFrame > _loopStartFrame)
@@ -1050,8 +1196,26 @@ public sealed partial class PreviewController : ObservableObject
         IsExporting = true;
         try
         {
-            if (PreviewAudioService.ExportWav(path))
-                _log.Append($"[WAV] Exported {(IsSidPreview ? "SID" : "MIDI")} preview: {path}");
+            double exportGainDb = _hasLufsReport ? LufsGainDb : 0.0;
+            bool hasGain = _hasLufsReport;
+            if (_session.NormalizeLufs && IsSidPreview && _lufsTask is { } pending)
+            {
+                try
+                {
+                    var rep = await pending;
+                    if (rep is not null)
+                    {
+                        exportGainDb = rep.GainDb;
+                        hasGain = true;
+                    }
+                }
+                catch (OperationCanceledException) { }
+            }
+            bool ok = _session.NormalizeLufs && IsSidPreview && hasGain && Math.Abs(exportGainDb) > 1e-4
+                ? LoudnessNormalizer.ExportCurrentWavNormalized(path, exportGainDb)
+                : PreviewAudioService.ExportWav(path);
+            if (ok)
+                _log.Append($"[WAV] Exported {(IsSidPreview ? "SID" : "MIDI")} preview{(_session.NormalizeLufs && IsSidPreview && hasGain ? $" (LUFS {(exportGainDb >= 0 ? "+" : "")}{exportGainDb.ToString("0.0", Loc.Instance.CurrentCulture)} dB)" : "")}: {path}");
             else
                 _log.Append($"ERROR exporting WAV: {path}");
         }

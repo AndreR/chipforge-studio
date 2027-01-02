@@ -1623,5 +1623,14 @@
   "WebPlayerLibSaveQueue": "Salva coda",
   "WebPlayerLibNewPlaylist": "Nuova",
   "WebPlayerLibRename": "Rinomina",
-  "WebPlayerLibLegalShort": "I brani HVSC sono © dei rispettivi autori · ChipForge non ospita file"
+  "WebPlayerLibLegalShort": "I brani HVSC sono © dei rispettivi autori · ChipForge non ospita file",
+  "ArpeggioPolicy": "Modalità arpeggio",
+  "ArpeggioPolicyTip": "Modalità arpeggio accordi: auto (adattivo), classico C64 (wavetable rapido), piano naturale (accordi spezzati), solo roll (arpeggio singolo), disattivato (solo polifonia).",
+  "ArpPolicyAuto": "Auto (Adattivo)",
+  "ArpPolicyClassic": "Classico C64",
+  "ArpPolicyPiano": "Piano / Naturale",
+  "ArpPolicyRoll": "Solo roll",
+  "ArpPolicyOff": "Disattivato (Solo poli)",
+  "LufsNormalize": "LUFS",
+  "LufsNormalizeTip": "Normalizza riproduzione ed esportazione WAV a -14 LUFS (ITU-R BS.1770-4) con tetto di picco a -1,0 dBFS. Disattivare per uscita grezza esatta."
 }

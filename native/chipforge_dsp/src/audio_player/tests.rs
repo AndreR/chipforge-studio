@@ -2335,3 +2335,47 @@ use std::sync::Arc;
         let (l_m2, r_m2, _) = cur_m2.step_frame(&data_2sid, n, n, true, false, 0, n, 1.0, 4, 1.0, 0.1, 0b111_000, 2);
         assert!(l_m2 > r_m2 * 2.5 && r_m2 > 0.01, "stereo_mode 2 must pan Chip 0 left with headphone crossfeed: L={l_m2}, R={r_m2}");
     }
+
+    #[test]
+    fn gain_db_and_export_wav_normalized_behave_accurately() {
+        let _guard = AudioTestGuard::new(true);
+        set_audio_gain_db(6.0206);
+        let g = get_audio_gain_linear();
+        assert!((g - 2.0).abs() < 0.01, "expected +6 dB ~= 2.0x linear, got {g}");
+        set_audio_gain_db(99.0);
+        let g_max = get_audio_gain_linear();
+        assert!((g_max - 10.0f32.powf(18.0 / 20.0)).abs() < 1e-3, "gain must clamp to +18 dB, got {g_max}");
+        set_audio_gain_db(f32::NAN);
+        assert_eq!(get_audio_gain_linear(), 1.0);
+
+        let frames = 16usize;
+        let samples = vec![0.25f32; frames * 2];
+        if let Ok(mut g) = PLAYER.buffer.lock() {
+            g.data = AudioData::Static {
+                samples: Arc::new(samples),
+                voice_mono: Arc::new(Vec::new()),
+                total_frames: frames,
+                sample_rate: 44_100,
+            };
+        }
+        let tmp = std::env::temp_dir().join("chipforge_lufs_norm_test.wav");
+        let tmp_str = tmp.to_string_lossy().to_string();
+        export_current_wav_normalized(&tmp_str, 0.0).expect("export 0 dB");
+        let raw0 = std::fs::read(&tmp).expect("read 0 dB wav");
+        let s0 = i16::from_le_bytes([raw0[44], raw0[45]]);
+        let expected0 = (0.25f32 * 32767.0).round() as i16;
+        assert_eq!(s0, expected0, "0 dB export must be bit-exact");
+
+        export_current_wav_normalized(&tmp_str, 6.0206).expect("export +6 dB");
+        let raw6 = std::fs::read(&tmp).expect("read +6 dB wav");
+        let s6 = i16::from_le_bytes([raw6[44], raw6[45]]);
+        let expected6 = (0.5f32 * 32767.0).round() as i16;
+        assert!((s6 - expected6).abs() <= 2, "+6 dB export expected ~{expected6}, got {s6}");
+
+        export_current_wav_normalized(&tmp_str, 18.0).expect("export +18 dB clamped");
+        let raw18 = std::fs::read(&tmp).expect("read +18 dB wav");
+        let s18 = i16::from_le_bytes([raw18[44], raw18[45]]);
+        assert_eq!(s18, 32767, "extreme boost must clamp cleanly at +1.0 / 32767");
+        let _ = std::fs::remove_file(&tmp);
+        set_audio_gain_db(0.0);
+    }

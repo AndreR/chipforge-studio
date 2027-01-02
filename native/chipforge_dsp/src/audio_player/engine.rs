@@ -575,6 +575,7 @@ pub(super) struct PlayerControl {
     loop_end: AtomicUsize,
     pub(super) buffer_gen: AtomicU64,
     speed_pct: AtomicU32,
+    output_gain_bits: AtomicU32,
     pub(super) live_voice_mute_mask: AtomicU16,
     pub(super) is_playing: AtomicBool,
     pub(super) stream_started: AtomicBool,
@@ -592,6 +593,7 @@ pub(super) static PLAYER: LazyLock<Arc<PlayerControl>> = LazyLock::new(|| {
         loop_end: AtomicUsize::new(0),
         buffer_gen: AtomicU64::new(0),
         speed_pct: AtomicU32::new(100),
+        output_gain_bits: AtomicU32::new(1.0f32.to_bits()),
         live_voice_mute_mask: AtomicU16::new(0),
         is_playing: AtomicBool::new(false),
         stream_started: AtomicBool::new(false),
@@ -772,6 +774,7 @@ pub fn live_all_notes_off() {
 pub(super) struct SongCursorState {
     pub(super) frac_cursor: f64,
     env_gain: f32,
+    smoothed_gain: f32,
     last_l: f32,
     last_r: f32,
     xfade_rem: usize,
@@ -784,6 +787,7 @@ impl SongCursorState {
         Self {
             frac_cursor: 0.0,
             env_gain: 0.0,
+            smoothed_gain: get_audio_gain_linear(),
             last_l: 0.0,
             last_r: 0.0,
             xfade_rem: 0,
@@ -834,10 +838,13 @@ impl SongCursorState {
                 self.xfade_rem -= 1;
             }
             self.env_gain = (self.env_gain + ramp_up).min(1.0);
-            self.last_l = l;
-            self.last_r = r;
+            let target_gain = get_audio_gain_linear();
+            self.smoothed_gain += (target_gain - self.smoothed_gain) * 0.002;
+            let total_gain = self.env_gain * self.smoothed_gain;
+            self.last_l = (l * self.smoothed_gain).clamp(-1.0, 1.0);
+            self.last_r = (r * self.smoothed_gain).clamp(-1.0, 1.0);
             self.frac_cursor += step;
-            (l * self.env_gain, r * self.env_gain, false)
+            ((l * total_gain).clamp(-1.0, 1.0), (r * total_gain).clamp(-1.0, 1.0), false)
         } else if !render_done && avail_frames < total_frames {
             // Buffering cleanly: wait at avail_frames with smooth silence until more chunks arrive.
             self.frac_cursor = avail_frames as f64;
@@ -1614,6 +1621,24 @@ pub fn set_audio_speed(speed_pct: u32) {
     PLAYER.speed_pct.store(speed_pct.clamp(25, 200), Ordering::SeqCst);
 }
 
+pub fn set_audio_gain_db(gain_db: f32) {
+    let clamped_db = if gain_db.is_finite() {
+        gain_db.clamp(
+            -(chipforge_sid_core::loudness::MAX_GAIN_DB as f32),
+            chipforge_sid_core::loudness::MAX_GAIN_DB as f32,
+        )
+    } else {
+        0.0
+    };
+    let linear = 10.0f32.powf(clamped_db / 20.0);
+    PLAYER.output_gain_bits.store(linear.to_bits(), Ordering::Relaxed);
+}
+
+pub fn get_audio_gain_linear() -> f32 {
+    let g = f32::from_bits(PLAYER.output_gain_bits.load(Ordering::Relaxed));
+    if g.is_finite() && g >= 0.0 { g } else { 1.0 }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioStatus {
     pub current_frame: usize,
@@ -1650,6 +1675,11 @@ pub fn audio_status() -> AudioStatus {
 
 /// Exports the currently loaded stereo PCM buffer as a 16-bit PCM WAV file.
 pub fn export_current_wav(path: &str) -> Result<(), String> {
+    export_current_wav_normalized(path, 0.0)
+}
+
+/// Exports the currently loaded stereo PCM buffer as a 16-bit PCM WAV file with static dB gain.
+pub fn export_current_wav_normalized(path: &str, gain_db: f32) -> Result<(), String> {
     let data = PLAYER
         .buffer
         .lock()
@@ -1691,11 +1721,24 @@ pub fn export_current_wav(path: &str) -> Result<(), String> {
 
     let mute_mask = PLAYER.live_voice_mute_mask.load(Ordering::Relaxed);
     let stereo_mode = VICE_STEREO_MODE.load(Ordering::Relaxed);
+    let clamped_db = if gain_db.is_finite() {
+        gain_db.clamp(
+            -(chipforge_sid_core::loudness::MAX_GAIN_DB as f32),
+            chipforge_sid_core::loudness::MAX_GAIN_DB as f32,
+        )
+    } else {
+        0.0
+    };
+    let gain_lin = if clamped_db == 0.0 {
+        1.0
+    } else {
+        10.0f32.powf(clamped_db / 20.0)
+    };
     let mut raw = Vec::with_capacity(export_frames * 4);
     for f in 0..export_frames {
         let (l, r) = data.sample_lr_with_mute(f, mute_mask, stereo_mode);
-        let ql = (l.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        let qr = (r.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let ql = ((l * gain_lin).clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let qr = ((r * gain_lin).clamp(-1.0, 1.0) * 32767.0).round() as i16;
         raw.extend_from_slice(&ql.to_le_bytes());
         raw.extend_from_slice(&qr.to_le_bytes());
     }

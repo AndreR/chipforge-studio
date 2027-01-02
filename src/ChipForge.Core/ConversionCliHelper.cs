@@ -147,6 +147,9 @@ public static class ConversionCliHelper
                 case "--voice-alloc":
                     opts.VoiceAlloc = OptionEnumExtensions.ParseVoiceAllocationMode(Next());
                     break;
+                case "--arpeggio-policy":
+                    opts.ArpeggioPolicy = OptionEnumExtensions.ParseArpeggioPolicy(Next());
+                    break;
                 case "--brightness":
                     opts.Brightness = double.Parse(Next(), CultureInfo.InvariantCulture);
                     break;
@@ -250,6 +253,7 @@ public static class ConversionCliHelper
         Multispeed = src.Multispeed,
         Reverb = src.Reverb,
         VoiceAlloc = src.VoiceAlloc,
+        ArpeggioPolicy = src.ArpeggioPolicy,
         Brightness = src.Brightness,
         FilterRouting = src.FilterRouting,
         AudibilityMode = src.AudibilityMode,

@@ -1623,5 +1623,14 @@
   "WebPlayerLibSaveQueue": "Spara kö",
   "WebPlayerLibNewPlaylist": "Ny",
   "WebPlayerLibRename": "Byt namn",
-  "WebPlayerLibLegalShort": "HVSC-låtar är © sina upphovspersoner · ChipForge lagrar inga filer"
+  "WebPlayerLibLegalShort": "HVSC-låtar är © sina upphovspersoner · ChipForge lagrar inga filer",
+  "ArpeggioPolicy": "Arpeggioläge",
+  "ArpeggioPolicyTip": "Ackordarpeggioläge: auto (adaptiv), klassisk C64 (snabb wavetable-arp), piano / naturlig (brutna ackord), endast roll (enkel spridning), av (endast polyfoni).",
+  "ArpPolicyAuto": "Auto (Adaptiv)",
+  "ArpPolicyClassic": "Klassisk C64",
+  "ArpPolicyPiano": "Piano / Naturlig",
+  "ArpPolicyRoll": "Endast roll",
+  "ArpPolicyOff": "Av (Endast poly)",
+  "LufsNormalize": "LUFS",
+  "LufsNormalizeTip": "Normalisera uppspelning och WAV-export till -14 LUFS (ITU-R BS.1770-4) med -1,0 dBFS topptak. Lämna av för bitexakt råutdata."
 }

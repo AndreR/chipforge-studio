@@ -1387,8 +1387,38 @@ public static unsafe partial class NativeDsp
     public static extern void chipforge_audio_set_speed(uint speedPct);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void chipforge_audio_set_gain_db(float gainDb);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern byte chipforge_audio_export_wav(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte chipforge_audio_export_wav_normalized(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        float gainDb);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte chipforge_analyze_sng_loudness(
+        byte* bytes,
+        nuint len,
+        nuint subtune,
+        byte chipIs6581Mask,
+        int multispeedOverride,
+        int ntscOverride,
+        byte stereoMode,
+        NativeLoudnessReport* outReport);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern byte chipforge_analyze_sid_loudness(
+        byte* bytes,
+        nuint len,
+        nuint subtune,
+        byte chipIs6581Mask,
+        int ntscOverride,
+        byte stereoMode,
+        double durationSec,
+        NativeLoudnessReport* outReport);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_load_neural_seed_model(

@@ -52,6 +52,8 @@ internal static class CliPreviewBuilder
         if (ProjectSession.NullIfBlank(session.TempoText) is { } tempo) args.Add($"--tempo {tempo}");
         if (session.VoiceAllocIndex == 1) args.Add("--voice-alloc fixed");
         else if (session.VoiceAllocIndex == 2) args.Add("--voice-alloc poly");
+        if (session.ArpeggioPolicyIndex is >= 1 and <= 4)
+            args.Add($"--arpeggio-policy {((ArpeggioPolicy)session.ArpeggioPolicyIndex).ToCliString()}");
         if (session.ReverbIndex == 1) args.Add("--reverb");
         else if (session.ReverbIndex == 2) args.Add("--no-reverb");
         if (session.AudibilityIndex == 1) args.Add("--audibility-mode relaxed");

@@ -1623,5 +1623,14 @@
   "WebPlayerLibSaveQueue": "Save queue",
   "WebPlayerLibNewPlaylist": "New",
   "WebPlayerLibRename": "Rename",
-  "WebPlayerLibLegalShort": "HVSC tunes are © their original authors · No files hosted by ChipForge"
+  "WebPlayerLibLegalShort": "HVSC tunes are © their original authors · No files hosted by ChipForge",
+  "ArpeggioPolicy": "Arpeggio Policy",
+  "ArpeggioPolicyTip": "Chord arpeggio mode: auto (context-sensitive), classic (fast C64 wavetable arp), piano (natural broken chords/rolls), roll (one-shot strums only), off (polyphony/voice reduction only).",
+  "ArpPolicyAuto": "Auto (Adaptive)",
+  "ArpPolicyClassic": "Classic C64",
+  "ArpPolicyPiano": "Piano / Natural",
+  "ArpPolicyRoll": "Roll Only",
+  "ArpPolicyOff": "Off (Poly Only)",
+  "LufsNormalize": "LUFS",
+  "LufsNormalizeTip": "Normalize playback and WAV export to -14 LUFS (ITU-R BS.1770-4) with a -1.0 dBFS peak ceiling. Leave off for bit-exact raw output."
 }

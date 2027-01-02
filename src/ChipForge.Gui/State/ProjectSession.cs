@@ -246,6 +246,8 @@ public sealed partial class ProjectSession : ObservableObject
 
     // ───────────────────────────── Arrangement / Audio ─────────────────────────────
     [ObservableProperty] private int _voiceAllocIndex;       // auto, fixed, poly
+    [ObservableProperty] private int _arpeggioPolicyIndex;   // auto, classic, piano, roll, off
+    [ObservableProperty] private bool _normalizeLufs;        // ITU-R BS.1770-4 -14 LUFS playback & WAV export
     [ObservableProperty] private int _reverbIndex;           // Auto, On, Off
     [ObservableProperty] private int _audibilityIndex;       // conservative, relaxed
     [ObservableProperty] private string _tempoText = "";
@@ -369,7 +371,7 @@ public sealed partial class ProjectSession : ObservableObject
 
     private static readonly HashSet<string> NonOptionProps =
     [
-        nameof(MidiInfo), nameof(MidiStats), nameof(IsBatch), nameof(ActivePresetKey), nameof(IsPlanBusy), nameof(HasUnsavedChanges), nameof(ActiveProjectPath),
+        nameof(MidiInfo), nameof(MidiStats), nameof(IsBatch), nameof(ActivePresetKey), nameof(IsPlanBusy), nameof(HasUnsavedChanges), nameof(ActiveProjectPath), nameof(NormalizeLufs),
     ];
 
     private static readonly HashSet<string> PresetNeutralProps =
@@ -377,7 +379,7 @@ public sealed partial class ProjectSession : ObservableObject
         nameof(InputPath), nameof(OutputPath), nameof(Recursive), nameof(SongTitle), nameof(Author), nameof(Copyright),
         nameof(Gt2RelocPath), nameof(Zx02Path), nameof(VsidPath), nameof(Gt2ExePath), nameof(Ultimate64Host),
         nameof(SoundFontPath), nameof(TempoText), nameof(StrophesIndex), nameof(Sid2Address),
-        nameof(UseSidFont), nameof(AutotuneAlways),
+        nameof(UseSidFont), nameof(AutotuneAlways), nameof(NormalizeLufs),
     ];
 
     private static readonly HashSet<string> PlanAffectingProps =
@@ -825,6 +827,7 @@ public sealed partial class ProjectSession : ObservableObject
             Multispeed = Multispeed,
             TrackerTempo = trackerTempo,
             VoiceAlloc = VoiceAllocIndex switch { 1 => VoiceAllocationMode.Fixed, 2 => VoiceAllocationMode.Poly, _ => VoiceAllocationMode.Auto },
+            ArpeggioPolicy = (ArpeggioPolicy)Math.Clamp(ArpeggioPolicyIndex, 0, 4),
             Reverb = ReverbIndex switch { 1 => true, 2 => false, _ => null },
             AudibilityMode = AudibilityIndex == 1 ? AudibilityMode.Relaxed : AudibilityMode.Conservative,
             Accompany = AccompanyModeIndex switch { 1 => AccompanimentMode.On, 2 => AccompanimentMode.Off, _ => AccompanimentMode.Auto },

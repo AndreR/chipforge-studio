@@ -98,8 +98,8 @@ public static partial class ChannelAllocator
             }
         }
 
-        // Merge unison notes starting at the same (r0, pitch, is_perc, chScope, forcedInst)
-        var dedupMap = new Dictionary<(int Tier, int R0, int Pitch, int Trk, int Prog, bool IsP, int? ChScope, int ForcedInst), QuantizedEvent>();
+        // Merge unison notes starting at the same (r0, pitch, is_perc, chScope, forcedInst, subRowDelay)
+        var dedupMap = new Dictionary<(int Tier, int R0, int Pitch, int Trk, int Prog, bool IsP, int? ChScope, int ForcedInst, int DelayF), QuantizedEvent>();
         foreach (var ev in quantizedEvents)
         {
             bool isP = IsPerc(ev);
@@ -108,7 +108,8 @@ public static partial class ChannelAllocator
             int forcedKey = ev.ForcedInst ?? 0;
             bool rowOverCap = !isP && SpanOverCap(ev.R0, ev.R1);
             int progK = (isP || !rowOverCap) ? ev.Prog : 0;
-            var key = (0, ev.R0, ev.Pitch, 0, progK, isP, chScope, forcedKey);
+            int delayK = isP ? ev.SubRowDelayFrames : 0;
+            var key = (0, ev.R0, ev.Pitch, 0, progK, isP, chScope, forcedKey, delayK);
             if (!dedupMap.TryGetValue(key, out var existing))
             {
                 var copyEv = ev.Clone();
@@ -167,7 +168,7 @@ public static partial class ChannelAllocator
                 }
                 else
                 {
-                    var altKey = (1, ev.R0, ev.Pitch, ev.Trk, ev.Prog, isP, chScope, forcedKey);
+                    var altKey = (1, ev.R0, ev.Pitch, ev.Trk, ev.Prog, isP, chScope, forcedKey, delayK);
                     if (dedupMap.TryGetValue(altKey, out var exAlt))
                     {
                         exAlt.R1 = Math.Max(exAlt.R1, ev.R1);

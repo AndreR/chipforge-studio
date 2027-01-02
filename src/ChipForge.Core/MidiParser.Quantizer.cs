@@ -502,7 +502,47 @@ public static partial class MidiParser
             else
                 snappedStk = adjStk;
 
-            int r0 = (int)(((snappedStk - qParams.MinTick) / qParams.Grid) + 0.5);
+            int r0;
+            int subRowDelayFrames = 0;
+            bool isPercNote = GmPrograms.AllPercProgs.Contains(n.Program);
+            if (isPercNote && qParams.EffFps > 0.0)
+            {
+                double exactRowF = (adjStk - qParams.MinTick) / qParams.Grid;
+                if (exactRowF >= 0.0)
+                {
+                    int floorR0 = (int)Math.Floor(exactRowF + 1e-9);
+                    double fracRow = exactRowF - floorR0;
+                    int tusLocal = qParams.GetTempoUsAt(adjStk);
+                    double secPerRowLocal = (qParams.Grid / Math.Max(1, qParams.Division)) * (tusLocal / 1_000_000.0);
+                    double framesPerRow = Math.Max(1.0, secPerRowLocal * qParams.EffFps);
+                    int maxDelayF = Math.Clamp(MusicMath.RoundToInt(framesPerRow) - 1, 0, 0x7F);
+                    int delayF = MusicMath.RoundToInt(fracRow * framesPerRow);
+                    if (fracRow >= 0.08 && fracRow <= 0.92 && delayF >= 1 && maxDelayF >= 1)
+                    {
+                        if (delayF > maxDelayF)
+                        {
+                            r0 = floorR0 + 1;
+                        }
+                        else
+                        {
+                            r0 = floorR0;
+                            subRowDelayFrames = delayF;
+                        }
+                    }
+                    else
+                    {
+                        r0 = (int)(((snappedStk - qParams.MinTick) / qParams.Grid) + 0.5);
+                    }
+                }
+                else
+                {
+                    r0 = (int)(((snappedStk - qParams.MinTick) / qParams.Grid) + 0.5);
+                }
+            }
+            else
+            {
+                r0 = (int)(((snappedStk - qParams.MinTick) / qParams.Grid) + 0.5);
+            }
             int durR = Math.Max(1, (int)((n.DurTick / qParams.Grid) + 0.5));
 
             if (nextDistinctStk[idxN] is { } nextRawStk)
@@ -556,6 +596,7 @@ public static partial class MidiParser
                 DrumKit = n.DrumKit,
                 OrigVel = n.Velocity,
                 OrigDyn = dyn,
+                SubRowDelayFrames = subRowDelayFrames,
                 HasExplicitPan = trkHasPan,
                 IsTremPad = isTremPadTrk,
             });
@@ -648,7 +689,7 @@ public static partial class MidiParser
                 prevGroupStart--;
             int prevPrevIdx = prevGroupStart - 1;
 
-            if (dtTicks >= Math.Max(10.0, qParams.Grid * 0.45))
+            if (dtTicks >= Math.Max(10.0, qParams.Grid * 0.45) && prevEv.SubRowDelayFrames == 0 && curEv.SubRowDelayFrames == 0)
             {
                 if (curEv.R0 <= prevEv.R0)
                 {
@@ -700,21 +741,22 @@ public static partial class MidiParser
     private static List<QuantizedEvent> DedupSimultaneousClusters(List<QuantizedEvent> alignedNotes, double grid)
     {
         int simTol = Math.Max(2, Math.Min(20, (int)(grid * 0.42)));
-        var byStart = new Dictionary<int, List<QuantizedEvent>>();
+        var byStart = new Dictionary<(int R0, int DelayF), List<QuantizedEvent>>();
         foreach (var ev in alignedNotes)
         {
-            if (!byStart.TryGetValue(ev.R0, out var list))
+            var key = (ev.R0, ev.SubRowDelayFrames);
+            if (!byStart.TryGetValue(key, out var list))
             {
                 list = [];
-                byStart[ev.R0] = list;
+                byStart[key] = list;
             }
             list.Add(ev);
         }
 
         var dedupAligned = new List<QuantizedEvent>();
-        foreach (int sRow in byStart.Keys.OrderBy(x => x))
+        foreach (var sKey in byStart.Keys.OrderBy(x => x.R0).ThenBy(x => x.DelayF))
         {
-            var grpR = byStart[sRow];
+            var grpR = byStart[sKey];
             if (grpR.Count <= 1)
             {
                 dedupAligned.AddRange(grpR);
@@ -1352,15 +1394,16 @@ public static partial class MidiParser
             activeMelAtR0[rk] = curDp;
         }
 
-        var earlyDedup = new Dictionary<(int Tier, int R0, int Pitch, int Trk, int Prog, bool IsP), QuantizedEvent>();
+        var earlyDedup = new Dictionary<(int Tier, int R0, int Pitch, int Trk, int Prog, bool IsP, int DelayF), QuantizedEvent>();
         var insertionValues = new List<QuantizedEvent>();
-        foreach (var ev in quantizedEvents.OrderBy(x => x.R0).ThenByDescending(x => x.Prio).ThenByDescending(x => x.Pitch))
+        foreach (var ev in quantizedEvents.OrderBy(x => x.R0).ThenBy(x => x.SubRowDelayFrames).ThenByDescending(x => x.Prio).ThenByDescending(x => x.Pitch))
         {
             bool isP = GmPrograms.AllPercProgs.Contains(ev.Prog);
             bool rowOverCap = !isP && activeMelAtR0.GetValueOrDefault(ev.R0, 0) > maxVoices;
             int progK = (isP || !rowOverCap) ? ev.Prog : 0;
-            var k = (0, ev.R0, ev.Pitch, 0, progK, isP);
-            var kPrev = (0, ev.R0 - 1, ev.Pitch, 0, progK, isP);
+            int delayK = isP ? ev.SubRowDelayFrames : 0;
+            var k = (0, ev.R0, ev.Pitch, 0, progK, isP, delayK);
+            var kPrev = (0, ev.R0 - 1, ev.Pitch, 0, progK, isP, 0);
 
             bool hasK = earlyDedup.TryGetValue(k, out var exK);
             bool hasKPrev = !hasK && !isP && earlyDedup.TryGetValue(kPrev, out _);
@@ -1387,7 +1430,7 @@ public static partial class MidiParser
             }
             else
             {
-                var altK = (1, ev.R0, ev.Pitch, 0, progK, isP);
+                var altK = (1, ev.R0, ev.Pitch, 0, progK, isP, delayK);
                 if (!earlyDedup.TryGetValue(altK, out var exAlt))
                 {
                     var clone = ev.Clone();
@@ -1403,7 +1446,7 @@ public static partial class MidiParser
                 }
                 else
                 {
-                    var altTrkK = (2, ev.R0, ev.Pitch, ev.Trk, progK, isP);
+                    var altTrkK = (2, ev.R0, ev.Pitch, ev.Trk, progK, isP, delayK);
                     var clone = ev.Clone();
                     earlyDedup[altTrkK] = clone;
                     insertionValues.Add(clone);

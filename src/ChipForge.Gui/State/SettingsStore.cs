@@ -30,6 +30,8 @@ internal sealed class GuiToolSettings
     public string? AccompanyMode { get; set; }
     public string? AccompanyStyleId { get; set; }
     public string? VoiceAlloc { get; set; }
+    public string? ArpeggioPolicy { get; set; }
+    public bool? NormalizeLufs { get; set; }
     public string? StereoStage { get; set; }
     public string? ViceStereoMode { get; set; }
     public string? Reverb { get; set; }
@@ -179,6 +181,13 @@ internal static class SettingsStore
                     VoiceAllocationMode.Poly => 2,
                     _ => 0,
                 };
+            if (!string.IsNullOrWhiteSpace(s.ArpeggioPolicy))
+            {
+                try { p.ArpeggioPolicyIndex = (int)OptionEnumExtensions.ParseArpeggioPolicy(s.ArpeggioPolicy); }
+                catch (ArgumentException) { p.ArpeggioPolicyIndex = 0; }
+            }
+            if (s.NormalizeLufs is bool nl)
+                p.NormalizeLufs = nl;
             if (!string.IsNullOrWhiteSpace(s.StereoStage))
                 p.StereoStageIndex = OptionEnumExtensions.ParseStereoStageMode(s.StereoStage) == StereoStageMode.Spectral ? 1 : 0;
             if (!string.IsNullOrWhiteSpace(s.ViceStereoMode))
@@ -221,6 +230,8 @@ internal static class SettingsStore
             2 => VoiceAllocationMode.Poly,
             _ => VoiceAllocationMode.Auto,
         }).ToCliString();
+        s.ArpeggioPolicy = ((ArpeggioPolicy)Math.Clamp(p.ArpeggioPolicyIndex, 0, 4)).ToCliString();
+        s.NormalizeLufs = p.NormalizeLufs;
         s.StereoStage = (p.StereoStageIndex == 1 ? StereoStageMode.Spectral : StereoStageMode.Orchestral).ToCliString();
         s.ViceStereoMode = p.ViceStereoModeIndex switch { 1 => "stereo", 2 => "headphone", _ => "mono" };
         s.Reverb = p.ReverbIndex switch { 1 => "on", 2 => "off", _ => "auto" };

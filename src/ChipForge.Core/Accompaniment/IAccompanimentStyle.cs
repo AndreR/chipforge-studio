@@ -22,6 +22,9 @@ public sealed class AccompanimentContext
     public bool IsCompoundTriple { get; init; }
     public string DetectedMode { get; init; } = "dorian";
     public int FinalisPitchClass { get; init; }
+    public ArpeggioPolicy ArpeggioPolicy { get; init; } = ArpeggioPolicy.Auto;
+    public double SecPerRow { get; init; }
+    public int Multispeed { get; init; } = 1;
 }
 
 public sealed class AccompanimentResult
