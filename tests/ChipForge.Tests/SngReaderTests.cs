@@ -293,6 +293,32 @@ public sealed class SngReaderTests : IDisposable
         Assert.Equal(2, fromFile.DetectedMultispeed);
     }
 
+    [Theory]
+    [InlineData(0x0C)] // 12 ticks (previously misdetected as 2x)
+    [InlineData(0x18)] // 24 ticks (previously misdetected as 4x)
+    public void ReadBytes_FooterlessGts5_AlwaysReturnsMultispeed1_AndRespectsOverride(byte tempoData)
+    {
+        byte[] sng = BuildMinimalSngBytes(
+            magic: "GTS5",
+            tempoData: tempoData,
+            appendGtUltraFooter: false);
+
+        ParsedSngSong parsed = SngReader.ReadBytes(sng);
+        Assert.Equal(1, parsed.DetectedMultispeed);
+        Assert.Equal(tempoData, parsed.InitialTempoTicks);
+        Assert.InRange(
+            parsed.SecPerRow,
+            Math.Clamp(tempoData / GmPrograms.PalFps, 0.02, 0.60) - 1e-4,
+            Math.Clamp(tempoData / GmPrograms.PalFps, 0.02, 0.60) + 1e-4);
+
+        ParsedSngSong overridden = SngReader.ReadBytes(sng, multispeedOverride: 2);
+        Assert.Equal(1, overridden.DetectedMultispeed);
+        Assert.InRange(
+            overridden.SecPerRow,
+            Math.Clamp(tempoData / (GmPrograms.PalFps * 2.0), 0.02, 0.60) - 1e-4,
+            Math.Clamp(tempoData / (GmPrograms.PalFps * 2.0), 0.02, 0.60) + 1e-4);
+    }
+
     [Fact]
     public void ComputeRowTimestamps_HandlesGlobalChannelLocalAndFunkTempo()
     {

@@ -3130,11 +3130,24 @@ public static partial class Stage3Fx
                         }
                     }
 
-                    if (row.Cmd == Gt2Constants.CmdStopFilter && row.Data == 0)
+                    if (row.Cmd == Gt2Constants.CmdStopFilter)
                     {
-                        // GT2 filter stop halts FTBL execution/sweeps while hardware $D417 remains latched.
+                        // GT2 filter stop (0x0B xx) halts FTBL execution/sweeps; 0x00 leaves $D417 latched,
+                        // non-zero overrides resonance/routing ($D417 = xx).
                         stoppedOnRow = true;
                         postRowHasSweep = false;
+                        if (row.Data != 0)
+                        {
+                            postRowMask = row.Data & 0x07;
+                            postRowRes = (byte)((row.Data >> 4) & 0x0F);
+                        }
+                    }
+                    else if (row.Cmd == Gt2Constants.CmdSetFilterCutoff)
+                    {
+                        // GT2 0x0C xx writes $D416 cutoff directly, diverging from the active table state/sweep.
+                        postRowCut = row.Data;
+                        postRowHasSweep = false;
+                        stoppedOnRow = true;
                     }
                     else if (row.Cmd == Gt2Constants.CmdSetFilterPtr)
                     {
@@ -3147,15 +3160,19 @@ public static partial class Stage3Fx
                         else if (TryGetFilterHardwareProps(row.Data, out byte cMode, out int cCut, out byte cRes, out bool cSweep))
                         {
                             int cMask = ftRRef[row.Data - 1] & 0x07;
-                            if (!anyPerNoteTriggerOnRow
-                                && !stoppedOnRow
-                                && postRowFp > 0
-                                && !postRowHasSweep
+                            bool sameStaticState = !postRowHasSweep
                                 && !cSweep
                                 && cMask == postRowMask
                                 && cMode == postRowMode
                                 && cCut == postRowCut
-                                && cRes == postRowRes)
+                                && cRes == postRowRes;
+                            bool sameActiveSweep = postRowHasSweep
+                                && cSweep
+                                && row.Data == postRowFp;
+                            if (!anyPerNoteTriggerOnRow
+                                && !stoppedOnRow
+                                && postRowFp > 0
+                                && (sameStaticState || sameActiveSweep))
                             {
                                 chRows[ch][r].Cmd = Gt2Constants.CmdNone;
                                 chRows[ch][r].Data = 0;
