@@ -1362,4 +1362,106 @@ public class FilterTimelineViterbiTests
         Assert.Equal(4, incMid);
         Assert.Equal(1, incEnd);
     }
+
+    [Fact]
+    public void ApplyStage3FilterSovereignty_RedundantMidNoteSweepCmdSetFilterPtr_StrippedOnlyWhenUninterrupted()
+    {
+        var tables = new SongTables();
+        tables.WtL.AddRange([0x21, 0xFF]);
+        tables.WtR.AddRange([0x00, 0x00]);
+        // fp=1: BP sweep on V2 (mask=0x04), starting cutoff 0x8B, sweep +01/-2C, end cutoff 0x07
+        const int fpSweep = 1;
+        tables.FtL.AddRange([0xA0, 0x00, 0x01, 0x00, 0xFF]);
+        tables.FtR.AddRange([0xE4, 0x8B, 0xD4, 0x07, 0x00]);
+        // fp=6: competing BP sweep on V1 (mask=0x02)
+        const int fpOther = 6;
+        tables.FtL.AddRange([0xA0, 0x00, 0x01, 0x00, 0xFF]);
+        tables.FtR.AddRange([0xE2, 0x8B, 0xD4, 0x07, 0x00]);
+
+        List<InstrumentDef> MakeInstruments() =>
+        [
+            new() { Id = 1, Name = "DryLead", Ad = 0x29, Sr = 0xA6, WtPtr = 1, FtPtr = 0, FirstWave = 0x21, IsExplicitlyDryLayer = true },
+            new() { Id = 2, Name = "CelloV2", Ad = 0x29, Sr = 0xA6, WtPtr = 1, FtPtr = fpSweep, FirstWave = 0x21, IsPerNoteFilter = true },
+            new() { Id = 3, Name = "CelloV1", Ad = 0x29, Sr = 0xA6, WtPtr = 1, FtPtr = fpOther, FirstWave = 0x21, IsPerNoteFilter = true },
+        ];
+
+        TrackerRow[][] MakeEmptyRows(int totalRows)
+        {
+            var rows = new TrackerRow[3][];
+            for (int c = 0; c < 3; c++)
+            {
+                rows[c] = new TrackerRow[totalRows];
+                for (int r = 0; r < totalRows; r++)
+                    rows[c][r] = TrackerRow.Empty;
+            }
+            return rows;
+        }
+
+        // Case 1: Redundant mid-note 0x0A fpSweep on rest row 2 with no intervening filter change -> MUST be stripped.
+        {
+            var chRows = MakeEmptyRows(6);
+            var chActiveEv = new QuantizedEvent?[3][] { new QuantizedEvent?[6], new QuantizedEvent?[6], new QuantizedEvent?[6] };
+            chRows[2][0] = new TrackerRow { Note = 0x84, Inst = 2, Cmd = Gt2Constants.CmdSetSr, Data = 0xD8 };
+            chRows[2][2] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetFilterPtr, Data = (byte)fpSweep };
+            var insts = MakeInstruments();
+            Stage3Fx.ApplyStage3FilterSovereignty(
+                chRows, chActiveEv, totalRows: 6, insts, tables,
+                new Dictionary<int, int> { [1] = 0, [2] = fpSweep, [3] = fpOther },
+                secFtMap: null, getSecIdFn: _ => 0,
+                dryTwinFallbacks: null, secPerRow: 0.08);
+            Assert.Equal(Gt2Constants.CmdNone, chRows[2][2].Cmd);
+            Assert.Equal((byte)0, chRows[2][2].Data);
+        }
+
+        // Case 2: Competing voice loads fpOther on row 1 between note-on (row 0) and rest row (row 2) -> 0x0A fpSweep MUST be preserved.
+        {
+            var chRows = MakeEmptyRows(6);
+            var chActiveEv = new QuantizedEvent?[3][] { new QuantizedEvent?[6], new QuantizedEvent?[6], new QuantizedEvent?[6] };
+            chRows[2][0] = new TrackerRow { Note = 0x84, Inst = 2, Cmd = Gt2Constants.CmdSetSr, Data = 0xD8 };
+            chRows[1][1] = new TrackerRow { Note = 0x8E, Inst = 3 };
+            chRows[2][2] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetFilterPtr, Data = (byte)fpSweep };
+            var insts = MakeInstruments();
+            Stage3Fx.ApplyStage3FilterSovereignty(
+                chRows, chActiveEv, totalRows: 6, insts, tables,
+                new Dictionary<int, int> { [1] = 0, [2] = fpSweep, [3] = fpOther },
+                secFtMap: null, getSecIdFn: _ => 0,
+                dryTwinFallbacks: null, secPerRow: 0.08);
+            Assert.Equal(Gt2Constants.CmdSetFilterPtr, chRows[2][2].Cmd);
+            Assert.Equal((byte)fpSweep, chRows[2][2].Data);
+        }
+
+        // Case 3: Intervening CmdStopFilter (0x0B 00) halts sweep on row 1 -> 0x0A fpSweep restart on row 2 MUST be preserved.
+        {
+            var chRows = MakeEmptyRows(6);
+            var chActiveEv = new QuantizedEvent?[3][] { new QuantizedEvent?[6], new QuantizedEvent?[6], new QuantizedEvent?[6] };
+            chRows[2][0] = new TrackerRow { Note = 0x84, Inst = 2, Cmd = Gt2Constants.CmdSetSr, Data = 0xD8 };
+            chRows[0][1] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdStopFilter, Data = 0x00 };
+            chRows[2][2] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetFilterPtr, Data = (byte)fpSweep };
+            var insts = MakeInstruments();
+            Stage3Fx.ApplyStage3FilterSovereignty(
+                chRows, chActiveEv, totalRows: 6, insts, tables,
+                new Dictionary<int, int> { [1] = 0, [2] = fpSweep, [3] = fpOther },
+                secFtMap: null, getSecIdFn: _ => 0,
+                dryTwinFallbacks: null, secPerRow: 0.08);
+            Assert.Equal(Gt2Constants.CmdSetFilterPtr, chRows[2][2].Cmd);
+            Assert.Equal((byte)fpSweep, chRows[2][2].Data);
+        }
+
+        // Case 4: Intervening CmdSetFilterCutoff (0x0C xx) overrides $D416 on row 1 -> 0x0A fpSweep restore on row 2 MUST be preserved.
+        {
+            var chRows = MakeEmptyRows(6);
+            var chActiveEv = new QuantizedEvent?[3][] { new QuantizedEvent?[6], new QuantizedEvent?[6], new QuantizedEvent?[6] };
+            chRows[2][0] = new TrackerRow { Note = 0x84, Inst = 2, Cmd = Gt2Constants.CmdSetSr, Data = 0xD8 };
+            chRows[0][1] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetFilterCutoff, Data = 0x20 };
+            chRows[2][2] = new TrackerRow { Note = Gt2Constants.NoteRest, Cmd = Gt2Constants.CmdSetFilterPtr, Data = (byte)fpSweep };
+            var insts = MakeInstruments();
+            Stage3Fx.ApplyStage3FilterSovereignty(
+                chRows, chActiveEv, totalRows: 6, insts, tables,
+                new Dictionary<int, int> { [1] = 0, [2] = fpSweep, [3] = fpOther },
+                secFtMap: null, getSecIdFn: _ => 0,
+                dryTwinFallbacks: null, secPerRow: 0.08);
+            Assert.Equal(Gt2Constants.CmdSetFilterPtr, chRows[2][2].Cmd);
+            Assert.Equal((byte)fpSweep, chRows[2][2].Data);
+        }
+    }
 }

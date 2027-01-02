@@ -168,7 +168,7 @@ public static class SngReader
         }
         int detectedMs = body.HasGtUltraFooter
             ? body.DetectedMultispeed
-            : (tempoTicks >= 18 ? 4 : tempoTicks >= 9 ? 2 : 1);
+            : 1;
         int effectiveMs = multispeedOverride ?? detectedMs;
         double frameHz = body.IsNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
         double tickHz = frameHz * (effectiveMs == 0 ? 0.5 : Math.Max(1, effectiveMs));
