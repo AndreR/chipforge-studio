@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 5.7,
-      "visual_id": 249,
+      "visual_id": 254,
       "total_restarts": 0,
       "tiers": [
         {
@@ -174,7 +174,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 3.9,
-      "visual_id": 250,
+      "visual_id": 255,
       "total_restarts": 0,
       "tiers": [
         {
@@ -245,7 +245,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -11,
-      "visual_id": 251,
+      "visual_id": 256,
       "total_restarts": 0,
       "tiers": [
         {
@@ -749,7 +749,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -5.5,
-      "visual_id": 252,
+      "visual_id": 257,
       "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
@@ -1540,7 +1540,7 @@
       "velocity_band": "mid",
       "articulation": "legato",
       "loudness_db": -5.5,
-      "visual_id": 253,
+      "visual_id": 258,
       "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
@@ -2722,14 +2722,14 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 3.8046653,
+          "loss": 3.8045573,
           "quality_profile": {
-            "attack_slope_err": 0.38145941,
+            "attack_slope_err": 0.38146043,
             "sustain_dropout_frac": 0,
-            "erb_attack": 1.5666809,
-            "erb_early_sustain": 1.4848413,
-            "erb_late_sustain": 1.4220276,
-            "erb_release": 1.3039248,
+            "erb_attack": 1.5666728,
+            "erb_early_sustain": 1.484988,
+            "erb_late_sustain": 1.4218833,
+            "erb_release": 1.3039789,
             "roughness_excess": 0,
             "dc_drift_excess": 0,
             "filter_resonance": 0
@@ -2786,8 +2786,8 @@
             }
           ],
           "origin": "inherited",
-          "source_multispeed": 2,
-          "source_updated_utc": "2026-12-29T14:21:18.7262871Z"
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-29T17:22:50.5142177Z"
         }
       ]
     },
@@ -3535,5 +3535,5 @@
       "delta_loss": 0.35391986
     }
   },
-  "updated_utc": "2026-12-30T08:27:09.4654782Z"
+  "updated_utc": "2027-01-02T16:35:04.1776828Z"
 }

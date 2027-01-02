@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -1.1,
-      "visual_id": 379,
+      "visual_id": 442,
       "total_restarts": 0,
       "effort": "exhaustive",
       "tiers": [
@@ -2070,16 +2070,16 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 36.137825,
+          "loss": 36.13751,
           "quality_profile": {
-            "attack_slope_err": 0.21117593,
-            "sustain_dropout_frac": 0.0058758142,
-            "erb_attack": 0.9055988,
-            "erb_early_sustain": 0.91534376,
-            "erb_late_sustain": 0.8667815,
-            "erb_release": 1.5052136,
+            "attack_slope_err": 0.21117072,
+            "sustain_dropout_frac": 0.005876251,
+            "erb_attack": 0.9056082,
+            "erb_early_sustain": 0.91532314,
+            "erb_late_sustain": 0.8667998,
+            "erb_release": 1.5052404,
             "roughness_excess": 0,
-            "dc_drift_excess": 0.09251587,
+            "dc_drift_excess": 0.09251652,
             "filter_resonance": 0
           },
           "table_cost": {
@@ -2127,7 +2127,7 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-29T14:18:33.3501683Z"
+          "source_updated_utc": "2026-12-29T17:21:07.1100317Z"
         },
         {
           "kind": "filtered_1v",
@@ -3276,5 +3276,5 @@
       "delta_loss": 3.3246417
     }
   },
-  "updated_utc": "2026-12-29T14:21:18.7262871Z"
+  "updated_utc": "2027-01-02T16:31:12.6658265Z"
 }

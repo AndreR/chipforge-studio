@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -0.6,
-      "visual_id": 344,
+      "visual_id": 391,
       "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
@@ -83,15 +83,15 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 0.49870953,
+          "loss": 0.49852833,
           "quality_profile": {
             "attack_slope_err": 0.009578586,
             "sustain_dropout_frac": 0,
-            "erb_attack": 0.3751359,
-            "erb_early_sustain": 0.4392073,
-            "erb_late_sustain": 0.49366832,
-            "erb_release": 0.89217514,
-            "roughness_excess": 0.05536846,
+            "erb_attack": 0.3751487,
+            "erb_early_sustain": 0.4391889,
+            "erb_late_sustain": 0.49374485,
+            "erb_release": 0.89216864,
+            "roughness_excess": 0.055360362,
             "dc_drift_excess": 0,
             "filter_resonance": 15
           },
@@ -152,8 +152,8 @@
             }
           ],
           "origin": "inherited",
-          "source_multispeed": 2,
-          "source_updated_utc": "2026-12-29T14:21:18.7262871Z"
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-29T17:09:16.7477549Z"
         }
       ]
     },
@@ -564,5 +564,5 @@
       "delta_loss": -0.11544117
     }
   },
-  "updated_utc": "2026-12-30T08:27:09.4654782Z"
+  "updated_utc": "2027-01-02T16:35:04.1776828Z"
 }
