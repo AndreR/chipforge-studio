@@ -7,7 +7,10 @@ const STORE_HANDLES = "handles";
 const STORE_LRU = "lru";
 const STORE_PLAYLISTS = "playlists";
 const HVSC_ONLINE_MD5_KEY = "__hvsc_online_md5__";
+const HVSC_ONLINE_STIL_KEY = "__hvsc_online_stil__";
 const META_HVSC_KEY = "hvsc_meta";
+const META_STIL_KEY = "stil_meta";
+const MAX_STIL_BYTES = 10 * 1024 * 1024;
 const META_CLEANUP_KEY = "cleanup_old_lib_db";
 const LEGACY_LIB_DB_NAME = "cf_library_db";
 const HANDLE_KEY_LOCAL_DIR = "localDir";
@@ -158,6 +161,82 @@ export function parseHvscCatalogFromMd5(text, source = "hvsc") {
 
   entries.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
   return { entries, md5Map, hvscCount: entries.length };
+}
+
+/**
+ * Parses HVSC STIL.txt (ISO-8859-1) into a Map<lowerRelPath, rawBlock>.
+ * Individual blocks are only structured on demand when viewed.
+ */
+export function parseStilText(text) {
+  const map = new Map();
+  if (typeof text !== "string" || !text.length) return map;
+  const lines = text.split(/\r?\n/);
+  let curKey = "";
+  let curLines = [];
+  const flush = () => {
+    if (curKey && curLines.length) {
+      map.set(curKey, curLines.join("\n"));
+    }
+    curKey = "";
+    curLines = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || line.startsWith("#")) {
+      flush();
+      continue;
+    }
+    if (line.startsWith("/") && HVSC_EXT_RE.test(line.trim())) {
+      flush();
+      const norm = normalizeRelPath(line.trim());
+      if (norm) curKey = norm.toLowerCase();
+      continue;
+    }
+    if (curKey) {
+      curLines.push(line);
+    }
+  }
+  flush();
+  return map;
+}
+
+/**
+ * Structures a raw STIL entry block into subtune sections and labeled fields.
+ */
+export function formatStilEntry(rawBlock) {
+  const sections = [];
+  if (typeof rawBlock !== "string" || !rawBlock.trim()) return sections;
+  let cur = { subtune: null, fields: [] };
+  let curField = null;
+  const flushSection = () => {
+    if (cur.fields.length || cur.subtune !== null) {
+      sections.push(cur);
+    }
+  };
+  const lines = rawBlock.split(/\r?\n/);
+  for (const line of lines) {
+    const subMatch = /^\s*\(#(\d+)\)\s*$/.exec(line);
+    if (subMatch) {
+      flushSection();
+      cur = { subtune: Number(subMatch[1]), fields: [] };
+      curField = null;
+      continue;
+    }
+    const fieldMatch = /^\s{0,4}([A-Z]+):\s?(.*)$/.exec(line);
+    if (fieldMatch && /^(TITLE|NAME|ARTIST|AUTHOR|COMMENT)$/.test(fieldMatch[1])) {
+      curField = { key: fieldMatch[1], value: fieldMatch[2].trimEnd() };
+      cur.fields.push(curField);
+      continue;
+    }
+    if (curField && line.trim()) {
+      curField.value += `\n${line.trim()}`;
+    } else if (line.trim()) {
+      curField = { key: "COMMENT", value: line.trim() };
+      cur.fields.push(curField);
+    }
+  }
+  flushSection();
+  return sections;
 }
 
 function idbGet(db, storeName, key) {
@@ -374,9 +453,14 @@ export function createLibraryController(deps) {
     localRelPathLower: new Map(), // lower(relPath) -> relPath (for Songlengths fast-path)
     localFastPath: false,
     localMd5Map: null,
+    localStilFile: null,
+    localStilMap: null,
     // Online HVSC state
     hvscEntries: [],
     hvscMeta: null, // { fetchedAt, etag, lastModified, entryCount, source, version }
+    onlineStilMap: null,
+    onlineStilMeta: null,
+    stilFetchInflight: null,
     hvscLatestVersion: 0,
     hvscUpdateChecked: false,
     // Playlists state
@@ -1563,6 +1647,8 @@ export function createLibraryController(deps) {
     state.localFileMapLower.clear();
     state.localFastPath = false;
     state.localMd5Map = null;
+    state.localStilFile = null;
+    state.localStilMap = null;
 
     try {
       // Resolve C64Music subfolder upfront so both fast-path and generic walk use the same root handle.
@@ -1636,6 +1722,11 @@ export function createLibraryController(deps) {
                     state.localMd5Map = parsed.md5Map;
                     onSonglengthsParsed?.(parsed.md5Map);
                   }
+                } catch { /* ignore */ }
+              } else if (/^stil\.txt$/i.test(name) && (!state.localStilFile || /documents\//i.test(rel))) {
+                try {
+                  const sf = await child.getFile();
+                  if (sf.size <= MAX_STIL_BYTES) state.localStilFile = sf;
                 } catch { /* ignore */ }
               }
               scanned++;
@@ -1711,6 +1802,8 @@ export function createLibraryController(deps) {
     state.localRelPathLower.clear();
     state.localFastPath = false;
     state.localMd5Map = null;
+    state.localStilFile = null;
+    state.localStilMap = null;
     state.dirPrefix = "";
     await idbDeleteMany(state.db, STORE_HANDLES, [HANDLE_KEY_LOCAL_DIR]);
     updateBadges();
@@ -1719,9 +1812,8 @@ export function createLibraryController(deps) {
     onStatus?.("idle", "Local folder disconnected");
   }
 
-  async function importWebkitDirectoryFiles(fileList) {
-    const files = Array.from(fileList || []).filter(Boolean);
-    if (!files.length) return;
+  async function importNormalizedFileEntries(pairs, rootName, eventName) {
+    if (!pairs.length) return;
     setBusy(true, "Indexing selected folder…");
     state.localDirHandle = null;
     state.localNeedsReconnect = false;
@@ -1729,25 +1821,21 @@ export function createLibraryController(deps) {
     state.localFileMapLower.clear();
     state.localFastPath = false;
     state.localMd5Map = null;
+    state.localStilFile = null;
+    state.localStilMap = null;
 
     try {
-      const firstRel = files[0].webkitRelativePath || files[0].name;
-      const rootName = firstRel.includes("/") ? firstRel.split("/")[0] : "Local folder";
-      const stripRoot = (f) => {
-        const raw = (f.webkitRelativePath || f.name).replace(/\\/g, "/");
-        if (raw.startsWith(`${rootName}/`)) return normalizeRelPath(raw.slice(rootName.length + 1));
-        return normalizeRelPath(raw);
-      };
-
       let md5File = null;
       const seenRel = new Set();
       const entries = [];
-      for (let i = 0; i < files.length; i++) {
-        const f = files[i];
-        const rel = stripRoot(f);
+      for (let i = 0; i < pairs.length; i++) {
+        const { file: f, rel } = pairs[i];
         if (!rel) continue;
         if (/^songlengths\.md5$/i.test(f.name) && (!md5File || /documents\//i.test(rel))) {
           md5File = f;
+        }
+        if (/^stil\.txt$/i.test(f.name) && f.size <= MAX_STIL_BYTES && (!state.localStilFile || /documents\//i.test(rel))) {
+          state.localStilFile = f;
         }
         if (SONG_EXT_RE.test(f.name)) {
           const lower = rel.toLowerCase();
@@ -1764,7 +1852,6 @@ export function createLibraryController(deps) {
         const parsed = parseHvscCatalogFromMd5(text, "local");
         state.localMd5Map = parsed.md5Map;
         onSonglengthsParsed?.(parsed.md5Map);
-        // Enrich matching local entries with durations & MD5
         const metaByLower = new Map();
         for (const pe of parsed.entries) metaByLower.set(pe.relPath.toLowerCase(), pe);
         for (let i = 0; i < entries.length; i++) {
@@ -1783,7 +1870,7 @@ export function createLibraryController(deps) {
       state.localDirName = rootName;
       indexLocalRelPaths();
       onStatus?.("ok", `Indexed ${entries.length.toLocaleString()} local songs`);
-      trackOnce?.("/player/event/library_local_webkitdir");
+      if (eventName) trackOnce?.(eventName);
     } catch (e) {
       onError?.(String(e));
     } finally {
@@ -1792,6 +1879,32 @@ export function createLibraryController(deps) {
       updateHeaderBars();
       applyFilters();
     }
+  }
+
+  async function importWebkitDirectoryFiles(fileList) {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    const firstRel = files[0].webkitRelativePath || files[0].name;
+    const rootName = firstRel.includes("/") ? firstRel.split("/")[0] : "Local folder";
+    const pairs = files.map((file) => {
+      const raw = (file.webkitRelativePath || file.name).replace(/\\/g, "/");
+      const stripped = raw.startsWith(`${rootName}/`) ? raw.slice(rootName.length + 1) : raw;
+      return { file, rel: normalizeRelPath(stripped) };
+    });
+    await importNormalizedFileEntries(pairs, rootName, "/player/event/library_local_webkitdir");
+  }
+
+  async function importDroppedFiles(relFiles, rootName = "Dropped folder") {
+    const items = Array.isArray(relFiles) ? relFiles : [];
+    if (!items.length) return;
+    const pairs = items
+      .filter((it) => it?.file)
+      .map((it) => {
+        const raw = String(it.relPath || it.file.name).replace(/\\/g, "/");
+        const stripped = rootName && raw.startsWith(`${rootName}/`) ? raw.slice(rootName.length + 1) : raw;
+        return { file: it.file, rel: normalizeRelPath(stripped) };
+      });
+    await importNormalizedFileEntries(pairs, rootName, "/player/event/library_local_drop");
   }
 
   async function loadOnlineHvscIndex(forceRefresh = false) {
@@ -1856,12 +1969,124 @@ export function createLibraryController(deps) {
     }
   }
 
+  async function ensureLocalStilMap() {
+    if (state.localStilMap) return state.localStilMap;
+    let file = state.localStilFile;
+    if (!file && state.localDirHandle) {
+      const docsDir = await tryGetChildDir(state.localDirHandle, ["DOCUMENTS", "documents", "Documents"]);
+      if (docsDir) file = await tryGetChildFile(docsDir, ["STIL.txt", "stil.txt"]);
+      if (!file) file = await tryGetChildFile(state.localDirHandle, ["STIL.txt", "stil.txt"]);
+      if (file && file.size <= MAX_STIL_BYTES) state.localStilFile = file;
+      else file = null;
+    }
+    if (!file || file.size > MAX_STIL_BYTES) return null;
+    try {
+      const buf = await file.arrayBuffer();
+      const text = new TextDecoder("iso-8859-1", { fatal: false }).decode(buf);
+      state.localStilMap = parseStilText(text);
+      return state.localStilMap;
+    } catch {
+      return null;
+    }
+  }
+
+  async function ensureOnlineStilMap(allowFetch) {
+    if (state.onlineStilMap) return { map: state.onlineStilMap, meta: state.onlineStilMeta, fetched: false };
+    if (state.db) {
+      const [meta, rawText] = await Promise.all([
+        idbGet(state.db, STORE_META, META_STIL_KEY),
+        idbGet(state.db, STORE_ENTRIES, HVSC_ONLINE_STIL_KEY)
+      ]);
+      if (typeof rawText === "string" && rawText.length) {
+        state.onlineStilMap = parseStilText(rawText);
+        state.onlineStilMeta = meta || { source: "online", version: 0, fetchedAt: 0 };
+        return { map: state.onlineStilMap, meta: state.onlineStilMeta, fetched: false };
+      }
+    }
+    if (!allowFetch) return null;
+    if (state.stilFetchInflight) return state.stilFetchInflight;
+    const promise = (async () => {
+      try {
+        if (typeof resolveHvscApi !== "function") {
+          throw new Error(t("hvscApiError", "Could not reach the HVSC API ({0}).").replace("{0}", "unavailable"));
+        }
+        const mirror = await resolveHvscApi();
+        updateDisclaimerLink(mirror);
+        const stilUrl = `${mirror.baseUrl}DOCUMENTS/STIL.txt`;
+        const fetchOpts = { referrerPolicy: "no-referrer" };
+        if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
+          fetchOpts.signal = AbortSignal.timeout(30000);
+        }
+        const resp = await fetch(stilUrl, fetchOpts);
+        if (!resp.ok) throw new Error(`Could not fetch STIL.txt (${resp.status})`);
+        if (resp.url && typeof isAllowedHvscMirrorUrl === "function" && !isAllowedHvscMirrorUrl(resp.url, mirror)) {
+          throw new Error(t("hvscRedirectBlocked", "Blocked unexpected redirect outside the HVSC mirror."));
+        }
+        const buf = await readResponseWithLimit(resp, MAX_STIL_BYTES);
+        const text = new TextDecoder("iso-8859-1", { fatal: false }).decode(buf);
+        const parsed = parseStilText(text);
+        if (!parsed.size) throw new Error("STIL.txt contained no recognizable entries.");
+        const meta = {
+          source: "online",
+          version: mirror.version || 0,
+          fetchedAt: Date.now(),
+          entryCount: parsed.size
+        };
+        state.onlineStilMap = parsed;
+        state.onlineStilMeta = meta;
+        const savedOk = await idbPut(state.db, STORE_ENTRIES, HVSC_ONLINE_STIL_KEY, text);
+        if (savedOk) await idbPut(state.db, STORE_META, META_STIL_KEY, meta);
+        trackOnce?.("/player/event/stil_loaded_online");
+        return { map: parsed, meta, fetched: true };
+      } finally {
+        state.stilFetchInflight = null;
+      }
+    })();
+    state.stilFetchInflight = promise;
+    return promise;
+  }
+
+  async function lookupStilInfo(relPath, { allowFetch = false } = {}) {
+    const normalized = normalizeRelPath(relPath);
+    if (!normalized) return null;
+    const key = normalized.toLowerCase();
+
+    const localMap = await ensureLocalStilMap();
+    if (localMap) {
+      const raw = localMap.get(key) || "";
+      return {
+        found: Boolean(raw),
+        source: "local",
+        version: 0,
+        relPath: normalized,
+        raw,
+        sections: raw ? formatStilEntry(raw) : [],
+        cached: true
+      };
+    }
+
+    const online = await ensureOnlineStilMap(allowFetch);
+    if (!online) return null;
+    const raw = online.map.get(key) || "";
+    return {
+      found: Boolean(raw),
+      source: "online",
+      version: Number(online.meta?.version) || 0,
+      relPath: normalized,
+      raw,
+      sections: raw ? formatStilEntry(raw) : [],
+      cached: !online.fetched
+    };
+  }
+
   async function clearOnlineHvscIndex() {
     state.hvscEntries = [];
     state.hvscMeta = null;
+    state.onlineStilMap = null;
+    state.onlineStilMeta = null;
     state.dirPrefix = "";
-    await idbDeleteMany(state.db, STORE_ENTRIES, [HVSC_ONLINE_MD5_KEY]);
-    await idbDeleteMany(state.db, STORE_META, [META_HVSC_KEY]);
+    await idbDeleteMany(state.db, STORE_ENTRIES, [HVSC_ONLINE_MD5_KEY, HVSC_ONLINE_STIL_KEY]);
+    await idbDeleteMany(state.db, STORE_META, [META_HVSC_KEY, META_STIL_KEY]);
     if (typeof onHvscIndexCleared === "function") await onHvscIndexCleared();
     if (state.localMd5Map && state.localMd5Map.size > 0) {
       onSonglengthsParsed?.(state.localMd5Map);
@@ -2120,6 +2345,8 @@ export function createLibraryController(deps) {
     tryResolveLocalHvsc,
     readLocalEntryFile,
     readOnlineHvscBytes,
+    importDroppedFiles,
+    lookupStilInfo,
     makeHvscEntry,
     hasLocalConnected
   };
