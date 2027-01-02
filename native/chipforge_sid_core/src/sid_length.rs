@@ -18,6 +18,14 @@ const SHORT_LOOP_DOUBLE_SEC: f64 = 30.0;
 const ANCHOR_LEN: usize = 8;
 const MAX_CANDIDATES: usize = 128;
 
+/// Approximate MOS 6581/8580 hardware envelope release durations (seconds) per SR low nibble.
+/// Prevents ambient/pad tunes with long gate-off release tails (e.g. R=0xD..0xF = 9–24s)
+/// from triggering premature silence-end detection.
+const SID_RELEASE_SEC: [f64; 16] = [
+    0.006, 0.024, 0.048, 0.072, 0.114, 0.168, 0.204, 0.240,
+    0.300, 0.750, 1.500, 2.400, 3.000, 9.000, 15.000, 24.000,
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidEndKind {
     Silence,
@@ -137,12 +145,37 @@ pub fn analyze_sid_structure(
     let mut had_audio = false;
     let mut last_active_frame = 0usize;
     let mut inactive_run = 0usize;
+    let mut release_rem = [[0.0f64; 3]; 3];
 
     for frame in 0..max_frames {
         machine.sid_d418_writes = 0;
         machine.step_cycles(frame_cycles, None);
 
-        let active = is_frame_active(&machine.sid_shadow_regs, num_sids, machine.sid_d418_writes);
+        let mut active = is_frame_active(&machine.sid_shadow_regs, num_sids, machine.sid_d418_writes);
+        let mut release_ringing = false;
+        for c in 0..num_sids {
+            let vol = machine.sid_shadow_regs[c][24] & 0x0F;
+            for v in 0..3 {
+                let base = v * 7;
+                let ctrl = machine.sid_shadow_regs[c][base + 4];
+                if vol == 0 {
+                    release_rem[c][v] = 0.0;
+                } else if (ctrl & 0x01) != 0 && (ctrl & 0xF0) != 0 {
+                    let sr = machine.sid_shadow_regs[c][base + 6];
+                    let rel_nibble = (sr & 0x0F) as usize;
+                    // Decay/release tail is still audible while the hardware envelope drains.
+                    release_rem[c][v] = SID_RELEASE_SEC[rel_nibble] * frame_hz;
+                } else if release_rem[c][v] > 0.0 {
+                    release_rem[c][v] = (release_rem[c][v] - 1.0).max(0.0);
+                    if release_rem[c][v] > 0.0 && (ctrl & 0xF0) != 0 {
+                        release_ringing = true;
+                    }
+                }
+            }
+        }
+        if !active && release_ringing {
+            active = true;
+        }
         if active {
             had_audio = true;
             last_active_frame = frame;
@@ -451,5 +484,48 @@ mod tests {
         let report = analyze_sid_structure(&sid, Some(0), Some(false), 45.0).unwrap();
         assert_eq!(report.kind, SidEndKind::Fallback);
         assert_eq!(report.duration_sec, FALLBACK_DURATION_SEC);
+    }
+
+    #[test]
+    fn ignores_long_release_tail_without_false_silence_end() {
+        // Note plays 1.0s with R=0xE (15s hardware release) and vol=15, gates off for 6.0s
+        // (would previously trigger SILENCE_END_SEC=4.0), then re-triggers with R=0x0 and stops
+        // cleanly by setting vol=0 at 10.0s.
+        let mut code = vec![0u8; 0x70];
+        let init = [
+            0xA9, 0x0F, 0x8D, 0x18, 0xD4, // vol = 15
+            0xA9, 0xAE, 0x8D, 0x06, 0xD4, // SR = 0xAE (long 15s release)
+            0xA9, 0x41, 0x8D, 0x04, 0xD4, // pulse + gate on
+            0xA9, 0x00, 0x85, 0x02, 0x85, 0x03, // 16-bit frame counter in $02/$03
+            0x60,
+        ];
+        code[..init.len()].copy_from_slice(&init);
+        // play ($1020): increment 16-bit counter ($02 lo, $03 hi)
+        // t == 50  (1.0s): gate off ($40) -> 15s release rings while vol stays 15
+        // t == 350 (7.0s): gate on ($41)
+        // t == 450 (9.0s): gate off ($00), vol=0 -> true silence end
+        let play = [
+            0xE6, 0x02, 0xD0, 0x02, 0xE6, 0x03, // +0..+5: inc 16-bit counter
+            0xA5, 0x03, 0xC9, 0x00, 0xD0, 0x0B, // +6..+11: if hi != 0 -> +23
+            0xA5, 0x02, 0xC9, 50,   0xD0, 0x05, // +12..+17: if lo != 50 -> +23
+            0xA9, 0x40, 0x8D, 0x04, 0xD4,       // +18..+22: gate off (keep waveform/vol)
+            0xA5, 0x03, 0xC9, 0x01, 0xD0, 0x19, // +23..+28: if hi != 1 -> +54
+            0xA5, 0x02, 0xC9, 94,   0xD0, 0x05, // +29..+34: if lo != 94 (350) -> +40
+            0xA9, 0x41, 0x8D, 0x04, 0xD4,       // +35..+39: re-trigger
+            0xA5, 0x02, 0xC9, 194,  0xD0, 0x08, // +40..+45: if lo != 194 (450) -> +54
+            0xA9, 0x00, 0x8D, 0x04, 0xD4,       // +46..+50: gate off + waveform off
+            0x8D, 0x18, 0xD4,                   // +51..+53: vol = 0
+            0x60,                               // +54: rts
+        ];
+        code[0x20..0x20 + play.len()].copy_from_slice(&play);
+
+        let sid = build_test_psid(0x1000, 0x1000, 0x1020, &code);
+        let report = analyze_sid_structure(&sid, Some(0), Some(false), 60.0).unwrap();
+        assert_eq!(report.kind, SidEndKind::Silence);
+        assert!(
+            report.duration_sec > 9.0,
+            "ambient release tail caused premature silence cutoff at {:.3}s",
+            report.duration_sec
+        );
     }
 }
