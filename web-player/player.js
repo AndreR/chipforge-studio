@@ -730,8 +730,12 @@ function detectBrowserLang() {
   const nav = (navigator.language || "en").slice(0, 2).toLowerCase();
   return SUPPORTED_LANGS.includes(nav) ? nav : "en";
 }
-function t(key, fallback) {
-  return (i18nDict && i18nDict[key]) || fallback;
+function t(key, fallback, ...args) {
+  let s = (i18nDict && i18nDict[key]) || fallback;
+  if (args.length) {
+    s = s.replace(/\{(\d+)\}/g, (_, i) => (args[Number(i)] !== undefined ? String(args[Number(i)]) : `{${i}}`));
+  }
+  return s;
 }
 function applyI18nDom() {
   document.documentElement.lang = currentLang;
@@ -1088,7 +1092,7 @@ function setStatus(state, text) {
 function showError(msg) {
   el.errorBanner.textContent = msg;
   el.errorBanner.hidden = !msg;
-  if (msg) setStatus("error", "Error");
+  if (msg) setStatus("error", t("statusError", "Error"));
 }
 
 function durationSec() {
@@ -3053,10 +3057,10 @@ async function shareCurrentSong() {
   if (directUrl) {
     try {
       await navigator.clipboard.writeText(directUrl);
-      setStatus("ok", "Share link copied to clipboard");
+      setStatus("ok", t("shareCopied", "Share link copied to clipboard"));
       trackOnce("/player/event/share_link_copied");
     } catch {
-      window.prompt("Copy shareable link:", directUrl);
+      window.prompt(t("sharePrompt", "Copy shareable link:"), directUrl);
     }
     return;
   }
@@ -3086,16 +3090,16 @@ async function shareCurrentSong() {
         })
       });
       await navigator.clipboard.write([item]);
-      setStatus("ok", "Share link copied to clipboard");
+      setStatus("ok", t("shareCopied", "Share link copied to clipboard"));
       trackOnce("/player/event/share_link_copied");
       return;
     } catch {
       if (tooLarge) {
-        setStatus("idle", "Song too large for URL hash — host the file and use ?url=...");
+        setStatus("idle", t("shareTooLarge", "Song too large for URL hash — host the file and use ?url=..."));
         return;
       }
       if (resolvedUrl) {
-        window.prompt("Copy shareable link:", resolvedUrl);
+        window.prompt(t("sharePrompt", "Copy shareable link:"), resolvedUrl);
         return;
       }
     }
@@ -3104,18 +3108,18 @@ async function shareCurrentSong() {
   try {
     const shareUrl = await buildHashUrl();
     if (!shareUrl) {
-      setStatus("idle", "Song too large for URL hash — host the file and use ?url=...");
+      setStatus("idle", t("shareTooLarge", "Song too large for URL hash — host the file and use ?url=..."));
       return;
     }
     try {
       await navigator.clipboard.writeText(shareUrl);
-      setStatus("ok", "Share link copied to clipboard");
+      setStatus("ok", t("shareCopied", "Share link copied to clipboard"));
       trackOnce("/player/event/share_link_copied");
     } catch {
-      window.prompt("Copy shareable link:", shareUrl);
+      window.prompt(t("sharePrompt", "Copy shareable link:"), shareUrl);
     }
   } catch {
-    showError("Could not encode share link in this browser.");
+    showError(t("shareEncodeError", "Could not encode share link in this browser."));
   }
 }
 
@@ -3210,7 +3214,7 @@ async function importSonglengthsMd5(file) {
     const hit = lookupSonglength(currentMeta.md5, currentMeta.subtuneIndex || 0);
     if (hit > 0) applySidDuration(hit);
   }
-  setStatus("ok", `Loaded Songlengths.md5 (${parsed.size.toLocaleString()} entries)`);
+  setStatus("ok", t("loadedSonglengths", "Loaded Songlengths.md5 ({0} entries)", parsed.size.toLocaleString()));
   trackOnce("/player/event/songlengths_loaded");
 }
 
@@ -3362,7 +3366,7 @@ function applyPlayingUi() {
   } else {
     el.tmSyncLamp.classList.remove("bar", "beat");
   }
-  if (currentMeta && el.engine.dataset.state !== "error") setStatus(playing ? "ok" : "idle", playing ? "Playing" : "Paused");
+  if (currentMeta && el.engine.dataset.state !== "error") setStatus(playing ? "ok" : "idle", playing ? t("statusPlaying", "Playing") : t("statusPaused", "Paused"));
   syncMediaSessionPlayback();
   syncWakeLock();
 }
@@ -3571,7 +3575,7 @@ async function tryResumeAudioCtx(timeoutMs = 250) {
 async function ensureAudioReady() {
   if (initPromise) return initPromise;
   initPromise = (async () => {
-    setStatus("busy", "Loading reSID-fp WASM…");
+    setStatus("busy", t("statusLoadingWasm", "Loading reSID-fp WASM…"));
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     audioCtx = new AudioCtx();
     // Kick off resume synchronously inside the user gesture for iOS Safari before any await.
@@ -3613,7 +3617,7 @@ async function ensureAudioReady() {
       playing = false;
       applyPlayingUi();
       trackEvent("/player/event/engine_error");
-      showError("AudioWorklet processor crashed — reload the page or open another song.");
+      showError(t("workletCrashed", "AudioWorklet processor crashed — reload the page or open another song."));
     };
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 4096;
@@ -3656,7 +3660,7 @@ async function ensureAudioReady() {
     for (let c = 0; c < chipIs6581.length; c++) {
       if (chipIs6581[c]) workletNode.port.postMessage({ type: "chipModel", chipIdx: c, is6581: true });
     }
-    setStatus("idle", "Engine ready");
+    setStatus("idle", t("statusEngineReady", "Engine ready"));
   })();
   try {
     await initPromise;
@@ -3682,7 +3686,7 @@ async function ensureAudioReady() {
 
 async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) {
   if (!arrayBuffer || arrayBuffer.byteLength > MAX_SNG_BYTES) {
-    showError(`File exceeds maximum supported song size (${Math.round(MAX_SNG_BYTES / (1024 * 1024))} MB).`);
+    showError(t("fileTooLarge", "File exceeds maximum supported song size ({0} MB).", Math.round(MAX_SNG_BYTES / (1024 * 1024))));
     return;
   }
   await ensureAudioReady();
@@ -3713,7 +3717,7 @@ async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) 
       normGainDb = cached.gainDb;
       applyNormGain(true);
     } else {
-      setStatus("busy", "Normalizing…");
+      setStatus("busy", t("statusNormalizing", "Normalizing…"));
       const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 4000));
       const res = await Promise.race([scanLoudnessForBytes(pendingLoad.bytes, 0, true, 180), timeout]);
       if (!pendingLoad || pendingLoad.loadId !== loadId) return;
@@ -3724,7 +3728,7 @@ async function loadSngBuffer(arrayBuffer, autoPlay, isLocalUpload, source = {}) 
       }
     }
   }
-  setStatus("busy", "Loading song…");
+  setStatus("busy", t("statusLoadingSong", "Loading song…"));
   workletNode.port.postMessage({ type: "load", loadId, seq, bytes: arrayBuffer, subtune: -1, autoPlay: wantPlay });
 }
 
@@ -3735,7 +3739,7 @@ async function playPlaylistIndex(idx, autoPlay = true, nextPlaylist = null) {
   try {
     if (item.demoId) {
       await ensureAudioReady();
-      setStatus("busy", `Loading ${item.name}…`);
+      setStatus("busy", t("statusLoadingItem", "Loading {0}…", item.name));
       const resp = await fetch(item.url);
       if (!resp.ok) throw new Error(`Demo track not found (${resp.status})`);
       const buf = await readResponseWithLimit(resp, MAX_SNG_BYTES);
@@ -3824,21 +3828,21 @@ async function loadRemoteUrl(rawUrl, autoPlay = true, opts = {}) {
     const parsed = new URL(rawUrl, location.href);
     const sameOriginHttp = parsed.protocol === "http:" && location.protocol === "http:" && parsed.origin === location.origin;
     if (parsed.protocol !== "https:" && !sameOriginHttp) {
-      showError("Only HTTPS or same-origin HTTP song URLs are allowed.");
+      showError(t("externalInvalidScheme", "Only HTTPS or same-origin HTTP song URLs are allowed."));
       return;
     }
     const hvscMirror = opts.hvscMirror || null;
     const isAllowlistedHvsc = Boolean(hvscMirror && isAllowedHvscMirrorUrl(parsed.href, hvscMirror));
     const skipConfirm = opts.confirmExternal === false && isAllowlistedHvsc;
     if (parsed.origin !== location.origin && !skipConfirm) {
-      const ok = window.confirm(`Load external song file from ${parsed.hostname}?\n\n${parsed.href}`);
+      const ok = window.confirm(t("externalConfirm", "Load external song file from {0}?\n\n{1}", parsed.hostname, parsed.href));
       if (!ok) {
-        setStatus("idle", "External song load cancelled");
+        setStatus("idle", t("externalCancelled", "External song load cancelled"));
         return;
       }
     }
     await ensureAudioReady();
-    setStatus("busy", isAllowlistedHvsc ? t("hvscFetching", "Fetching HVSC song…") : "Fetching remote song…");
+    setStatus("busy", isAllowlistedHvsc ? t("hvscFetching", "Fetching HVSC song…") : t("fetchingRemote", "Fetching remote song…"));
     const fetchOpts = { referrerPolicy: "no-referrer" };
     if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
       fetchOpts.signal = AbortSignal.timeout(REMOTE_FETCH_TIMEOUT_MS);
@@ -3987,7 +3991,7 @@ async function loadFiles(fileList) {
       try {
         const inner = await extractZipFiles(f);
         if (!inner.length) {
-          showError(`“${f.name}” contains no supported .sng, .sid, or Songlengths.md5 files.`);
+          showError(t("zipEmpty", "“{0}” contains no supported .sng, .sid, or Songlengths.md5 files.", f.name));
           return;
         }
         trackOnce("/player/event/zip_loaded");
@@ -4015,7 +4019,7 @@ async function loadFiles(fileList) {
     const rawExt = (first.name.split(".").pop() || "").toLowerCase();
     const ext = UNSUPPORTED_EXT_ALLOWLIST.has(rawExt) ? rawExt : "other";
     trackEvent(`/player/event/unsupported_ext/${ext}`);
-    showError(`“${first.name}” is not a supported .sng or .sid file.`);
+    showError(t("unsupportedFile", "“{0}” is not a supported .sng or .sid file.", first.name));
     return;
   }
   const oversized = songFiles.find((f) => f.size > MAX_SNG_BYTES);
@@ -4251,10 +4255,10 @@ let library = null;
 async function copyShareText(text) {
   try {
     await navigator.clipboard.writeText(text);
-    setStatus("ok", "Share link copied to clipboard");
+    setStatus("ok", t("shareCopied", "Share link copied to clipboard"));
     trackOnce("/player/event/share_link_copied");
   } catch {
-    window.prompt("Copy shareable link:", text);
+    window.prompt(t("sharePrompt", "Copy shareable link:"), text);
   }
 }
 
@@ -4282,14 +4286,14 @@ async function playHvscByPath(rawPath, autoPlay = true, playlistOpts = {}) {
         return;
       } catch (e) {
         console.warn("Local HVSC read failed, falling back to online:", e);
-        setStatus("busy", "Local file unreadable — trying HVSC online…");
+        setStatus("busy", t("localUnreadableFallback", "Local file unreadable — trying HVSC online…"));
       }
     }
     try {
       await ensureAudioReady();
       setStatus("busy", t("hvscFetching", "Fetching HVSC song…"));
       const res = await library.readOnlineHvscBytes(normalized.relPath);
-      if (res.fromCache) setStatus("busy", "Loading cached HVSC song…");
+      if (res.fromCache) setStatus("busy", t("loadingCachedHvsc", "Loading cached HVSC song…"));
       await loadSngBuffer(res.buf, autoPlay, false, {
         url: res.url,
         hvscPath: res.relPath,
@@ -4403,7 +4407,7 @@ library = createLibraryController({
       playlist = [...playlist, item];
     }
     syncPlaylistUi();
-    setStatus("ok", `Added “${entry.displayName}” to playlist (${playlist.length})`);
+    setStatus("ok", t("addedToQueue", "Added “{0}” to playlist ({1})", entry.displayName, playlist.length));
   },
   onShareHvsc: async (entry) => {
     const base = `${location.origin}${location.pathname}`;
@@ -4443,7 +4447,7 @@ function renderStilResult(result) {
   if (!result.found || !result.sections?.length) {
     const empty = document.createElement("p");
     empty.className = "stil-empty";
-    empty.textContent = "No STIL entry found for this tune.";
+    empty.textContent = t("stilNotFound", "No STIL entry found for this tune.");
     el.stilBody.appendChild(empty);
     return;
   }
@@ -4485,25 +4489,25 @@ async function openStilModal() {
   el.stilBody.textContent = "";
   const loading = document.createElement("p");
   loading.className = "stil-empty";
-  loading.textContent = "Checking local / cached STIL.txt…";
+  loading.textContent = t("stilChecking", "Checking local / cached STIL.txt…");
   el.stilBody.appendChild(loading);
 
   try {
     let result = await library.lookupStilInfo(relPath, { allowFetch: false });
     if (reqId !== stilRequestId) return;
     if (!result) {
-      loading.textContent = "Downloading STIL.txt (~3.8 MB) from official HVSC mirror…";
+      loading.textContent = t("stilDownloading", "Downloading STIL.txt (~3.8 MB) from official HVSC mirror…");
       result = await library.lookupStilInfo(relPath, { allowFetch: true });
       if (reqId !== stilRequestId) return;
     }
     if (!result) {
-      loading.textContent = "STIL.txt is currently unavailable.";
+      loading.textContent = t("stilUnavailable", "STIL.txt is currently unavailable.");
       return;
     }
     renderStilResult(result);
   } catch (e) {
     if (reqId !== stilRequestId) return;
-    loading.textContent = `Could not load STIL.txt: ${e?.message || e}`;
+    loading.textContent = t("stilError", "Could not load STIL.txt: {0}", e?.message || e);
   }
 }
 
@@ -4985,7 +4989,7 @@ if ("launchQueue" in window) {
       library.startDeferredLocalScan();
       return;
     } catch (e) {
-      showError(e?.message ? `Could not decode shared link: ${e.message}` : "Could not decode shared link.");
+      showError(t("shareDecodeError", "Could not decode shared link: {0}", e?.message || e));
     }
   }
   const hvscParam = launchParams.get("hvsc");
@@ -5010,7 +5014,7 @@ if ("launchQueue" in window) {
   library.startDeferredLocalScan();
 })();
 initMediaSessionHandlers();
-setStatus("idle", "Ready — open a .sng, .sid, or .zip, or play the demo");
+setStatus("idle", t("statusReadyHint", "Ready — open a .sng, .sid, or .zip, or play the demo"));
 try {
   const gcCfg = JSON.parse($("goatcounter-cfg")?.textContent || "{}");
   if (gcCfg.endpoint) {

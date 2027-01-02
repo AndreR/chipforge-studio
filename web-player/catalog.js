@@ -543,10 +543,10 @@ export function createLibraryController(deps) {
     const idx = fav.items.findIndex((x) => x.id === entry.id);
     if (idx >= 0) {
       fav.items.splice(idx, 1);
-      onStatus?.("idle", `Removed “${entry.displayName}” from Favorites`);
+      onStatus?.("idle", t("libFavRemoved", "Removed “{0}” from Favorites", entry.displayName));
     } else {
       fav.items.push(snapshotEntryForPlaylist(entry));
-      onStatus?.("ok", `Added “${entry.displayName}” to Favorites`);
+      onStatus?.("ok", t("libFavAdded", "Added “{0}” to Favorites", entry.displayName));
       trackOnce?.("/player/event/favorite_added");
     }
     rebuildFavSet();
@@ -574,7 +574,7 @@ export function createLibraryController(deps) {
   }
 
   async function createNewPlaylist() {
-    const raw = window.prompt("New playlist name:");
+    const raw = window.prompt(t("libPromptNewPl", "New playlist name:"));
     const name = raw ? raw.trim() : "";
     if (!name) return;
     const id = `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -586,13 +586,13 @@ export function createLibraryController(deps) {
     updateBadges();
     updateHeaderBars();
     applyFilters();
-    onStatus?.("ok", `Created playlist “${pl.name}”`);
+    onStatus?.("ok", t("libPlCreated", "Created playlist “{0}”", pl.name));
   }
 
   async function saveQueueAsPlaylist() {
     const queue = typeof getQueueEntries === "function" ? getQueueEntries() : [];
     if (!queue.length) return;
-    const raw = window.prompt(`Save ${queue.length} queued track(s) as playlist:`);
+    const raw = window.prompt(t("libPromptSaveQ", "Save {0} queued track(s) as playlist:", queue.length));
     const name = raw ? raw.trim() : "";
     if (!name) return;
     const id = `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -611,13 +611,13 @@ export function createLibraryController(deps) {
     updateBadges();
     updateHeaderBars();
     applyFilters();
-    onStatus?.("ok", `Saved “${pl.name}” (${pl.items.length} tracks)`);
+    onStatus?.("ok", t("libPlSaved", "Saved “{0}” ({1} tracks)", pl.name, pl.items.length));
   }
 
   async function renameActivePlaylist() {
     const pl = getActivePlaylist();
     if (!pl || pl.isDefault) return;
-    const raw = window.prompt("Rename playlist:", pl.name);
+    const raw = window.prompt(t("libPromptRenamePl", "Rename playlist:"), pl.name);
     const name = raw ? raw.trim() : "";
     if (!name) return;
     pl.name = name.slice(0, 64);
@@ -660,7 +660,7 @@ export function createLibraryController(deps) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    onStatus?.("ok", `Exported ${state.playlists.length} playlist(s)`);
+    onStatus?.("ok", t("libPlExported", "Exported {0} playlist(s)", state.playlists.length));
   }
 
   function sanitizeImportedItem(raw) {
@@ -702,7 +702,7 @@ export function createLibraryController(deps) {
   async function importPlaylistsJson(file) {
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
-      onError?.("Playlist JSON file is too large (max 2 MB).");
+      onError?.(t("libPlImportTooLarge", "Playlist JSON file is too large (max 2 MB)."));
       return;
     }
     try {
@@ -750,23 +750,24 @@ export function createLibraryController(deps) {
       updateBadges();
       updateHeaderBars();
       applyFilters();
-      onStatus?.("ok", `Imported ${importedCount} playlist(s)${favAdded ? ` (+${favAdded} Favorites)` : ""}`);
+      const baseMsg = t("libPlImported", "Imported {0} playlist(s)", importedCount);
+      onStatus?.("ok", favAdded ? `${baseMsg} (+${favAdded})` : baseMsg);
     } catch (e) {
-      onError?.(`Could not import playlists: ${e?.message || e}`);
+      onError?.(t("libPlImportError", "Could not import playlists: {0}", e?.message || e));
     }
   }
 
   async function deleteActivePlaylist() {
     const pl = getActivePlaylist();
     if (!pl || pl.isDefault) return;
-    if (!window.confirm(`Delete playlist “${pl.name}”?`)) return;
+    if (!window.confirm(t("libConfirmDeletePl", "Delete playlist “{0}”?", pl.name))) return;
     state.playlists = state.playlists.filter((p) => p.id !== pl.id);
     state.activePlaylistId = PLAYLIST_FAVORITES_ID;
     await idbDeleteMany(state.db, STORE_PLAYLISTS, [pl.id]);
     updateBadges();
     updateHeaderBars();
     applyFilters();
-    onStatus?.("idle", `Deleted playlist “${pl.name}”`);
+    onStatus?.("idle", t("libPlDeleted", "Deleted playlist “{0}”", pl.name));
   }
 
   function updateBadges() {
@@ -843,7 +844,7 @@ export function createLibraryController(deps) {
         const mode = state.localFastPath ? "HVSC fast-index" : "folder scan";
         dom.localName.textContent = `${state.localDirName} · ${state.localEntries.length.toLocaleString()} songs (${mode})`;
       } else {
-        dom.localName.textContent = "No folder selected — works with C64Music or any .sid/.sng folder";
+        dom.localName.textContent = t("libNoFolder", "No folder selected — works with C64Music or any .sid/.sng folder");
       }
     }
     if (dom.btnLocalReconnect) dom.btnLocalReconnect.hidden = !state.localNeedsReconnect;
@@ -1082,7 +1083,7 @@ export function createLibraryController(deps) {
         : "No playlist selected.";
     } else if (state.activeTab === "local") {
       if (state.localNeedsReconnect) {
-        dom.footStatus.textContent = "Click Reconnect to grant read access to your saved folder.";
+        dom.footStatus.textContent = t("libReconnectHint", "Click Reconnect to grant read access to your saved folder.");
       } else if (!state.localEntries.length) {
         dom.footStatus.textContent = "Select a local C64Music or .sng/.sid folder.";
       } else {
@@ -1090,7 +1091,7 @@ export function createLibraryController(deps) {
       }
     } else {
       if (!state.hvscEntries.length) {
-        dom.footStatus.textContent = "Online HVSC index not loaded (opt-in required).";
+        dom.footStatus.textContent = t("libHvscNotLoaded", "Online HVSC index not loaded (opt-in required).");
       } else {
         dom.footStatus.textContent = `${state.filtered.length.toLocaleString()} / ${state.hvscEntries.length.toLocaleString()} HVSC tracks${hasLocalConnected() ? " · local-first active" : ""}`;
       }
@@ -1466,13 +1467,13 @@ export function createLibraryController(deps) {
       dom.emptyMsg.hidden = total > 0 || (state.activeTab === "hvsc" && !state.hvscEntries.length);
       if (total === 0) {
         if (state.activeTab === "playlists") {
-          dom.emptyMsg.textContent = "This playlist is empty — click ★ on any track to save it to Favorites.";
+          dom.emptyMsg.textContent = t("libPlEmpty", "This playlist is empty — click ★ on any track to save it to Favorites.");
         } else if (state.activeTab === "local" && !state.localEntries.length) {
           dom.emptyMsg.textContent = state.localNeedsReconnect
             ? "Saved folder needs permission — click Reconnect above."
             : "Choose a local C64Music or .sng/.sid folder above to browse offline.";
         } else {
-          dom.emptyMsg.textContent = "No matching tracks found.";
+          dom.emptyMsg.textContent = t("libNoMatches", "No matching tracks found.");
         }
       }
     }
@@ -1642,7 +1643,7 @@ export function createLibraryController(deps) {
   }
 
   async function scanDirectoryHandle(dirHandle) {
-    setBusy(true, `Scanning ${dirHandle.name}…`);
+    setBusy(true, t("libLocalScanning", "Scanning {0}…", dirHandle.name));
     state.localFileMap.clear();
     state.localFileMapLower.clear();
     state.localFastPath = false;
@@ -1749,7 +1750,7 @@ export function createLibraryController(deps) {
       state.localNeedsReconnect = false;
       indexLocalRelPaths();
       await idbPut(state.db, STORE_HANDLES, HANDLE_KEY_LOCAL_DIR, effectiveHandle);
-      onStatus?.("ok", `Connected local folder (${entries.length.toLocaleString()} songs)`);
+      onStatus?.("ok", t("libLocalConnected", "Connected local folder ({0} songs)", entries.length.toLocaleString()));
       trackOnce?.("/player/event/library_local_folder");
     } finally {
       setBusy(false);
@@ -1783,7 +1784,7 @@ export function createLibraryController(deps) {
     try {
       const perm = await state.localDirHandle.requestPermission({ mode: "read" });
       if (perm !== "granted") {
-        onStatus?.("idle", "Folder read permission declined");
+        onStatus?.("idle", t("libLocalPermDenied", "Folder read permission declined"));
         return;
       }
       await scanDirectoryHandle(state.localDirHandle);
@@ -1809,12 +1810,12 @@ export function createLibraryController(deps) {
     updateBadges();
     updateHeaderBars();
     applyFilters();
-    onStatus?.("idle", "Local folder disconnected");
+    onStatus?.("idle", t("libLocalDisconnected", "Local folder disconnected"));
   }
 
   async function importNormalizedFileEntries(pairs, rootName, eventName) {
     if (!pairs.length) return;
-    setBusy(true, "Indexing selected folder…");
+    setBusy(true, t("libLocalIndexing", "Indexing selected folder…"));
     state.localDirHandle = null;
     state.localNeedsReconnect = false;
     state.localFileMap.clear();
@@ -1869,7 +1870,7 @@ export function createLibraryController(deps) {
       state.localEntries = entries;
       state.localDirName = rootName;
       indexLocalRelPaths();
-      onStatus?.("ok", `Indexed ${entries.length.toLocaleString()} local songs`);
+      onStatus?.("ok", t("libLocalIndexed", "Indexed {0} local songs", entries.length.toLocaleString()));
       if (eventName) trackOnce?.(eventName);
     } catch (e) {
       onError?.(String(e));
@@ -1909,7 +1910,7 @@ export function createLibraryController(deps) {
 
   async function loadOnlineHvscIndex(forceRefresh = false) {
     if (state.busy) return;
-    setBusy(true, forceRefresh ? "Refreshing HVSC index…" : "Downloading Songlengths.md5 (~5.3 MB)…");
+    setBusy(true, forceRefresh ? t("libHvscRefreshing", "Refreshing HVSC index…") : t("libHvscDownloading", "Downloading Songlengths.md5 (~5.3 MB)…"));
     if (dom.optinMeta) dom.optinMeta.textContent = t("hvscCheckingUpdate", "Checking HVSC version…");
     try {
       if (typeof resolveHvscApi !== "function") {
@@ -1954,7 +1955,7 @@ export function createLibraryController(deps) {
       if (dom.optinMeta) dom.optinMeta.textContent = "";
       if (savedOk || !state.db) {
         const verTag = meta.version > 0 ? ` #${meta.version}` : "";
-        onStatus?.("ok", `Loaded HVSC${verTag} index (${parsed.entries.length.toLocaleString()} SIDs)`);
+        onStatus?.("ok", t("libHvscLoaded", "Loaded HVSC{0} index ({1} SIDs)", verTag, parsed.entries.length.toLocaleString()));
       }
       trackOnce?.("/player/event/library_hvsc_loaded");
     } catch (e) {
@@ -2094,7 +2095,7 @@ export function createLibraryController(deps) {
     updateBadges();
     updateHeaderBars();
     applyFilters();
-    onStatus?.("idle", "Cleared cached HVSC index");
+    onStatus?.("idle", t("libHvscCleared", "Cleared cached HVSC index"));
   }
 
   function switchTab(tab) {
