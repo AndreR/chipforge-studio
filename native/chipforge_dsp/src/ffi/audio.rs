@@ -694,6 +694,113 @@ pub unsafe extern "C" fn chipforge_analyze_sid_loudness(
     )
 }
 
+fn write_utf8_cstr(dst: *mut c_char, cap: usize, text: &str) {
+    if dst.is_null() || cap == 0 {
+        return;
+    }
+    let bytes = text.as_bytes();
+    let max_copy = cap - 1;
+    let mut n = bytes.len().min(max_copy);
+    while n > 0 && n < bytes.len() && (bytes[n] & 0xC0) == 0x80 {
+        n -= 1;
+    }
+    // SAFETY: Caller guarantees `dst` is valid for writing `cap` bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst as *mut u8, n);
+        *dst.add(n) = 0;
+    }
+}
+
+/// Parses a `.sid` (PSID/RSID) file header and scans subtune duration/loop structure without rendering audio.
+///
+/// # Safety
+///
+/// - `bytes` must be valid for reading `len` bytes.
+/// - `out_info` must be non-null, aligned, and valid for writing one `NativeSidFileInfo`.
+/// - `title_buf`/`author_buf`/`released_buf`, if non-null, must be valid for writing their respective capacities.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn chipforge_sid_inspect(
+    bytes: *const u8,
+    len: usize,
+    subtune: i32,
+    ntsc_override: i32,
+    max_scan_sec: f64,
+    out_info: *mut crate::audio_player::NativeSidFileInfo,
+    title_buf: *mut c_char,
+    title_cap: usize,
+    author_buf: *mut c_char,
+    author_cap: usize,
+    released_buf: *mut c_char,
+    released_cap: usize,
+) -> u8 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let Some(data) = slice_from_raw_checked(bytes, len) else {
+                return 0;
+            };
+            let Some(dst) = ptr_mut_checked(out_info) else {
+                return 0;
+            };
+            let sub_opt = if subtune >= 0 { Some(subtune as usize) } else { None };
+            let ntsc_opt = match ntsc_override {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            };
+            let Some((info, title, author, released)) =
+                crate::audio_player::inspect_sid_file(data, sub_opt, ntsc_opt, max_scan_sec)
+            else {
+                return 0;
+            };
+            *dst = info;
+            write_utf8_cstr(title_buf, title_cap, &title);
+            write_utf8_cstr(author_buf, author_cap, &author);
+            write_utf8_cstr(released_buf, released_cap, &released);
+            1
+        }),
+    )
+}
+
+/// Loads a `.sid` (PSID/RSID) file into the progressive desktop audio player with full scope & register telemetry.
+/// Returns total frame count, or `0` on failure.
+///
+/// # Safety
+///
+/// - `bytes` must be valid for reading `len` bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn chipforge_audio_load_sid_progressive(
+    bytes: *const u8,
+    len: usize,
+    subtune: i32,
+    chip_is_6581_mask: i32,
+    ntsc_override: i32,
+    stereo_mode: u8,
+    duration_sec: f64,
+    sample_rate: u32,
+) -> usize {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let Some(data) = slice_from_raw_checked(bytes, len) else {
+                return 0;
+            };
+            let sub_opt = if subtune >= 0 { Some(subtune as usize) } else { None };
+            crate::audio_player::load_sid_file_progressive(
+                data,
+                sub_opt,
+                chip_is_6581_mask,
+                ntsc_override,
+                stereo_mode,
+                duration_sec,
+                sample_rate,
+            )
+        }),
+    )
+}
+
 /// Exports the currently loaded audio buffer as a WAV file at `path`.
 ///
 /// # Safety

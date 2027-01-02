@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 5.6,
-      "visual_id": 648,
+      "visual_id": 712,
       "total_restarts": 0,
       "tiers": [
         {
@@ -206,7 +206,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": 3.9,
-      "visual_id": 649,
+      "visual_id": 713,
       "total_restarts": 0,
       "tiers": [
         {
@@ -283,7 +283,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -11,
-      "visual_id": 251,
+      "visual_id": 256,
       "total_restarts": 0,
       "tiers": [
         {
@@ -724,7 +724,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -5.5,
-      "visual_id": 252,
+      "visual_id": 257,
       "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
@@ -1149,7 +1149,7 @@
       "velocity_band": "mid",
       "articulation": "legato",
       "loudness_db": -6,
-      "visual_id": 252,
+      "visual_id": 257,
       "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
@@ -1773,7 +1773,7 @@
       "velocity_band": "mid",
       "articulation": "legato",
       "loudness_db": -5.5,
-      "visual_id": 253,
+      "visual_id": 258,
       "total_restarts": 0,
       "effort": "thorough",
       "tiers": [
@@ -3738,14 +3738,14 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 3.751477,
+          "loss": 3.751367,
           "quality_profile": {
-            "attack_slope_err": 0.3825724,
+            "attack_slope_err": 0.38257343,
             "sustain_dropout_frac": 0,
-            "erb_attack": 1.5668938,
-            "erb_early_sustain": 1.5221586,
-            "erb_late_sustain": 1.450778,
-            "erb_release": 1.301935,
+            "erb_attack": 1.5668868,
+            "erb_early_sustain": 1.5223159,
+            "erb_late_sustain": 1.450676,
+            "erb_release": 1.3019924,
             "roughness_excess": 0,
             "dc_drift_excess": 0,
             "filter_resonance": 0
@@ -3807,7 +3807,7 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-29T14:15:43.2097760Z"
+          "source_updated_utc": "2026-12-29T17:22:50.5142177Z"
         },
         {
           "kind": "cross_sid_3v",
@@ -5089,5 +5089,5 @@
       "delta_loss": 0.360893
     }
   },
-  "updated_utc": "2026-12-30T08:22:14.5817624Z"
+  "updated_utc": "2027-01-02T16:31:12.6658265Z"
 }

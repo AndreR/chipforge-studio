@@ -160,6 +160,7 @@ public partial class ProjectView : UserControl
 
     private void OnNewSongClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.NewStandaloneSongAsync(), "NewSong", showToast: true);
     private void OnOpenSngClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenSngAsync(), "OpenSng", showToast: true);
+    private void OnOpenSidClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenSidAsync(), "OpenSid", showToast: true);
     private void OnLoadProjectClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.LoadProjectAsync(), "LoadProject", showToast: true);
     private void OnOpenExampleClick(object? sender, RoutedEventArgs e)
     {

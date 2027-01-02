@@ -956,6 +956,9 @@ public sealed unsafe class PlaybackEngine
         ConversionOptions opts,
         IReadOnlySet<int>? activeVoices = null)
     {
+        if (opts.SidFile is { } sidFile)
+            return LoadSidFilePreview(opts, sidFile);
+
         if (opts.StandaloneSong is { } standalone)
             return LoadStandaloneSidPreview(opts, standalone, activeVoices);
 
@@ -1058,6 +1061,80 @@ public sealed unsafe class PlaybackEngine
                 LastPreviewTimeline = timeline;
         }
         return frames;
+    }
+
+    public (ulong TotalFrames, int VoiceCount) LoadSidFilePreview(
+        ConversionOptions opts,
+        SidFileSpec spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec.Path) || !File.Exists(spec.Path))
+        {
+            lock (_session.StateLock)
+            {
+                _session.IncrementEpochLocked();
+                LastSidPreviewChipCount = 0;
+                LastPreviewTimeline = [];
+                LastTrackerSnapshot = null;
+                LastTimelineMeta = null;
+            }
+            NativeDsp.chipforge_audio_stop();
+            return (0, Math.Clamp(spec.NumSids, 1, 3) * 3);
+        }
+
+        byte[] bytes = File.ReadAllBytes(spec.Path);
+        int numSids = Math.Clamp(spec.NumSids, 1, 3);
+        int totalVoices = numSids * 3;
+        var chipModels = DualSid.ResolveSidModels(
+            opts.SidModel.ToCliString(),
+            numSids,
+            opts.SidModels?.Select(m => m.ToCliString()));
+        int chipMask = 0;
+        for (int c = 0; c < numSids; c++)
+        {
+            if (string.Equals(chipModels[c], "6581", StringComparison.OrdinalIgnoreCase))
+                chipMask |= 1 << c;
+        }
+        int ntscOverride = opts.VideoStandard == VideoStandard.Ntsc ? 1 : 0;
+        double dur = double.IsFinite(spec.DurationSec) && spec.DurationSec > 0.0 ? spec.DurationSec : 180.0;
+        long capturedEpoch;
+        lock (_session.StateLock)
+        {
+            _session.IncrementEpochLocked();
+            capturedEpoch = _session.StateEpoch;
+        }
+
+        ulong frames = NativeDsp.LoadSidFileProgressive(
+            bytes,
+            spec.ActiveSubtune,
+            chipMask,
+            ntscOverride,
+            (byte)Math.Clamp(opts.ViceStereoPreviewMode, 0, 2),
+            dur,
+            DefaultSampleRate);
+
+        if (frames == 0)
+            NativeDsp.chipforge_audio_stop();
+
+        lock (_session.StateLock)
+        {
+            if (_session.StateEpoch == capturedEpoch)
+            {
+                LastSidPreviewChipCount = frames > 0 ? numSids : 0;
+                LastPreviewTimeline = [];
+                LastTrackerSnapshot = null;
+                LastTimelineMeta = frames > 0
+                    ? new PreviewTimelineMeta(
+                        BarsPerStrophe: 1,
+                        StropheCount: 1,
+                        TotalBars: Math.Max(1, (int)Math.Ceiling(dur / 2.0)),
+                        TotalSec: dur,
+                        BarDurationSec: 2.0,
+                        TsNum: 4,
+                        TsDen: 4)
+                    : null;
+            }
+        }
+        return (frames, totalVoices);
     }
 
     private (ulong TotalFrames, int VoiceCount) LoadStandaloneSidPreview(

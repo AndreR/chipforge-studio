@@ -180,6 +180,11 @@ public static unsafe class PreviewAudioService
         IReadOnlySet<int>? activeVoices = null) =>
         DefaultSession.Playback.LoadSidPreview(opts, activeVoices);
 
+    public static (ulong TotalFrames, int VoiceCount) LoadSidFilePreview(
+        ConversionOptions opts,
+        SidFileSpec spec) =>
+        DefaultSession.Playback.LoadSidFilePreview(opts, spec);
+
     public static ulong LoadSidSlotAuditionPreview(
         ConversionOptions opts,
         IReadOnlySet<int>? activeVoices = null) =>

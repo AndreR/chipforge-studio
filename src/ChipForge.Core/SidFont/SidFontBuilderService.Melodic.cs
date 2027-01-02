@@ -1002,6 +1002,8 @@ public sealed partial class SidFontBuilderService
                     var toEval2v = new List<(NativeSidGenome Genome, NativeFilterSpec Filter)>(bucketSeeds.Count);
                     foreach (var (bG, bF, bHash, _, isRm) in bucketSeeds)
                     {
+                        if (ctx.Options.OnlyMissing1v && isRm)
+                            continue;
                         pendingConsumeHashes.Add((bucketKey, bHash));
                         // In normal mode after Search1v, 1V Dry & Filtered bucket seeds that were actually
                         // screened in drySeeds/fullSeeds/filtCandidates do not need a duplicate Zero-Shot eval.
@@ -1105,15 +1107,16 @@ public sealed partial class SidFontBuilderService
                     }
 
                     EvalBucketBatch(toEval1v, isRm: false);
-                    EvalBucketBatch(toEval2v, isRm: true);
+                    if (!ctx.Options.OnlyMissing1v)
+                        EvalBucketBatch(toEval2v, isRm: true);
                     if (bestBucketDry is not null) candidates.Add(bestBucketDry);
                     if (bestBucketFilt is not null) candidates.Add(bestBucketFilt);
-                    if (bestBucketSc2v is not null) candidates.Add(bestBucketSc2v);
-                    if (ctx.Options.BucketDrainOnly && (evaluated1v.Count > 0 || (ctx.Options.SameChipMultiVoice && evaluatedRm.Count > 0)))
+                    if (!ctx.Options.OnlyMissing1v && bestBucketSc2v is not null) candidates.Add(bestBucketSc2v);
+                    if (ctx.Options.BucketDrainOnly && (evaluated1v.Count > 0 || (ctx.Options.SameChipMultiVoice && !ctx.Options.OnlyMissing1v && evaluatedRm.Count > 0)))
                     {
                         evaluated1v.Sort((a, b) => a.Loss.CompareTo(b.Loss));
                         int polishCount1v = Math.Min(Math.Max(1, (int)searchOpts.Restarts), evaluated1v.Count);
-                        int polishCountRm = ctx.Options.SameChipMultiVoice
+                        int polishCountRm = (ctx.Options.SameChipMultiVoice && !ctx.Options.OnlyMissing1v)
                             ? Math.Min(64, Math.Min(Math.Max(1, (int)searchOpts.Restarts), evaluatedRm.Count))
                             : 0;
                         effectiveRestarts = Math.Max(1, Math.Max(polishCount1v, polishCountRm));
@@ -1364,7 +1367,7 @@ public sealed partial class SidFontBuilderService
 
                 if (ctx.Options.Effort is not AutotuneEffort.Fast && !(ctx.TargetLoss > 0f && currentBest <= ctx.TargetLoss))
                 {
-                    if ((ctx.Options.SameChipMultiVoice || ctx.Options.CrossSid) && (!float.IsInfinity(bestLoss) || !float.IsInfinity(winner1vLoss)))
+                    if (!ctx.Options.OnlyMissing1v && (ctx.Options.SameChipMultiVoice || ctx.Options.CrossSid) && (!float.IsInfinity(bestLoss) || !float.IsInfinity(winner1vLoss)))
                     {
                         var varSeed = !float.IsInfinity(bestLoss) ? bestGenome : winner1vG;
                         OnWorkerPassChanged?.Invoke(workerId, 1, 1, currentBest);
@@ -1594,7 +1597,7 @@ public sealed partial class SidFontBuilderService
                 }
 
                 sp1vMs = (spTotal?.ElapsedMilliseconds ?? 0) - spProbeMs;
-                if (ctx.Options.CrossSid && !(ctx.TargetLoss > 0f && currentBest <= ctx.TargetLoss))
+                if (!ctx.Options.OnlyMissing1v && ctx.Options.CrossSid && !(ctx.TargetLoss > 0f && currentBest <= ctx.TargetLoss))
                 {
                     if (float.IsInfinity(winner1vLoss) && item.ExistingCell is { Tiers.Count: > 0 } exCell)
                     {
@@ -1860,7 +1863,7 @@ public sealed partial class SidFontBuilderService
                 }
 
                 int newlyComputedCount = candidates.Count;
-                if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
+                if ((ctx.Improve || ctx.Options.BucketDrainOnly || ctx.Options.OnlyMissing1v) && item.ExistingCell is not null)
                     candidates.AddRange(item.ExistingCell.Tiers);
 
                 for (int ci = 0; ci < candidates.Count; ci++)
@@ -2032,16 +2035,19 @@ public sealed partial class SidFontBuilderService
                 }
 
                 SidFontCell? existingLegatoCell = null;
+                bool legatoUserLocked = false;
                 lock (ctx.Sync)
                 {
                     if (ctx.EntryMap.TryGetValue(item.EntryId, out var curLegE))
                     {
-                        existingLegatoCell = curLegE.Cells.FirstOrDefault(c =>
+                        var matchedLegatoCell = curLegE.Cells.FirstOrDefault(c =>
                             string.Equals(c.Register, item.Reg, StringComparison.OrdinalIgnoreCase)
                             && string.Equals(c.Duration, item.Dur, StringComparison.OrdinalIgnoreCase)
                             && string.Equals(c.VelocityBand, item.Vel, StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(c.Articulation, "legato", StringComparison.OrdinalIgnoreCase)
-                            && c.Tiers.Count > 0);
+                            && string.Equals(c.Articulation, "legato", StringComparison.OrdinalIgnoreCase));
+                        legatoUserLocked = matchedLegatoCell is { UserLocked: true };
+                        if (!legatoUserLocked && matchedLegatoCell is { Tiers.Count: > 0 })
+                            existingLegatoCell = matchedLegatoCell;
                     }
                 }
 
@@ -2050,7 +2056,7 @@ public sealed partial class SidFontBuilderService
                 float legatoLoudnessDb = 0f;
                 bool legatoIdentical = false;
                 float? legatoIdenticalEvalLoss = null;
-                if (ctx.Options.Legato || existingLegatoCell is not null)
+                if (!legatoUserLocked && (ctx.Options.Legato || existingLegatoCell is not null))
                 {
                     s_managedSubProgress[workerId] = new SidFontWorkerSubProgress(
                         "Legato", 50, 1, 1, prunedBestLoss);
@@ -2661,16 +2667,23 @@ public sealed partial class SidFontBuilderService
             }
             else
             {
+                bool hasLockedLegato = entry.Cells.Any(c =>
+                    string.Equals(c.Register, item.Reg, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(c.Duration, item.Dur, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(c.VelocityBand, item.Vel, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(c.Articulation, "legato", StringComparison.OrdinalIgnoreCase)
+                    && c.UserLocked);
+
                 var updatedCells = entry.Cells
                     .Where(c =>
                         !(string.Equals(c.Register, item.Reg, StringComparison.OrdinalIgnoreCase)
                           && string.Equals(c.Duration, item.Dur, StringComparison.OrdinalIgnoreCase)
                           && string.Equals(c.VelocityBand, item.Vel, StringComparison.OrdinalIgnoreCase)
                           && (string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
-                              || ((legatoCell is not null || legatoIdentical) && string.Equals(c.Articulation, "legato", StringComparison.OrdinalIgnoreCase)))))
+                              || (!hasLockedLegato && (legatoCell is not null || legatoIdentical) && string.Equals(c.Articulation, "legato", StringComparison.OrdinalIgnoreCase)))))
                     .ToList();
                 updatedCells.Add(newCell);
-                if (legatoCell is not null)
+                if (!hasLockedLegato && legatoCell is not null)
                     updatedCells.Add(legatoCell);
 
                 var aliasMap = entry.Aliases is not null
@@ -2678,19 +2691,22 @@ public sealed partial class SidFontBuilderService
                     : new Dictionary<string, SidFontCellAlias>(StringComparer.OrdinalIgnoreCase);
 
                 aliasMap.Remove(retriggerKey);
-                if (legatoCell is not null)
-                    aliasMap.Remove(legatoKey);
-                else if (legatoIdentical)
+                if (!hasLockedLegato)
                 {
-                    int prevLegRestarts = aliasMap.TryGetValue(legatoKey, out var prevLegAlias) ? prevLegAlias.TotalRestarts : 0;
-                    aliasMap[legatoKey] = new SidFontCellAlias
+                    if (legatoCell is not null)
+                        aliasMap.Remove(legatoKey);
+                    else if (legatoIdentical)
                     {
-                        Target = retriggerKey,
-                        Reason = "legato_identical",
-                        EvalLoss = legatoIdenticalEvalLoss,
-                        DeltaLoss = 0f,
-                        TotalRestarts = prevLegRestarts,
-                    };
+                        int prevLegRestarts = aliasMap.TryGetValue(legatoKey, out var prevLegAlias) ? prevLegAlias.TotalRestarts : 0;
+                        aliasMap[legatoKey] = new SidFontCellAlias
+                        {
+                            Target = retriggerKey,
+                            Reason = "legato_identical",
+                            EvalLoss = legatoIdenticalEvalLoss,
+                            DeltaLoss = 0f,
+                            TotalRestarts = prevLegRestarts,
+                        };
+                    }
                 }
 
                 Dictionary<string, Dictionary<string, float>>? updatedMatrix = entry.CrossEvalMatrix is not null
@@ -2701,7 +2717,7 @@ public sealed partial class SidFontBuilderService
                     updatedMatrix ??= new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
                     updatedMatrix[retriggerKey] = bestCe;
                 }
-                if (legatoTier?.CrossEvalMatrix is { Count: > 0 } legCe)
+                if (!hasLockedLegato && legatoTier?.CrossEvalMatrix is { Count: > 0 } legCe)
                 {
                     updatedMatrix ??= new Dictionary<string, Dictionary<string, float>>(StringComparer.OrdinalIgnoreCase);
                     updatedMatrix[legatoKey] = legCe;
@@ -3479,9 +3495,20 @@ public sealed partial class SidFontBuilderService
             float rtScore = SidFontQualityGate.ComputeCompositeScore(rtForLeg);
             bool rescuesCatastrophic = baseLegTiers.Length > 0 && baseLegTiers.All(existingLeg =>
                 SidFontQualityGate.IsCatastrophicRelativeTo(existingLeg, rtForLeg.Loss, rtScore));
-            if (rtHasDefect && !rescuesCatastrophic)
+            // Preserve missing 1V/1-chip budget classes (dry_1v vs filtered_1v) from retrigger so
+            // ParetoPruneTiers makes the single authoritative budget-class decision (#94, #136).
+            bool fillsMissing1vBudgetClass =
+                rtForLeg.Voices == 1
+                && rtForLeg.Chips.Count == 1
+                && !baseLegTiers.Any(existingLeg =>
+                    existingLeg.Voices == 1
+                    && existingLeg.Chips.Count == 1
+                    && (existingLeg.NeedsFilter ? 1 : 0) <= (rtForLeg.NeedsFilter ? 1 : 0)
+                    && !SidFontQualityGate.HasTierQualityOrVibratoDefect(existingLeg));
+            if (rtHasDefect && !rescuesCatastrophic && !fillsMissing1vBudgetClass)
                 continue;
             if (legatoTier is null
+                || fillsMissing1vBudgetClass
                 || (rtScore < SidFontQualityGate.ComputeCompositeScore(legatoTier)
                     && SidFontQualityGate.ShouldReplaceTier(legatoTier, rtForLeg)))
             {

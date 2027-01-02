@@ -41,6 +41,7 @@ pub struct SidPlayer {
     scope_write: usize,
     chip_scale: f32,
     chip_gains: [(f32, f32); 3],
+    track_voice_filters: bool,
 }
 
 impl SidPlayer {
@@ -75,6 +76,7 @@ impl SidPlayer {
                 vice_chip_gains(3, 0),
                 vice_chip_gains(6, 0),
             ],
+            track_voice_filters: false,
         }
     }
 
@@ -150,12 +152,82 @@ impl SidPlayer {
             .collect()
     }
 
+    pub fn set_track_voice_filters(&mut self, enabled: bool) {
+        self.track_voice_filters = enabled;
+        for sid in &mut self.sids {
+            sid.set_track_voice_filters(enabled);
+        }
+    }
+
+    pub fn chip_scale(&self) -> f32 {
+        self.chip_scale
+    }
+
+    /// Renders a single stereo sample plus per-chip pre-filter voice scopes, post-filter voice mix taps,
+    /// and `$D400..=$D418` register snapshots with zero heap allocations.
+    /// Returns `None` when the non-looping tune has ended.
+    pub fn render_sample_with_telemetry(
+        &mut self,
+        out_pre: &mut [[f32; 3]; 3],
+        out_post: &mut [[f32; 3]; 3],
+        out_regs: &mut [[u8; 25]; 3],
+    ) -> Option<(f32, f32)> {
+        if self.header.is_none() || self.sids.is_empty() {
+            return None;
+        }
+        let sr = self.sample_rate as f64;
+        let cur_sec = self.cur_sample as f64 / sr;
+        if !self.loop_enabled && self.duration_sec > 0.0 && cur_sec >= self.duration_sec {
+            return None;
+        }
+        let cycles_per_sample = self.clock_hz() / sr;
+        self.cycle_accum += cycles_per_sample;
+        let n_cyc = self.cycle_accum as u32;
+        self.cycle_accum -= n_cyc as f64;
+        if n_cyc > 0 {
+            self.machine.step_cycles(n_cyc, Some(&mut self.sids));
+        }
+
+        let num_chips = self.sids.len();
+        let mut l = 0.0f32;
+        let mut r = 0.0f32;
+        for c_idx in 0..num_chips {
+            let (s, vs, vs_filt) = self.sids[c_idx].finish_sample_with_voices_and_filtered();
+            let scaled = s * self.chip_scale;
+            let (gl, gr) = self.chip_gains[c_idx];
+            l += scaled * gl;
+            r += scaled * gr;
+            if c_idx < 3 {
+                out_pre[c_idx] = vs;
+                out_post[c_idx] = vs_filt;
+                out_regs[c_idx] = self.sids[c_idx].regs_snapshot();
+            }
+        }
+        if !self.loop_enabled && self.duration_sec > FADE_OUT_SEC && cur_sec > self.duration_sec - FADE_OUT_SEC {
+            let rem = ((self.duration_sec - cur_sec) / FADE_OUT_SEC).clamp(0.0, 1.0) as f32;
+            l *= rem;
+            r *= rem;
+            for post_chip in out_post.iter_mut().take(num_chips.min(3)) {
+                for s in post_chip.iter_mut() {
+                    *s *= rem;
+                }
+            }
+        }
+        self.cur_sample = self.cur_sample.saturating_add(1);
+        Some((l, r))
+    }
+
     fn init_runtime(&mut self, header: &ParsedSidHeader, subtune: usize) {
         let n_sids = header.num_sids.clamp(1, 3);
         let is_ntsc = self
             .ntsc_override
             .unwrap_or_else(|| header.clock.is_ntsc_default());
         self.sids = self.build_sids(n_sids);
+        if self.track_voice_filters {
+            for sid in &mut self.sids {
+                sid.set_track_voice_filters(true);
+            }
+        }
         self.machine = C64Machine::new();
         self.machine
             .init_subtune(header, subtune, is_ntsc, &mut self.sids);
@@ -204,6 +276,10 @@ impl SidPlayer {
     }
 
     pub fn set_ntsc(&mut self, is_ntsc: bool) {
+        if self.ntsc_override == Some(is_ntsc) || (self.ntsc_override.is_none() && self.is_ntsc() == is_ntsc) {
+            self.ntsc_override = Some(is_ntsc);
+            return;
+        }
         self.ntsc_override = Some(is_ntsc);
         self.machine.set_ntsc(is_ntsc);
         self.snapshot_count = 0;
@@ -240,7 +316,7 @@ impl SidPlayer {
     }
 
     pub fn set_duration_sec(&mut self, sec: f64) {
-        if sec.is_finite() && sec > 1.0 {
+        if sec.is_finite() && sec >= 1.0 {
             self.duration_sec = sec.clamp(1.0, 3600.0);
         }
     }

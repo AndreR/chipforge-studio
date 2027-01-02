@@ -834,6 +834,10 @@ public sealed record SidFontCell
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Effort { get; init; }
 
+    [JsonPropertyName("user_locked")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool UserLocked { get; init; }
+
     public IReadOnlyList<SidFontTier> Tiers { get; init; } = [];
 }
 

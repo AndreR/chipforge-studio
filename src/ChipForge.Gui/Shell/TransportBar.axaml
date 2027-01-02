@@ -27,7 +27,7 @@
           Background="{DynamicResource BgPanelBrush}"
           BorderBrush="{DynamicResource LineSubtleBrush}" BorderThickness="0,0,0,1"
           Padding="12,6">
-    <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="12">
+    <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="10">
 
       <!-- A/B source -->
       <Border Grid.Column="0" Classes="segGroup" ToolTip.Tip="{l:T SourceAbTip}">
@@ -63,8 +63,12 @@
         </StackPanel>
       </Border>
 
+      <!-- Subtune picker (for multi-subtune .sid playback) -->
+      <ComboBox Grid.Column="3" Name="SidSubtuneCombo" Classes="dense" MinWidth="78" VerticalAlignment="Center"
+                IsVisible="False" ToolTip.Tip="{l:T SidSubtuneTip}" SelectionChanged="OnSidSubtuneChanged" />
+
       <!-- Scrubber -->
-      <c:TransportScrubber Grid.Column="3" Name="Scrubber" Height="28" VerticalAlignment="Center"
+      <c:TransportScrubber Grid.Column="4" Name="Scrubber" Height="28" VerticalAlignment="Center"
                            Duration="{Binding Preview.DurationSec}"
                            BufferedDuration="{Binding Preview.BufferedSec}"
                            Position="{Binding Preview.PositionSec, Mode=OneWay}"
@@ -73,7 +77,7 @@
                            Sections="{Binding Preview.Sections}" />
 
       <!-- Speed -->
-      <Border Grid.Column="4" Classes="segGroup tpOptional" ToolTip.Tip="{l:T SpeedTip}">
+      <Border Grid.Column="5" Classes="segGroup tpOptional" ToolTip.Tip="{l:T SpeedTip}">
         <StackPanel Orientation="Horizontal">
           <RadioButton Classes="seg" GroupName="tpSpeed" Content="0.5×" Padding="7,0"
                        IsChecked="{Binding Preview.SpeedPct, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=50}"
@@ -88,7 +92,7 @@
       </Border>
 
       <!-- LUFS Normalization -->
-      <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+      <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                   ToolTip.Tip="{l:T LufsNormalizeTip}">
         <ToggleButton Classes="chip" Padding="7,2" FontSize="10.5"
                       IsChecked="{Binding Session.NormalizeLufs}"
@@ -100,7 +104,7 @@
       </StackPanel>
 
       <!-- Loop -->
-      <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+      <StackPanel Grid.Column="7" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
         <PathIcon Classes="sm" Data="{StaticResource IconLoop}" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,2,0" />
         <Border Classes="segGroup">
           <StackPanel Orientation="Horizontal">

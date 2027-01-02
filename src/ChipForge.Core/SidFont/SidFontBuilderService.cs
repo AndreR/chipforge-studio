@@ -70,6 +70,8 @@ public sealed record SidFontBuildOptions
     public bool CrossSid { get; init; } = true;
     public bool SameChipMultiVoice { get; init; } = false;
     public bool OnlyMultiVoiceCandidates { get; init; } = false;
+    /// <summary>When <c>true</c>, skips cells that already have a valid 1V/1-chip tier and only synthesizes 1V candidates for missing-1V cells while preserving existing multi-voice tiers.</summary>
+    public bool OnlyMissing1v { get; init; } = false;
     public bool Compact { get; init; } = true;
     public bool DetectMelodicGhostHits { get; init; } = false;
     public bool Improve { get; init; } = false;
@@ -799,12 +801,21 @@ public sealed partial class SidFontBuilderService : IDisposable
                             continue;
                         }
 
-                        SidFontCell? existingCell = existingEntry?.Cells.FirstOrDefault(c =>
+                        SidFontCell? matchedCell = existingEntry?.Cells.FirstOrDefault(c =>
                             string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
                             && string.Equals(c.Duration, dur, StringComparison.OrdinalIgnoreCase)
                             && string.Equals(c.VelocityBand, vel, StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
-                            && c.Tiers.Count > 0);
+                            && string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase));
+                        if (matchedCell is { UserLocked: true })
+                        {
+                            float? cellLockLoss = matchedCell.Tiers.Count > 0 ? matchedCell.Tiers.Min(t => t.Loss) : null;
+                            planSlots.Add(new SidFontClusterSlot(
+                                slotIdx, entryId, entryName, false, category, cellKey,
+                                SidFontClusterState.Done, cellLockLoss, null, matchedCell.TotalRestarts));
+                            skipped++;
+                            continue;
+                        }
+                        SidFontCell? existingCell = matchedCell is { Tiers.Count: > 0 } ? matchedCell : null;
 
                         SidFontCellAlias? existingAlias = null;
                         existingEntry?.Aliases?.TryGetValue(cellKey, out existingAlias);
@@ -827,12 +838,49 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                         if (existingCell is not null)
                         {
+                            if (existingCell.UserLocked)
+                            {
+                                float? lockLoss = existingCell.Tiers.Count > 0 ? existingCell.Tiers.Min(t => t.Loss) : null;
+                                planSlots.Add(new SidFontClusterSlot(
+                                    slotIdx, entryId, entryName, false, category, cellKey,
+                                    SidFontClusterState.Done, lockLoss, null, existingCell.TotalRestarts));
+                                skipped++;
+                                continue;
+                            }
+                            if (options.OnlyMissing1v && SidFontArchive.CellHasSingleVoiceTier(existingCell))
+                            {
+                                float retrigBest = existingCell.Tiers.Min(t => t.Loss);
+                                if (options.Legato && NeedsCompanionLegatoRepair(existingEntry, reg, dur, vel, retrigBest, improve, improveAbove, options.AutoTrainer, maxRestarts, out var legCell1v, out float legLoss1v, onlyMissing1v: true))
+                                {
+                                    var (legDurOrder, legGateSec) = SidFontDurationSpecs.Specs[dur];
+                                    int legVelOrder = vel switch { "mid" => 0, "soft" => 1, "hard" => 2, _ => 3 };
+                                    ulong legRawSeed = (ulong)(1364 + prog * 100 + regOrder * 10 + legDurOrder * 3 + legVelOrder);
+                                    ulong legBaseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(legRawSeed, legCell1v.TotalRestarts);
+                                    planSlots.Add(new SidFontClusterSlot(
+                                        slotIdx, entryId, entryName, false, category, cellKey,
+                                        SidFontClusterState.Queued, legLoss1v, "legato_missing_1v", legCell1v.TotalRestarts));
+                                    melodicWork.Add(new MelodicWorkItem(
+                                        slotIdx, prog, entryId, entryName, reg, dur, vel, cellKey,
+                                        pitches, legGateSec, legBaseSeed, seedCandidates, existingCell,
+                                        ForceNative: false, DeviationDelta: cellDeviation, ExistingAlias: existingAlias,
+                                        RegisterAnchors: entryAnchors,
+                                        KeyRange: entryKeyRange,
+                                        LegatoRepairOnly: true));
+                                    pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
+                                    continue;
+                                }
+                                planSlots.Add(new SidFontClusterSlot(
+                                    slotIdx, entryId, entryName, false, category, cellKey,
+                                    SidFontClusterState.Done, retrigBest, null, existingCell.TotalRestarts));
+                                skipped++;
+                                continue;
+                            }
                             var (oldBest, skipCell) = EvaluateExistingCellSkip(
                                 existingCell, options.AutoTrainer, improveAbove,
                                 deviationFiltered, cellDeviation, deviationMin,
                                 improve, resume, options.BucketDrainOnly, maxRestarts, multispeed);
 
-                            if (skipCell)
+                            if (!options.OnlyMissing1v && skipCell)
                             {
                                 if (NeedsCompanionLegatoRepair(existingEntry, reg, dur, vel, oldBest, improve, improveAbove, options.AutoTrainer, maxRestarts, out var legCell, out float legLoss))
                                 {
@@ -868,17 +916,17 @@ public sealed partial class SidFontBuilderService : IDisposable
                         {
                             bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
                             bool isAutoFillAlias = string.Equals(existingAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase);
-                            bool shouldRetryAlias = ShouldRetryExistingAliasForMode(
+                            bool shouldRetryAlias = !options.OnlyMissing1v && ShouldRetryExistingAliasForMode(
                                 deviationFiltered, cellDeviation, deviationMin, options.AutoTrainer, percussive,
                                 isAutoFillAlias, improve, options.Resume, options.BucketDrainOnly,
                                 existingAlias.EvalLoss, improveAbove, maxRestarts, existingAlias.TotalRestarts);
-                            if (!shouldRetryAlias && ShouldRetrySpikeAlias(improve, improveAbove, existingAlias, maxRestarts))
+                            if (!options.OnlyMissing1v && !shouldRetryAlias && ShouldRetrySpikeAlias(improve, improveAbove, existingAlias, maxRestarts))
                                 shouldRetryAlias = true;
 
                             if (!shouldRetryAlias)
                             {
                                 float refRetrigLoss = existingAlias.EvalLoss ?? float.PositiveInfinity;
-                                if (!percussive && NeedsCompanionLegatoRepair(existingEntry, reg, dur, vel, refRetrigLoss, improve, improveAbove, options.AutoTrainer, maxRestarts, out var legCellAl, out float legLossAl))
+                                if (!percussive && (!options.OnlyMissing1v || options.Legato) && NeedsCompanionLegatoRepair(existingEntry, reg, dur, vel, refRetrigLoss, improve, improveAbove, options.AutoTrainer, maxRestarts, out var legCellAl, out float legLossAl, onlyMissing1v: options.OnlyMissing1v))
                                 {
                                     var (legDurOrder, legGateSec) = SidFontDurationSpecs.Specs[dur];
                                     int legVelOrder = vel switch { "mid" => 0, "soft" => 1, "hard" => 2, _ => 3 };
@@ -886,7 +934,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                                     ulong legBaseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(legRawSeed, legCellAl.TotalRestarts);
                                     planSlots.Add(new SidFontClusterSlot(
                                         slotIdx, entryId, entryName, false, category, cellKey,
-                                        SidFontClusterState.Queued, legLossAl, "legato_repair", legCellAl.TotalRestarts));
+                                        SidFontClusterState.Queued, legLossAl, options.OnlyMissing1v ? "legato_missing_1v" : "legato_repair", legCellAl.TotalRestarts));
                                     melodicWork.Add(new MelodicWorkItem(
                                         slotIdx, prog, entryId, entryName, reg, dur, vel, cellKey,
                                         pitches, legGateSec, legBaseSeed, seedCandidates, ExistingCell: null,
@@ -911,7 +959,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                         }
                         else
                         {
-                            if (deviationFiltered && cellDeviation <= deviationMin)
+                            if (options.OnlyMissing1v || (deviationFiltered && cellDeviation <= deviationMin))
                             {
                                 planSlots.Add(new SidFontClusterSlot(
                                     slotIdx, entryId, entryName, false, category, cellKey,
@@ -1043,12 +1091,21 @@ public sealed partial class SidFontBuilderService : IDisposable
                                 continue;
                             }
 
-                            SidFontCell? existingCell = existingEntry?.Cells.FirstOrDefault(c =>
+                            SidFontCell? matchedCell = existingEntry?.Cells.FirstOrDefault(c =>
                                 string.Equals(c.Register, reg, StringComparison.OrdinalIgnoreCase)
                                 && string.Equals(c.Duration, dur, StringComparison.OrdinalIgnoreCase)
                                 && string.Equals(c.VelocityBand, vel, StringComparison.OrdinalIgnoreCase)
-                                && string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase)
-                                && c.Tiers.Count > 0);
+                                && string.Equals(c.Articulation, "retrigger", StringComparison.OrdinalIgnoreCase));
+                            if (matchedCell is { UserLocked: true })
+                            {
+                                float? cellLockLoss = matchedCell.Tiers.Count > 0 ? matchedCell.Tiers.Min(t => t.Loss) : null;
+                                planSlots.Add(new SidFontClusterSlot(
+                                    slotIdx, entryId, entryName, false, category, cellKey,
+                                    SidFontClusterState.Done, cellLockLoss, null, matchedCell.TotalRestarts));
+                                skipped++;
+                                continue;
+                            }
+                            SidFontCell? existingCell = matchedCell is { Tiers.Count: > 0 } ? matchedCell : null;
 
                             SidFontCellAlias? existingAlias = null;
                             existingEntry?.Aliases?.TryGetValue(cellKey, out existingAlias);
@@ -1071,12 +1128,53 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                             if (existingCell is not null)
                             {
+                                if (existingCell.UserLocked)
+                                {
+                                    float? lockLoss = existingCell.Tiers.Count > 0 ? existingCell.Tiers.Min(t => t.Loss) : null;
+                                    planSlots.Add(new SidFontClusterSlot(
+                                        slotIdx, entryId, entryName, false, category, cellKey,
+                                        SidFontClusterState.Done, lockLoss, null, existingCell.TotalRestarts));
+                                    skipped++;
+                                    continue;
+                                }
+                                if (options.OnlyMissing1v && SidFontArchive.CellHasSingleVoiceTier(existingCell))
+                                {
+                                    float retrigBest = existingCell.Tiers.Min(t => t.Loss);
+                                    if (options.Legato && NeedsCompanionLegatoRepair(existingEntry, reg, dur, vel, retrigBest, improve, improveAbove, options.AutoTrainer, maxRestarts, out var legCellC1v, out float legLossC1v, onlyMissing1v: true))
+                                    {
+                                        var (legDurOrder, legGateSec) = SidFontDurationSpecs.Specs[dur];
+                                        int legVelOrder = vel switch { "mid" => 0, "soft" => 1, "hard" => 2, _ => 3 };
+                                        uint cHashLeg = 0;
+                                        foreach (var l in combo.Layers)
+                                            cHashLeg = unchecked(cHashLeg * 31u + (uint)(l.Bank * 256 + l.Program + (l.Transpose + 64) * 65536));
+                                        ulong legRawSeed = (ulong)(21364 + primaryProg * 100 + regOrder * 10 + legDurOrder * 3 + legVelOrder) ^ ((ulong)cHashLeg << 16);
+                                        ulong legBaseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(legRawSeed, legCellC1v.TotalRestarts);
+                                        planSlots.Add(new SidFontClusterSlot(
+                                            slotIdx, entryId, entryName, false, category, cellKey,
+                                            SidFontClusterState.Queued, legLossC1v, "legato_missing_1v", legCellC1v.TotalRestarts));
+                                        melodicWork.Add(new MelodicWorkItem(
+                                            slotIdx, primaryProg, entryId, entryName, reg, dur, vel, cellKey,
+                                            pitches, legGateSec, legBaseSeed, seedCandidates, existingCell,
+                                            ForceNative: false, DeviationDelta: cellDeviation, ExistingAlias: existingAlias,
+                                            ComboLayers: combo.Layers,
+                                            RegisterAnchors: entryAnchors,
+                                            KeyRange: entryKeyRange,
+                                            LegatoRepairOnly: true));
+                                        pendingPerEntry.AddOrUpdate(entryId, 1, (_, cur) => cur + 1);
+                                        continue;
+                                    }
+                                    planSlots.Add(new SidFontClusterSlot(
+                                        slotIdx, entryId, entryName, false, category, cellKey,
+                                        SidFontClusterState.Done, retrigBest, null, existingCell.TotalRestarts));
+                                    skipped++;
+                                    continue;
+                                }
                                 var (oldBest, skipCell) = EvaluateExistingCellSkip(
                                     existingCell, options.AutoTrainer, improveAbove,
                                     deviationFiltered, cellDeviation, deviationMin,
                                     improve, resume, options.BucketDrainOnly, maxRestarts, multispeed);
 
-                                if (skipCell)
+                                if (!options.OnlyMissing1v && skipCell)
                                 {
                                     if (NeedsCompanionLegatoRepair(existingEntry, reg, dur, vel, oldBest, improve, improveAbove, options.AutoTrainer, maxRestarts, out var legCellC, out float legLossC))
                                     {
@@ -1116,17 +1214,17 @@ public sealed partial class SidFontBuilderService : IDisposable
                             {
                                 bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
                                 bool isAutoFillAlias = string.Equals(existingAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase);
-                                bool shouldRetryAlias = ShouldRetryExistingAliasForMode(
+                                bool shouldRetryAlias = !options.OnlyMissing1v && ShouldRetryExistingAliasForMode(
                                     deviationFiltered, cellDeviation, deviationMin, options.AutoTrainer, percussive,
                                     isAutoFillAlias, improve, options.Resume, options.BucketDrainOnly,
                                     existingAlias.EvalLoss, improveAbove, maxRestarts, existingAlias.TotalRestarts);
-                                if (!shouldRetryAlias && ShouldRetrySpikeAlias(improve, improveAbove, existingAlias, maxRestarts))
+                                if (!options.OnlyMissing1v && !shouldRetryAlias && ShouldRetrySpikeAlias(improve, improveAbove, existingAlias, maxRestarts))
                                     shouldRetryAlias = true;
 
                                 if (!shouldRetryAlias)
                                 {
                                     float refRetrigLossC = existingAlias.EvalLoss ?? float.PositiveInfinity;
-                                    if (!percussive && NeedsCompanionLegatoRepair(existingEntry, reg, dur, vel, refRetrigLossC, improve, improveAbove, options.AutoTrainer, maxRestarts, out var legCellCAl, out float legLossCAl))
+                                    if (!percussive && (!options.OnlyMissing1v || options.Legato) && NeedsCompanionLegatoRepair(existingEntry, reg, dur, vel, refRetrigLossC, improve, improveAbove, options.AutoTrainer, maxRestarts, out var legCellCAl, out float legLossCAl, onlyMissing1v: options.OnlyMissing1v))
                                     {
                                         var (legDurOrder, legGateSec) = SidFontDurationSpecs.Specs[dur];
                                         int legVelOrder = vel switch { "mid" => 0, "soft" => 1, "hard" => 2, _ => 3 };
@@ -1137,7 +1235,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                                         ulong legBaseSeed = SidFontSeedHelper.ComputeSeedForRestartPass(legRawSeed, legCellCAl.TotalRestarts);
                                         planSlots.Add(new SidFontClusterSlot(
                                             slotIdx, entryId, entryName, false, category, cellKey,
-                                            SidFontClusterState.Queued, legLossCAl, "legato_repair", legCellCAl.TotalRestarts));
+                                            SidFontClusterState.Queued, legLossCAl, options.OnlyMissing1v ? "legato_missing_1v" : "legato_repair", legCellCAl.TotalRestarts));
                                         melodicWork.Add(new MelodicWorkItem(
                                             slotIdx, primaryProg, entryId, entryName, reg, dur, vel, cellKey,
                                             pitches, legGateSec, legBaseSeed, seedCandidates, ExistingCell: null,
@@ -1163,7 +1261,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                             }
                             else
                             {
-                                if (deviationFiltered && cellDeviation <= deviationMin)
+                                if (options.OnlyMissing1v || (deviationFiltered && cellDeviation <= deviationMin))
                                 {
                                     planSlots.Add(new SidFontClusterSlot(
                                         slotIdx, entryId, entryName, false, category, cellKey,
@@ -1245,10 +1343,11 @@ public sealed partial class SidFontBuilderService : IDisposable
             SidFontCell? existingDrumCell = null;
             if (entryMap.TryGetValue(entryId, out var existingDrum))
             {
+                var matchedDrumCell = existingDrum.Cells.FirstOrDefault();
                 existingDrumCell = existingDrum.Cells.FirstOrDefault(c => c.Tiers.Count > 0);
                 float? existingLoss = existingDrumCell is not null ? existingDrumCell.Tiers.Min(t => t.Loss) : null;
 
-                if (existingDrum.UserLocked)
+                if (existingDrum.UserLocked || matchedDrumCell is { UserLocked: true })
                 {
                     planSlots.Add(new SidFontClusterSlot(
                         slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
@@ -1259,13 +1358,21 @@ public sealed partial class SidFontBuilderService : IDisposable
 
                 if (existingDrumCell is not null)
                 {
+                    if (existingDrumCell.UserLocked || (options.OnlyMissing1v && SidFontArchive.CellHasSingleVoiceTier(existingDrumCell)))
+                    {
+                        planSlots.Add(new SidFontClusterSlot(
+                            slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
+                            SidFontClusterState.Done, existingLoss, null, existingDrumCell.TotalRestarts));
+                        skipped++;
+                        continue;
+                    }
                     var (_, skipDrum) = EvaluateExistingCellSkip(
                         existingDrumCell, options.AutoTrainer, improveAbove,
                         deviationFiltered: options.AutoTrainer && options.DeviationMin > 0f,
                         cellDeviation: existingLoss!.Value,
                         deviationMin: options.DeviationMin,
                         improve, resume, options.BucketDrainOnly, maxRestarts, multispeed);
-                    if (skipDrum)
+                    if (!options.OnlyMissing1v && skipDrum)
                     {
                         planSlots.Add(new SidFontClusterSlot(
                             slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
@@ -1274,6 +1381,14 @@ public sealed partial class SidFontBuilderService : IDisposable
                         continue;
                     }
                 }
+                else if (options.OnlyMissing1v)
+                {
+                    planSlots.Add(new SidFontClusterSlot(
+                        slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
+                        SidFontClusterState.Skipped, null, null, 0));
+                    skipped++;
+                    continue;
+                }
 
                 planSlots.Add(new SidFontClusterSlot(
                     slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
@@ -1281,7 +1396,7 @@ public sealed partial class SidFontBuilderService : IDisposable
             }
             else
             {
-                if (options.DeviationMin > 0f)
+                if (options.OnlyMissing1v || options.DeviationMin > 0f)
                 {
                     planSlots.Add(new SidFontClusterSlot(
                         slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
@@ -2508,7 +2623,8 @@ public sealed partial class SidFontBuilderService : IDisposable
         bool autoTrainer,
         int maxRestarts,
         out SidFontCell legatoCell,
-        out float legatoBestLoss)
+        out float legatoBestLoss,
+        bool onlyMissing1v = false)
     {
         legatoCell = null!;
         legatoBestLoss = float.PositiveInfinity;
@@ -2520,11 +2636,19 @@ public sealed partial class SidFontBuilderService : IDisposable
             && string.Equals(c.VelocityBand, vel, StringComparison.OrdinalIgnoreCase)
             && string.Equals(c.Articulation, "legato", StringComparison.OrdinalIgnoreCase)
             && c.Tiers.Count > 0);
-        if (found is null)
+        if (found is null || found.UserLocked)
             return false;
         float legBest = found.Tiers.Any(t => !float.IsFinite(t.Loss))
             ? float.NaN
             : found.Tiers.Min(t => t.Loss);
+        if (onlyMissing1v)
+        {
+            if (SidFontArchive.CellHasSingleVoiceTier(found))
+                return false;
+            legatoCell = found;
+            legatoBestLoss = legBest;
+            return true;
+        }
         if (!float.IsFinite(legBest) || legBest <= 0f)
         {
             legatoCell = found;

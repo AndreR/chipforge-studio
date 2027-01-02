@@ -1632,5 +1632,13 @@
   "ArpPolicyRoll": "Alleen roll",
   "ArpPolicyOff": "Uit (Alleen poly)",
   "LufsNormalize": "LUFS",
-  "LufsNormalizeTip": "Normaliseer weergave en WAV-export naar -14 LUFS (ITU-R BS.1770-4) met -1,0 dBFS pieklimiet. Uit laten voor bit-exacte ruwe uitvoer."
+  "LufsNormalizeTip": "Normaliseer weergave en WAV-export naar -14 LUFS (ITU-R BS.1770-4) met -1,0 dBFS pieklimiet. Uit laten voor bit-exacte ruwe uitvoer.",
+  "OpenSid": ".sid openen…",
+  "OpenSidTip": "Laad en speel een C64 .sid-bestand (PSID/RSID) direct af",
+  "DlgSelectSid": "Selecteer C64 .sid-bestand",
+  "ModeSid": "SID-weergave",
+  "SidSubtuneTip": "Schakel tussen subtunes van het geladen .sid-bestand",
+  "ToastSidLoaded": "SID geladen: {0}",
+  "SidLoadError": "Kan het .sid-bestand niet laden (ongeldig of niet-ondersteund PSID/RSID-formaat).",
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} subtune(s) · {5}"
 }

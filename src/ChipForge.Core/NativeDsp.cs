@@ -1420,6 +1420,163 @@ public static unsafe partial class NativeDsp
         double durationSec,
         NativeLoudnessReport* outReport);
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeSidFileInfo
+    {
+        public byte Format;
+        public byte Version;
+        public byte NumSids;
+        public byte Clock;
+        public fixed byte SidModels[3];
+        public byte EndKind;
+        public ushort Songs;
+        public ushort StartSong;
+        public ushort ActiveSubtune;
+        public ushort Pad0;
+        public fixed ushort SidAddresses[3];
+        public ushort Pad1;
+        public ushort LoadAddr;
+        public ushort InitAddr;
+        public ushort PlayAddr;
+        public ushort Pad2;
+        public uint SpeedFlags;
+        public uint PadDur;
+        public double DurationSec;
+        public double LoopStartSec;
+        public double LoopEndSec;
+        public fixed byte Md5[33];
+        public fixed byte Pad3[7];
+    }
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte chipforge_sid_inspect(
+        byte* bytes,
+        nuint len,
+        int subtune,
+        int ntscOverride,
+        double maxScanSec,
+        NativeSidFileInfo* outInfo,
+        byte* titleBuf,
+        nuint titleCap,
+        byte* authorBuf,
+        nuint authorCap,
+        byte* releasedBuf,
+        nuint releasedCap);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern nuint chipforge_audio_load_sid_progressive(
+        byte* bytes,
+        nuint len,
+        int subtune,
+        int chipIs6581Mask,
+        int ntscOverride,
+        byte stereoMode,
+        double durationSec,
+        uint sampleRate);
+
+    /// <summary>
+    /// Parses a PSID/RSID byte buffer and runs a fast CPU-only structure/duration scan for <paramref name="subtune"/>.
+    /// Returns <c>null</c> if the native DSP is unavailable or the file is unsupported/corrupt.
+    /// </summary>
+    public static SidFileSpec? InspectSidFile(
+        string filePath,
+        ReadOnlySpan<byte> bytes,
+        int? subtune = null,
+        bool? ntscOverride = null,
+        double maxScanSec = 240.0)
+    {
+        if (bytes.IsEmpty || !IsAvailable())
+            return null;
+        int subArg = subtune ?? -1;
+        int ntscArg = ntscOverride switch { false => 0, true => 1, null => -1 };
+        byte[] titleBuf = new byte[128];
+        byte[] authorBuf = new byte[128];
+        byte[] releasedBuf = new byte[128];
+        NativeSidFileInfo info;
+        byte ok;
+        fixed (byte* pBytes = bytes)
+        fixed (byte* pTitle = titleBuf)
+        fixed (byte* pAuthor = authorBuf)
+        fixed (byte* pReleased = releasedBuf)
+        {
+            ok = chipforge_sid_inspect(
+                pBytes,
+                (nuint)bytes.Length,
+                subArg,
+                ntscArg,
+                maxScanSec,
+                &info,
+                pTitle,
+                (nuint)titleBuf.Length,
+                pAuthor,
+                (nuint)authorBuf.Length,
+                pReleased,
+                (nuint)releasedBuf.Length);
+        }
+        if (ok == 0)
+            return null;
+
+        static string ReadUtf8Z(byte[] buf)
+        {
+            int end = Array.IndexOf(buf, (byte)0);
+            if (end < 0) end = buf.Length;
+            return System.Text.Encoding.UTF8.GetString(buf, 0, end).Trim();
+        }
+
+        byte[] md5Bytes = new byte[32];
+        for (int i = 0; i < 32; i++)
+            md5Bytes[i] = info.Md5[i];
+        int md5Len = Array.IndexOf(md5Bytes, (byte)0);
+        if (md5Len < 0) md5Len = 32;
+
+        return new SidFileSpec
+        {
+            Path = filePath,
+            Format = info.Format == 1 ? "RSID" : "PSID",
+            Version = info.Version,
+            Title = ReadUtf8Z(titleBuf),
+            Author = ReadUtf8Z(authorBuf),
+            Released = ReadUtf8Z(releasedBuf),
+            Md5 = System.Text.Encoding.ASCII.GetString(md5Bytes, 0, md5Len),
+            NumSids = Math.Clamp((int)info.NumSids, 1, 3),
+            SidModels = [info.SidModels[0], info.SidModels[1], info.SidModels[2]],
+            SidAddresses = [info.SidAddresses[0], info.SidAddresses[1], info.SidAddresses[2]],
+            Clock = info.Clock,
+            SubtuneCount = Math.Max(1, (int)info.Songs),
+            StartSubtune = Math.Max(0, info.StartSong - 1),
+            ActiveSubtune = Math.Clamp((int)info.ActiveSubtune, 0, Math.Max(0, (int)info.Songs - 1)),
+            EndKind = info.EndKind,
+            DurationSec = double.IsFinite(info.DurationSec) && info.DurationSec > 0.0 ? info.DurationSec : 180.0,
+            LoopStartSec = double.IsFinite(info.LoopStartSec) && info.LoopStartSec >= 0.0 ? info.LoopStartSec : 0.0,
+            LoopEndSec = double.IsFinite(info.LoopEndSec) && info.LoopEndSec >= 0.0 ? info.LoopEndSec : 0.0,
+        };
+    }
+
+    public static ulong LoadSidFileProgressive(
+        ReadOnlySpan<byte> bytes,
+        int subtune,
+        int chipIs6581Mask,
+        int ntscOverride,
+        byte stereoMode,
+        double durationSec,
+        uint sampleRate)
+    {
+        if (bytes.IsEmpty || !IsAvailable())
+            return 0;
+        fixed (byte* pBytes = bytes)
+        {
+            return chipforge_audio_load_sid_progressive(
+                pBytes,
+                (nuint)bytes.Length,
+                subtune,
+                chipIs6581Mask,
+                ntscOverride,
+                stereoMode,
+                durationSec,
+                sampleRate);
+        }
+    }
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int chipforge_load_neural_seed_model(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path,

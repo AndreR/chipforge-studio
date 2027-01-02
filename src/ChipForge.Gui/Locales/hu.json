@@ -1632,5 +1632,13 @@
   "ArpPolicyRoll": "Csak roll",
   "ArpPolicyOff": "Ki (Csak poli)",
   "LufsNormalize": "LUFS",
-  "LufsNormalizeTip": "Lejátszás és WAV exportálás normalizálása -14 LUFS-ra (ITU-R BS.1770-4), -1,0 dBFS csúcskorláttal. Kikapcsolva bitpontos nyers kimenet."
+  "LufsNormalizeTip": "Lejátszás és WAV exportálás normalizálása -14 LUFS-ra (ITU-R BS.1770-4), -1,0 dBFS csúcskorláttal. Kikapcsolva bitpontos nyers kimenet.",
+  "OpenSid": ".sid megnyitása…",
+  "OpenSidTip": "C64 .sid (PSID/RSID) fájl közvetlen betöltése és lejátszása",
+  "DlgSelectSid": "C64 .sid fájl kiválasztása",
+  "ModeSid": "SID lejátszás",
+  "SidSubtuneTip": "A betöltött .sid fájl aldallamának váltása",
+  "ToastSidLoaded": "SID betöltve: {0}",
+  "SidLoadError": "A .sid fájl betöltése sikertelen (érvénytelen vagy nem támogatott PSID/RSID formátum).",
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} aldallam · {5}"
 }

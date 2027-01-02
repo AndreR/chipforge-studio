@@ -1632,5 +1632,13 @@
   "ArpPolicyRoll": "Nur Roll",
   "ArpPolicyOff": "Aus (Nur Poly)",
   "LufsNormalize": "LUFS",
-  "LufsNormalizeTip": "Wiedergabe und WAV-Export auf -14 LUFS (ITU-R BS.1770-4) mit -1,0 dBFS Peak-Limit normalisieren. Auslassen für unveränderte Rohausgabe."
+  "LufsNormalizeTip": "Wiedergabe und WAV-Export auf -14 LUFS (ITU-R BS.1770-4) mit -1,0 dBFS Peak-Limit normalisieren. Auslassen für unveränderte Rohausgabe.",
+  "OpenSid": ".sid öffnen…",
+  "OpenSidTip": "C64-.sid-Datei (PSID/RSID) direkt laden und abspielen",
+  "DlgSelectSid": "C64-.sid-Datei auswählen",
+  "ModeSid": "SID-Wiedergabe",
+  "SidSubtuneTip": "Subtune der geladenen .sid-Datei wechseln",
+  "ToastSidLoaded": "SID geladen: {0}",
+  "SidLoadError": "Die .sid-Datei konnte nicht geladen werden (ungültiges oder nicht unterstütztes PSID/RSID-Format).",
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} Subtune(s) · {5}"
 }

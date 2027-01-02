@@ -1159,6 +1159,54 @@ public sealed class MutableArrangementData
     }
 }
 
+public sealed class SidFileSpec
+{
+    public required string Path { get; set; }
+    /// <summary><c>PSID</c> or <c>RSID</c>.</summary>
+    public string Format { get; set; } = "PSID";
+    public int Version { get; set; } = 2;
+    public string Title { get; set; } = "";
+    public string Author { get; set; } = "";
+    public string Released { get; set; } = "";
+    public string Md5 { get; set; } = "";
+    public int NumSids { get; set; } = 1;
+    /// <summary>Per-chip header model: 0=Unknown, 1=MOS6581, 2=MOS8580, 3=Both.</summary>
+    public byte[] SidModels { get; set; } = [0, 0, 0];
+    public ushort[] SidAddresses { get; set; } = [0xD400, 0, 0];
+    /// <summary>0=Unknown, 1=PAL, 2=NTSC, 3=Both.</summary>
+    public byte Clock { get; set; } = 1;
+    public int SubtuneCount { get; set; } = 1;
+    public int StartSubtune { get; set; } = 0;
+    public int ActiveSubtune { get; set; } = 0;
+    /// <summary>0=Silence, 1=Loop, 2=Fallback.</summary>
+    public byte EndKind { get; set; }
+    public double DurationSec { get; set; } = 180.0;
+    public double LoopStartSec { get; set; }
+    public double LoopEndSec { get; set; }
+
+    public SidFileSpec Clone() => new()
+    {
+        Path = Path,
+        Format = Format,
+        Version = Version,
+        Title = Title,
+        Author = Author,
+        Released = Released,
+        Md5 = Md5,
+        NumSids = NumSids,
+        SidModels = (byte[])SidModels.Clone(),
+        SidAddresses = (ushort[])SidAddresses.Clone(),
+        Clock = Clock,
+        SubtuneCount = SubtuneCount,
+        StartSubtune = StartSubtune,
+        ActiveSubtune = ActiveSubtune,
+        EndKind = EndKind,
+        DurationSec = DurationSec,
+        LoopStartSec = LoopStartSec,
+        LoopEndSec = LoopEndSec,
+    };
+}
+
 public sealed class StandaloneSongSpec
 {
     public double Bpm { get; set; } = 120.0;
@@ -1280,6 +1328,7 @@ public sealed record ConversionOptions
     public IReadOnlyList<TrackerCellOverride>? TrackerOverrides { get; set; }
     public IReadOnlyList<SubtuneEntry>? Subtunes { get; set; }
     public StandaloneSongSpec? StandaloneSong { get; set; }
+    public SidFileSpec? SidFile { get; set; }
     public MutableArrangementData? MutableArrangement { get; set; }
     public ProjectInstrumentsData? CustomInstruments { get; set; }
 
@@ -1289,6 +1338,7 @@ public sealed record ConversionOptions
         ChannelPatternLens = ChannelPatternLens?.ToArray(),
         Subtunes = Subtunes?.Select(s => s.Clone()).ToList(),
         StandaloneSong = StandaloneSong?.Clone(),
+        SidFile = SidFile?.Clone(),
         MutableArrangement = MutableArrangement?.Clone(),
     };
 }

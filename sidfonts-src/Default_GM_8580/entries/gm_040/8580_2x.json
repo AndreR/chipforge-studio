@@ -6,7 +6,7 @@
       "velocity_band": "mid",
       "articulation": "retrigger",
       "loudness_db": -1.8,
-      "visual_id": 313,
+      "visual_id": 336,
       "total_restarts": 0,
       "effort": "exhaustive",
       "tiers": [
@@ -1902,6 +1902,84 @@
       "total_restarts": 0,
       "effort": "master",
       "tiers": [
+        {
+          "kind": "dry_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": false,
+          "loss": 2.0114374,
+          "quality_profile": {
+            "attack_slope_err": 0.372522,
+            "sustain_dropout_frac": 0.0009007375,
+            "erb_attack": 1.0557704,
+            "erb_early_sustain": 0.8956517,
+            "erb_late_sustain": 0.8808856,
+            "erb_release": 0.71805733,
+            "roughness_excess": 0.01410031,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0
+          },
+          "table_cost": {
+            "wt_rows": 6,
+            "pt_rows": 0,
+            "ft_rows": 0
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "8ac784ff00010305030500002104200421000000000000000000000080808080800000000000000000000000400700004004000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 138,
+                "sr": 199,
+                "gate_timer": 132,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 1,
+                "vib_delay": 3,
+                "vib_cmp": 5,
+                "vib_shift": 3,
+                "wt_loop": 0,
+                "wt_rows": [
+                  {
+                    "wave": 33,
+                    "note": 128
+                  },
+                  {
+                    "wave": 4,
+                    "note": 128
+                  },
+                  {
+                    "wave": 32,
+                    "note": 128
+                  },
+                  {
+                    "wave": 4,
+                    "note": 128
+                  },
+                  {
+                    "wave": 33,
+                    "note": 128
+                  }
+                ],
+                "pt_init": 1856,
+                "pt_att_ticks": 0,
+                "pt_att_delta": 0,
+                "pt_lfo_ticks": 64,
+                "pt_lfo_speed": 4,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2027-01-02T15:52:14.2338228Z"
+        },
         {
           "kind": "filtered_1v",
           "voices": 1,
@@ -10686,6 +10764,190 @@
       "total_restarts": 0,
       "tiers": [
         {
+          "kind": "dry_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": false,
+          "loss": 2.0114374,
+          "quality_profile": {
+            "attack_slope_err": 0.372522,
+            "sustain_dropout_frac": 0.0009007375,
+            "erb_attack": 1.0557704,
+            "erb_early_sustain": 0.8956517,
+            "erb_late_sustain": 0.8808856,
+            "erb_release": 0.71805733,
+            "roughness_excess": 0.01410031,
+            "dc_drift_excess": 0,
+            "filter_resonance": 0
+          },
+          "table_cost": {
+            "wt_rows": 6,
+            "pt_rows": 0,
+            "ft_rows": 0
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "8ac784ff00010305030500002104200421000000000000000000000080808080800000000000000000000000400700004004000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 138,
+                "sr": 199,
+                "gate_timer": 132,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 1,
+                "vib_delay": 3,
+                "vib_cmp": 5,
+                "vib_shift": 3,
+                "wt_loop": 0,
+                "wt_rows": [
+                  {
+                    "wave": 33,
+                    "note": 128
+                  },
+                  {
+                    "wave": 4,
+                    "note": 128
+                  },
+                  {
+                    "wave": 32,
+                    "note": 128
+                  },
+                  {
+                    "wave": 4,
+                    "note": 128
+                  },
+                  {
+                    "wave": 33,
+                    "note": 128
+                  }
+                ],
+                "pt_init": 1856,
+                "pt_att_ticks": 0,
+                "pt_att_delta": 0,
+                "pt_lfo_ticks": 64,
+                "pt_lfo_speed": 4,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2027-01-02T15:52:14.2338228Z"
+        },
+        {
+          "kind": "filtered_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": true,
+          "loss": 0.7927682,
+          "quality_profile": {
+            "attack_slope_err": 0.34950608,
+            "sustain_dropout_frac": 0.00024597545,
+            "erb_attack": 0.5739386,
+            "erb_early_sustain": 0.47290546,
+            "erb_late_sustain": 0.4957366,
+            "erb_release": 0.48452145,
+            "roughness_excess": 0.18667214,
+            "dc_drift_excess": 0,
+            "filter_resonance": 1
+          },
+          "table_cost": {
+            "wt_rows": 4,
+            "pt_rows": 5,
+            "ft_rows": 5
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "9fc884ff00010e060403ff004106210000000000000000000000000000800000000000000000000000000000840600003804000077bebf3f000080bfffffffff04ff00008608862000000000000000000000000024d01ae70000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 159,
+                "sr": 200,
+                "gate_timer": 132,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 1,
+                "vib_delay": 14,
+                "vib_cmp": 6,
+                "vib_shift": 4,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 65,
+                    "note": 0
+                  },
+                  {
+                    "wave": 6,
+                    "note": 128
+                  },
+                  {
+                    "wave": 33,
+                    "note": 0
+                  }
+                ],
+                "pt_init": 1668,
+                "pt_att_ticks": 0,
+                "pt_att_delta": 0,
+                "pt_lfo_ticks": 56,
+                "pt_lfo_speed": 4,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1,
+                "pt_loop": -1,
+                "pt_rows": [
+                  {
+                    "wave": 134,
+                    "note": 36
+                  },
+                  {
+                    "wave": 8,
+                    "note": 208
+                  },
+                  {
+                    "wave": 134,
+                    "note": 26
+                  },
+                  {
+                    "wave": 32,
+                    "note": 231
+                  }
+                ]
+              },
+              "filter": {
+                "enabled": 1,
+                "mode": 160,
+                "cutoff": 24,
+                "res": 1,
+                "voice_mask": 7,
+                "env_start": 0,
+                "env_ticks": 0,
+                "env_step": 0,
+                "env_delta": 0,
+                "lfo_ticks": 5,
+                "lfo_speed": 8,
+                "stage2_delay": 0,
+                "stage2_mode": 0,
+                "stage2_cutoff": 0,
+                "stage2_res_mask": 0
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2027-01-02T15:52:14.2338228Z"
+        },
+        {
           "kind": "same_chip_2v",
           "voices": 2,
           "chips": [
@@ -10769,36 +11031,37 @@
           "source_updated_utc": "2026-12-23T06:46:38.6299955Z"
         },
         {
-          "kind": "same_chip_3v",
-          "voices": 3,
+          "kind": "cross_sid_4v",
+          "voices": 4,
           "chips": [
+            "8580",
             "8580"
           ],
           "needs_filter": true,
-          "loss": 1.1957549,
+          "loss": 0.7478283,
           "quality_profile": {
-            "attack_slope_err": 0.3763073,
-            "sustain_dropout_frac": 0.008887832,
-            "erb_attack": 0.7248348,
-            "erb_early_sustain": 0.56251574,
-            "erb_late_sustain": 0.5794587,
-            "erb_release": 0.5244037,
-            "roughness_excess": 0.032206662,
-            "dc_drift_excess": 0.012863436,
-            "filter_resonance": 2
+            "attack_slope_err": 0.36905754,
+            "sustain_dropout_frac": 0.008556618,
+            "erb_attack": 0.78818667,
+            "erb_early_sustain": 0.61732185,
+            "erb_late_sustain": 0.6566843,
+            "erb_release": 0.94573903,
+            "roughness_excess": 0.03797763,
+            "dc_drift_excess": 0.008056592,
+            "filter_resonance": 15
           },
           "table_cost": {
-            "wt_rows": 8,
+            "wt_rows": 7,
             "pt_rows": 5,
             "ft_rows": 10
           },
           "layers": [
             {
               "chip": "8580",
-              "genome_hex": "95f884ff000000040401ff002300000000000000000000000000000000000000000000000000000000000000b80800000000000002f5a63f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "9fe884ff000000040403ff0015022100000000000000000000000000008000000000000000000000000000004007000000000000abc70540000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
-                "ad": 149,
-                "sr": 248,
+                "ad": 159,
+                "sr": 232,
                 "gate_timer": 132,
                 "first_wave": 255,
                 "role_ch": 0,
@@ -10809,28 +11072,36 @@
                 "wt_loop": -1,
                 "wt_rows": [
                   {
-                    "wave": 35,
+                    "wave": 21,
+                    "note": 0
+                  },
+                  {
+                    "wave": 2,
+                    "note": 128
+                  },
+                  {
+                    "wave": 33,
                     "note": 0
                   }
                 ],
-                "pt_init": 2232,
+                "pt_init": 1856,
                 "pt_att_ticks": 0,
                 "pt_att_delta": 0,
                 "pt_lfo_ticks": 0,
                 "pt_lfo_speed": 0,
-                "ring_mod_ratio": 1.304352,
+                "ring_mod_ratio": 2.0903118,
                 "max_gate_sec": -1,
                 "dur_rows": -1
               },
               "filter": {
                 "enabled": 1,
                 "mode": 176,
-                "cutoff": 76,
-                "res": 34,
+                "cutoff": 80,
+                "res": 8,
                 "voice_mask": 7,
-                "env_start": 112,
-                "env_ticks": 6,
-                "env_step": -20,
+                "env_start": 128,
+                "env_ticks": 14,
+                "env_step": 6,
                 "env_delta": 0,
                 "lfo_ticks": 0,
                 "lfo_speed": 0,
@@ -10840,212 +11111,50 @@
                 "stage2_res_mask": 0
               },
               "detune_cents": 0,
-              "layer_vol": 15
+              "layer_vol": 11
             },
             {
               "chip": "8580",
-              "genome_hex": "93f884ff000103080505010039410540410000000000000000000000808080808000000000000000000000009c0801080838000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome_hex": "9fe984ff000112060402ff00e061000000000000000000000000000000000000000000000000000000000000840604140e12000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
               "genome": {
-                "ad": 147,
-                "sr": 248,
+                "ad": 159,
+                "sr": 233,
                 "gate_timer": 132,
                 "first_wave": 255,
                 "role_ch": 0,
                 "has_vib": 1,
-                "vib_delay": 3,
-                "vib_cmp": 8,
-                "vib_shift": 5,
-                "wt_loop": 1,
-                "wt_rows": [
-                  {
-                    "wave": 57,
-                    "note": 128
-                  },
-                  {
-                    "wave": 65,
-                    "note": 128
-                  },
-                  {
-                    "wave": 5,
-                    "note": 128
-                  },
-                  {
-                    "wave": 64,
-                    "note": 128
-                  },
-                  {
-                    "wave": 65,
-                    "note": 128
-                  }
-                ],
-                "pt_init": 2204,
-                "pt_att_ticks": 1,
-                "pt_att_delta": 8,
-                "pt_lfo_ticks": 8,
-                "pt_lfo_speed": 56,
-                "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
-                "dur_rows": -1
-              },
-              "filter": {
-                "enabled": 1,
-                "mode": 176,
-                "cutoff": 76,
-                "res": 34,
-                "voice_mask": 7,
-                "env_start": 112,
-                "env_ticks": 6,
-                "env_step": -20,
-                "env_delta": 0,
-                "lfo_ticks": 0,
-                "lfo_speed": 0,
-                "stage2_delay": 0,
-                "stage2_mode": 0,
-                "stage2_cutoff": 0,
-                "stage2_res_mask": 0
-              },
-              "detune_cents": 0,
-              "layer_vol": 15
-            }
-          ],
-          "origin": "inherited",
-          "source_multispeed": 4,
-          "source_updated_utc": "2026-12-29T14:14:06.3639712Z"
-        },
-        {
-          "kind": "cross_sid_3v",
-          "voices": 3,
-          "chips": [
-            "8580",
-            "8580",
-            "8580"
-          ],
-          "needs_filter": true,
-          "loss": 1.0064819,
-          "quality_profile": {
-            "attack_slope_err": 0.2554807,
-            "sustain_dropout_frac": 0.0032953664,
-            "erb_attack": 0.5804803,
-            "erb_early_sustain": 0.47367138,
-            "erb_late_sustain": 0.47976917,
-            "erb_release": 0.5840897,
-            "roughness_excess": 0.0013904148,
-            "dc_drift_excess": 0.012898384,
-            "filter_resonance": 15
-          },
-          "table_cost": {
-            "wt_rows": 11,
-            "pt_rows": 5,
-            "ft_rows": 11
-          },
-          "layers": [
-            {
-              "chip": "8580",
-              "genome_hex": "98f884ff00010308050602003901410540410000000000000000000000808080808000000000000000000000b00801100838000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-              "genome": {
-                "ad": 152,
-                "sr": 248,
-                "gate_timer": 132,
-                "first_wave": 255,
-                "role_ch": 0,
-                "has_vib": 1,
-                "vib_delay": 3,
-                "vib_cmp": 8,
-                "vib_shift": 5,
-                "wt_loop": 2,
-                "wt_rows": [
-                  {
-                    "wave": 57,
-                    "note": 0
-                  },
-                  {
-                    "wave": 1,
-                    "note": 128
-                  },
-                  {
-                    "wave": 65,
-                    "note": 128
-                  },
-                  {
-                    "wave": 5,
-                    "note": 128
-                  },
-                  {
-                    "wave": 64,
-                    "note": 128
-                  },
-                  {
-                    "wave": 65,
-                    "note": 128
-                  }
-                ],
-                "pt_init": 2224,
-                "pt_att_ticks": 1,
-                "pt_att_delta": 16,
-                "pt_lfo_ticks": 8,
-                "pt_lfo_speed": 56,
-                "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
-                "dur_rows": -1
-              },
-              "filter": {
-                "enabled": 1,
-                "mode": 176,
-                "cutoff": 35,
-                "res": 33,
-                "voice_mask": 7,
-                "env_start": 148,
-                "env_ticks": 7,
-                "env_step": -20,
-                "env_delta": 0,
-                "lfo_ticks": 0,
-                "lfo_speed": 0,
-                "stage2_delay": 0,
-                "stage2_mode": 0,
-                "stage2_cutoff": 0,
-                "stage2_res_mask": 0
-              },
-              "detune_cents": 0,
-              "layer_vol": 12
-            },
-            {
-              "chip": "8580",
-              "genome_hex": "98c784ff000103080501ff003100000000000000000000000000000000000000000000000000000000000000c00800000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-              "genome": {
-                "ad": 152,
-                "sr": 199,
-                "gate_timer": 132,
-                "first_wave": 255,
-                "role_ch": 0,
-                "has_vib": 1,
-                "vib_delay": 3,
-                "vib_cmp": 8,
-                "vib_shift": 5,
+                "vib_delay": 18,
+                "vib_cmp": 6,
+                "vib_shift": 4,
                 "wt_loop": -1,
                 "wt_rows": [
                   {
-                    "wave": 49,
+                    "wave": 224,
+                    "note": 0
+                  },
+                  {
+                    "wave": 97,
                     "note": 0
                   }
                 ],
-                "pt_init": 2240,
-                "pt_att_ticks": 0,
-                "pt_att_delta": 0,
-                "pt_lfo_ticks": 0,
-                "pt_lfo_speed": 0,
+                "pt_init": 1668,
+                "pt_att_ticks": 4,
+                "pt_att_delta": 20,
+                "pt_lfo_ticks": 14,
+                "pt_lfo_speed": 18,
                 "ring_mod_ratio": 1.498,
                 "max_gate_sec": -1,
                 "dur_rows": -1
               },
               "filter": {
                 "enabled": 1,
-                "mode": 224,
-                "cutoff": 39,
+                "mode": 176,
+                "cutoff": 73,
                 "res": 15,
                 "voice_mask": 7,
-                "env_start": 0,
-                "env_ticks": 0,
-                "env_step": 0,
+                "env_start": 160,
+                "env_ticks": 7,
+                "env_step": 6,
                 "env_delta": 0,
                 "lfo_ticks": 0,
                 "lfo_speed": 0,
@@ -11054,62 +11163,13 @@
                 "stage2_cutoff": 0,
                 "stage2_res_mask": 0
               },
-              "detune_cents": 9.067382,
-              "layer_vol": 10
-            },
-            {
-              "chip": "8580",
-              "genome_hex": "060304ff000000040401ff008100000000000000000000000000000000000000000000000000000000000000c00800000000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-              "genome": {
-                "ad": 6,
-                "sr": 3,
-                "gate_timer": 4,
-                "first_wave": 255,
-                "role_ch": 0,
-                "has_vib": 0,
-                "vib_delay": 0,
-                "vib_cmp": 4,
-                "vib_shift": 4,
-                "wt_loop": -1,
-                "wt_rows": [
-                  {
-                    "wave": 129,
-                    "note": 0
-                  }
-                ],
-                "pt_init": 2240,
-                "pt_att_ticks": 0,
-                "pt_att_delta": 0,
-                "pt_lfo_ticks": 0,
-                "pt_lfo_speed": 0,
-                "ring_mod_ratio": 1.498,
-                "max_gate_sec": -1,
-                "dur_rows": -1
-              },
-              "filter": {
-                "enabled": 1,
-                "mode": 224,
-                "cutoff": 32,
-                "res": 0,
-                "voice_mask": 7,
-                "env_start": 0,
-                "env_ticks": 0,
-                "env_step": 0,
-                "env_delta": 0,
-                "lfo_ticks": 0,
-                "lfo_speed": 0,
-                "stage2_delay": 0,
-                "stage2_mode": 0,
-                "stage2_cutoff": 0,
-                "stage2_res_mask": 0
-              },
-              "detune_cents": 11.094893,
-              "layer_vol": 1
+              "detune_cents": -7.244526,
+              "layer_vol": 15
             }
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-29T14:14:06.3639712Z"
+          "source_updated_utc": "2027-01-02T15:52:14.2338228Z"
         }
       ]
     },
@@ -11570,10 +11630,75 @@
       "duration": "short",
       "velocity_band": "mid",
       "articulation": "legato",
-      "loudness_db": -0.7,
-      "total_restarts": 0,
+      "loudness_db": -0.5,
+      "total_restarts": 1,
       "effort": "thorough",
       "tiers": [
+        {
+          "kind": "minimal",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": false,
+          "loss": 3.925948,
+          "loudness_db": -3.4,
+          "spec_delta_db": 11.71,
+          "spec_corr_2d": 0.7813,
+          "quality_profile": {
+            "attack_slope_err": 0.37354523,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.73328274,
+            "erb_early_sustain": 0.45457762,
+            "erb_late_sustain": 0.67615354,
+            "erb_release": 0.70080066,
+            "roughness_excess": 0.006869764,
+            "dc_drift_excess": 0.10900102,
+            "filter_resonance": 0
+          },
+          "table_cost": {
+            "wt_rows": 2,
+            "pt_rows": 3,
+            "ft_rows": 0
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "4e8884ff000104040401ff004100000000000000000000000000000000000000000000000000000000000000f000221e0000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 78,
+                "sr": 136,
+                "gate_timer": 132,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 1,
+                "vib_delay": 4,
+                "vib_cmp": 4,
+                "vib_shift": 4,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 65,
+                    "note": 0
+                  }
+                ],
+                "pt_init": 240,
+                "pt_att_ticks": 34,
+                "pt_att_delta": 30,
+                "pt_lfo_ticks": 0,
+                "pt_lfo_speed": 0,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-12T18:11:37.3498443Z"
+        },
         {
           "kind": "cross_sid_3v",
           "voices": 3,
@@ -11583,15 +11708,18 @@
             "8580"
           ],
           "needs_filter": true,
-          "loss": 1.3076105,
+          "loss": 1.30761,
+          "loudness_db": -0.5,
+          "spec_delta_db": 8.48,
+          "spec_corr_2d": 0.8489,
           "quality_profile": {
             "attack_slope_err": 0.3634404,
             "sustain_dropout_frac": 0.0021551163,
             "erb_attack": 0.58197534,
             "erb_early_sustain": 0.4467386,
-            "erb_late_sustain": 0.6088832,
-            "erb_release": 0.6840131,
-            "roughness_excess": 0.02099804,
+            "erb_late_sustain": 0.60888314,
+            "erb_release": 0.68401307,
+            "roughness_excess": 0.020998025,
             "dc_drift_excess": 0.016583227,
             "filter_resonance": 15
           },
@@ -11751,7 +11879,7 @@
           ],
           "origin": "inherited",
           "source_multispeed": 4,
-          "source_updated_utc": "2026-12-30T08:09:43.7107659Z"
+          "source_updated_utc": "2026-12-29T14:14:06.3639712Z"
         }
       ]
     },
@@ -11760,10 +11888,165 @@
       "duration": "short",
       "velocity_band": "soft",
       "articulation": "legato",
-      "loudness_db": -0.1,
-      "total_restarts": 0,
+      "loudness_db": 0.1,
+      "total_restarts": 1,
       "effort": "thorough",
       "tiers": [
+        {
+          "kind": "dry_1v",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": false,
+          "loss": 4.55248,
+          "loudness_db": -5.5,
+          "spec_delta_db": 18.39,
+          "spec_corr_2d": 0.5363,
+          "quality_profile": {
+            "attack_slope_err": 0.3225154,
+            "sustain_dropout_frac": 0.0019262678,
+            "erb_attack": 0.8416084,
+            "erb_early_sustain": 0.5198703,
+            "erb_late_sustain": 0.7926719,
+            "erb_release": 1.5294647,
+            "roughness_excess": 0.014754281,
+            "dc_drift_excess": 0.09295027,
+            "filter_resonance": 0
+          },
+          "table_cost": {
+            "wt_rows": 4,
+            "pt_rows": 5,
+            "ft_rows": 0
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "4e2a84ff000101040403ff001100410000000000000000000000000003000000000000000000000000000000650020243228000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 78,
+                "sr": 42,
+                "gate_timer": 132,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 1,
+                "vib_delay": 1,
+                "vib_cmp": 4,
+                "vib_shift": 4,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 17,
+                    "note": 3
+                  },
+                  {
+                    "wave": 0,
+                    "note": 0
+                  },
+                  {
+                    "wave": 65,
+                    "note": 0
+                  }
+                ],
+                "pt_init": 101,
+                "pt_att_ticks": 32,
+                "pt_att_delta": 36,
+                "pt_lfo_ticks": 50,
+                "pt_lfo_speed": 40,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-09T15:20:02.7408433Z"
+        },
+        {
+          "kind": "minimal",
+          "voices": 1,
+          "chips": [
+            "8580"
+          ],
+          "needs_filter": true,
+          "loss": 5.4157815,
+          "loudness_db": -0.9,
+          "spec_delta_db": 11.91,
+          "spec_corr_2d": 0.8117,
+          "quality_profile": {
+            "attack_slope_err": 0.4350434,
+            "sustain_dropout_frac": 0,
+            "erb_attack": 0.607653,
+            "erb_early_sustain": 0.3309737,
+            "erb_late_sustain": 0.54671377,
+            "erb_release": 0.83235615,
+            "roughness_excess": 0.0035903105,
+            "dc_drift_excess": 0.114003316,
+            "filter_resonance": 4
+          },
+          "table_cost": {
+            "wt_rows": 2,
+            "pt_rows": 3,
+            "ft_rows": 5
+          },
+          "layers": [
+            {
+              "chip": "8580",
+              "genome_hex": "4eb884ff000103040401ff004100000000000000000000000000000000000000000000000000000000000000930014200000000077bebf3f000080bfffffffff00ff000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+              "genome": {
+                "ad": 78,
+                "sr": 184,
+                "gate_timer": 132,
+                "first_wave": 255,
+                "role_ch": 0,
+                "has_vib": 1,
+                "vib_delay": 3,
+                "vib_cmp": 4,
+                "vib_shift": 4,
+                "wt_loop": -1,
+                "wt_rows": [
+                  {
+                    "wave": 65,
+                    "note": 0
+                  }
+                ],
+                "pt_init": 147,
+                "pt_att_ticks": 20,
+                "pt_att_delta": 32,
+                "pt_lfo_ticks": 0,
+                "pt_lfo_speed": 0,
+                "ring_mod_ratio": 1.498,
+                "max_gate_sec": -1,
+                "dur_rows": -1
+              },
+              "filter": {
+                "enabled": 1,
+                "mode": 176,
+                "cutoff": 40,
+                "res": 4,
+                "voice_mask": 7,
+                "env_start": 0,
+                "env_ticks": 0,
+                "env_step": 0,
+                "env_delta": 0,
+                "lfo_ticks": 6,
+                "lfo_speed": 10,
+                "stage2_delay": 0,
+                "stage2_mode": 0,
+                "stage2_cutoff": 0,
+                "stage2_res_mask": 0
+              },
+              "detune_cents": 0,
+              "layer_vol": 15
+            }
+          ],
+          "origin": "inherited",
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-09T15:20:02.7408433Z"
+        },
         {
           "kind": "cross_sid_3v",
           "voices": 3,
@@ -11774,6 +12057,9 @@
           ],
           "needs_filter": true,
           "loss": 1.2294745,
+          "loudness_db": 0.1,
+          "spec_delta_db": 8.73,
+          "spec_corr_2d": 0.8536,
           "quality_profile": {
             "attack_slope_err": 0.3618072,
             "sustain_dropout_frac": 0.0021382838,
@@ -11996,5 +12282,5 @@
       "delta_loss": -0.40525723
     }
   },
-  "updated_utc": "2026-12-30T08:22:14.5817624Z"
+  "updated_utc": "2027-01-02T16:52:22.0191034Z"
 }

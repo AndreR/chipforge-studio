@@ -2250,15 +2250,15 @@
             "8580"
           ],
           "needs_filter": false,
-          "loss": 2.69607,
+          "loss": 2.6959598,
           "quality_profile": {
-            "attack_slope_err": 0.015814602,
+            "attack_slope_err": 0.015814573,
             "sustain_dropout_frac": 0,
-            "erb_attack": 1.1413996,
-            "erb_early_sustain": 1.3044294,
-            "erb_late_sustain": 1.3073564,
-            "erb_release": 1.4994318,
-            "roughness_excess": 0.0005112576,
+            "erb_attack": 1.141397,
+            "erb_early_sustain": 1.3044076,
+            "erb_late_sustain": 1.3073845,
+            "erb_release": 1.4994333,
+            "roughness_excess": 0.0005111873,
             "dc_drift_excess": 0,
             "filter_resonance": 0
           },
@@ -2302,8 +2302,8 @@
             }
           ],
           "origin": "inherited",
-          "source_multispeed": 2,
-          "source_updated_utc": "2026-12-29T14:21:18.7262871Z"
+          "source_multispeed": 4,
+          "source_updated_utc": "2026-12-29T17:15:06.1173196Z"
         },
         {
           "kind": "filtered_1v",
@@ -2745,5 +2745,5 @@
       "delta_loss": -0.99897695
     }
   },
-  "updated_utc": "2026-12-29T14:32:26.6553131Z"
+  "updated_utc": "2027-01-02T16:35:04.1776828Z"
 }

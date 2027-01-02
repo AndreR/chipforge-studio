@@ -1632,5 +1632,13 @@
   "ArpPolicyRoll": "Vain roll",
   "ArpPolicyOff": "Pois (Vain poly)",
   "LufsNormalize": "LUFS",
-  "LufsNormalizeTip": "Normalisoi toisto ja WAV-vienti tasolle -14 LUFS (ITU-R BS.1770-4) -1,0 dBFS huippurajalla. Pois päältä bittitarkalle raakatulosteelle."
+  "LufsNormalizeTip": "Normalisoi toisto ja WAV-vienti tasolle -14 LUFS (ITU-R BS.1770-4) -1,0 dBFS huippurajalla. Pois päältä bittitarkalle raakatulosteelle.",
+  "OpenSid": "Avaa .sid…",
+  "OpenSidTip": "Lataa ja toista C64-.sid-tiedosto (PSID/RSID) suoraan",
+  "DlgSelectSid": "Valitse C64-.sid-tiedosto",
+  "ModeSid": "SID-toisto",
+  "SidSubtuneTip": "Vaihda ladatun .sid-tiedoston alikappaletta",
+  "ToastSidLoaded": "SID ladattu: {0}",
+  "SidLoadError": ".sid-tiedoston lataus epäonnistui (virheellinen tai tukematon PSID/RSID-muoto).",
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} alikappale(tta) · {5}"
 }

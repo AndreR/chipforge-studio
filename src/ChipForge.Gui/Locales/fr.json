@@ -1632,5 +1632,13 @@
   "ArpPolicyRoll": "Roll uniquement",
   "ArpPolicyOff": "Désactivé (Poly seule)",
   "LufsNormalize": "LUFS",
-  "LufsNormalizeTip": "Normaliser la lecture et l'export WAV à -14 LUFS (ITU-R BS.1770-4) avec un plafond de crête à -1,0 dBFS. Désactiver pour une sortie brute exacte."
+  "LufsNormalizeTip": "Normaliser la lecture et l'export WAV à -14 LUFS (ITU-R BS.1770-4) avec un plafond de crête à -1,0 dBFS. Désactiver pour une sortie brute exacte.",
+  "OpenSid": "Ouvrir .sid…",
+  "OpenSidTip": "Charger et lire directement un fichier C64 .sid (PSID/RSID)",
+  "DlgSelectSid": "Sélectionner un fichier C64 .sid",
+  "ModeSid": "Lecture SID",
+  "SidSubtuneTip": "Changer de sous-piste du fichier .sid chargé",
+  "ToastSidLoaded": "SID chargé\u00a0: {0}",
+  "SidLoadError": "Impossible de charger le fichier .sid (format PSID/RSID invalide ou non pris en charge).",
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} sous-piste(s) · {5}"
 }

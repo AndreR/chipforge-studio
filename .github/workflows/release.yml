@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           rid="${{ inputs.rid }}"
-          full='[{"os":"windows-latest","rid":"win-x64","rust_lib":"chipforge_dsp.dll","archive":"zip"},{"os":"windows-latest","rid":"win-arm64","rust_target":"aarch64-pc-windows-msvc","rust_lib":"chipforge_dsp.dll","archive":"zip"},{"os":"ubuntu-latest","rid":"linux-x64","rust_lib":"libchipforge_dsp.so","archive":"tar.gz"},{"os":"ubuntu-24.04-arm","rid":"linux-arm64","rust_lib":"libchipforge_dsp.so","archive":"tar.gz"},{"os":"macos-latest","rid":"osx-arm64","rust_lib":"libchipforge_dsp.dylib","archive":"tar.gz"}]'
+          full='[{"os":"windows-latest","rid":"win-x64","rust_lib":"chipforge_dsp.dll","archive":"zip"},{"os":"windows-latest","rid":"win-arm64","rust_target":"aarch64-pc-windows-msvc","rust_lib":"chipforge_dsp.dll","archive":"zip"},{"os":"ubuntu-latest","rid":"linux-x64","rust_lib":"libchipforge_dsp.so","archive":"tar.gz"},{"os":"ubuntu-24.04-arm","rid":"linux-arm64","rust_lib":"libchipforge_dsp.so","archive":"tar.gz"},{"os":"macos-15","rid":"osx-arm64","rust_lib":"libchipforge_dsp.dylib","archive":"tar.gz"}]'
           if [ -n "$rid" ]; then
             filtered=$(echo "$full" | jq -c --arg rid "$rid" '[.[] | select(.rid == $rid)]')
           else
@@ -230,7 +230,7 @@ jobs:
 
   release-notes:
     needs: [plan, package]
-    if: ${{ !cancelled() && needs.package.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.rid == '') }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.package.result != 'skipped' && (github.event_name != 'workflow_dispatch' || inputs.rid == '') }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -241,6 +241,13 @@ jobs:
         run: |
           set -euo pipefail
           releases_json=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100")
+          release_count=$(printf '%s' "$releases_json" | jq -rs --arg tag "$TAG" '
+            [.[][] | select(.tag_name == $tag)] | length
+          ')
+          if [ "$release_count" -eq 0 ]; then
+            echo "Release $TAG does not exist yet (no package job published); skipping release notes."
+            exit 0
+          fi
           existing_body=$(printf '%s' "$releases_json" | jq -rs --arg tag "$TAG" '
             [.[][] | select(.tag_name == $tag)] | first | .body // ""
           ')
