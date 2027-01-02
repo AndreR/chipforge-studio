@@ -1623,5 +1623,14 @@
   "WebPlayerLibSaveQueue": "Sor mentése",
   "WebPlayerLibNewPlaylist": "Új",
   "WebPlayerLibRename": "Átnevezés",
-  "WebPlayerLibLegalShort": "A HVSC-zenék © a szerzőik · A ChipForge nem tárol fájlokat"
+  "WebPlayerLibLegalShort": "A HVSC-zenék © a szerzőik · A ChipForge nem tárol fájlokat",
+  "ArpeggioPolicy": "Arpeggio mód",
+  "ArpeggioPolicyTip": "Akkord arpeggio mód: auto (alkalmazkodó), klasszikus C64 (gyors wavetable), zongora / természetes (tört akkordok), csak roll (egyszeri bontás), ki (csak polifónia).",
+  "ArpPolicyAuto": "Auto (Alkalmazkodó)",
+  "ArpPolicyClassic": "Klasszikus C64",
+  "ArpPolicyPiano": "Zongora / Természetes",
+  "ArpPolicyRoll": "Csak roll",
+  "ArpPolicyOff": "Ki (Csak poli)",
+  "LufsNormalize": "LUFS",
+  "LufsNormalizeTip": "Lejátszás és WAV exportálás normalizálása -14 LUFS-ra (ITU-R BS.1770-4), -1,0 dBFS csúcskorláttal. Kikapcsolva bitpontos nyers kimenet."
 }

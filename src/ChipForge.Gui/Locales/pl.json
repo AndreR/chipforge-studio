@@ -1623,5 +1623,14 @@
   "WebPlayerLibSaveQueue": "Zapisz kolejkę",
   "WebPlayerLibNewPlaylist": "Nowa",
   "WebPlayerLibRename": "Zmień nazwę",
-  "WebPlayerLibLegalShort": "Utwory HVSC są © ich autorów · ChipForge nie hostuje plików"
+  "WebPlayerLibLegalShort": "Utwory HVSC są © ich autorów · ChipForge nie hostuje plików",
+  "ArpeggioPolicy": "Tryb arpeggio",
+  "ArpeggioPolicyTip": "Tryb arpeggio akordów: auto (adaptacyjny), klasyczny C64 (szybki wavetable), fortepian / naturalny (akordy łamane), tylko roll (pojedyncze rozłożenie), wył. (tylko polifonia).",
+  "ArpPolicyAuto": "Auto (Adaptacyjny)",
+  "ArpPolicyClassic": "Klasyczny C64",
+  "ArpPolicyPiano": "Fortepian / Naturalny",
+  "ArpPolicyRoll": "Tylko roll",
+  "ArpPolicyOff": "Wył. (Tylko poli)",
+  "LufsNormalize": "LUFS",
+  "LufsNormalizeTip": "Normalizuj odtwarzanie i eksport WAV do -14 LUFS (ITU-R BS.1770-4) z limitem szczytowym -1,0 dBFS. Wyłącz dla surowego wyjścia bit-exact."
 }

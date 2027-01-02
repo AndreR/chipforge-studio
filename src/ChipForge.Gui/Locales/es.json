@@ -1623,5 +1623,14 @@
   "WebPlayerLibSaveQueue": "Guardar cola",
   "WebPlayerLibNewPlaylist": "Nueva",
   "WebPlayerLibRename": "Renombrar",
-  "WebPlayerLibLegalShort": "Los temas de HVSC son © de sus autores · ChipForge no aloja archivos"
+  "WebPlayerLibLegalShort": "Los temas de HVSC son © de sus autores · ChipForge no aloja archivos",
+  "ArpeggioPolicy": "Modo de arpegio",
+  "ArpeggioPolicyTip": "Modo de arpegio de acordes: auto (adaptativo), clásico C64 (wavetable rápido), piano natural (arpegios quebrados), solo rasgueo (roll único), desactivado (solo polifonía).",
+  "ArpPolicyAuto": "Auto (Adaptativo)",
+  "ArpPolicyClassic": "Clásico C64",
+  "ArpPolicyPiano": "Piano / Natural",
+  "ArpPolicyRoll": "Solo roll",
+  "ArpPolicyOff": "Desactivado (Solo poli)",
+  "LufsNormalize": "LUFS",
+  "LufsNormalizeTip": "Normalizar reproducción y exportación WAV a -14 LUFS (ITU-R BS.1770-4) con límite de pico de -1,0 dBFS. Desactivar para salida directa exacta."
 }

@@ -131,7 +131,8 @@ public static class Stage2Percussion
         int EffPPitch,
         int PNote,
         int PDur,
-        int PevVel);
+        int PevVel,
+        int SubRowDelayFrames = 0);
 
     private readonly record struct BarSimResult(
         int BIdx,
@@ -172,6 +173,7 @@ public static class Stage2Percussion
         public Dictionary<int, HashSet<int>> UsedPercByRow { get; } = [];
         public Dictionary<(int Chip, int SecId), int> SecLpMaskCache { get; } = [];
         public HashSet<int> CymbalRows { get; } = [];
+        public Dictionary<(int InstId, byte Cmd, byte Data), int> DelayedVelBakeCache { get; } = [];
         public HashSet<int> CymbalPlacedRows { get; } = [];
         public int LastCh2FusedR { get; set; } = -999;
 
@@ -583,7 +585,7 @@ public static class Stage2Percussion
                         primaryPercCh, leadGuardChs, ctx.PercBusy, ctx.PercBusyInst, ctx.PercBusyVel,
                         ctx.PercBusyIsCymbal, ctx.UsedPercByRow, simNotes: null))
                     {
-                        CommitHitMulti(ctx, c, r, pp, pevVel);
+                        CommitHitMulti(ctx, c, r, pp, pevVel, pev.SubRowDelayFrames);
                         break;
                     }
                 }
@@ -622,7 +624,7 @@ public static class Stage2Percussion
                     primaryPercCh, primaryPercChip, leadGuardChs,
                     ctx.PercBusy, ctx.PercBusyInst, ctx.PercBusyVel, ctx.PercBusyIsCymbal, ctx.UsedPercByRow, notes: null);
                 if (chosenC >= 0)
-                    CommitHitMulti(ctx, chosenC, r, pp, pevVel);
+                    CommitHitMulti(ctx, chosenC, r, pp, pevVel, pev.SubRowDelayFrames);
             }
         }
     }
@@ -677,7 +679,7 @@ public static class Stage2Percussion
             if (keep[idxK])
             {
                 foreach (var hit in chosenSims[idxK].Plan)
-                    CommitHitMulti(ctx, hit.C, hit.R, new PercParams(hit.Pr, hit.PInst, hit.EffPPitch, hit.PNote, hit.PDur, IsAccent: false), hit.PevVel);
+                    CommitHitMulti(ctx, hit.C, hit.R, new PercParams(hit.Pr, hit.PInst, hit.EffPPitch, hit.PNote, hit.PDur, IsAccent: false), hit.PevVel, hit.SubRowDelayFrames);
             }
         }
     }
@@ -940,16 +942,55 @@ public static class Stage2Percussion
         return ctx.ChActiveEv[c][r] is null && (row0 is Gt2Constants.NoteRest or Gt2Constants.NoteKeyOff);
     }
 
-    private static void CommitHitMulti(PercussionMuxContext ctx, int c, int r, PercParams pp, int pevVel)
+    private static int TryBakeDelayedVelInst(PercussionMuxContext ctx, int instId, byte fxCmd, byte fxData)
+    {
+        if (fxCmd is not (Gt2Constants.CmdSetSr or Gt2Constants.CmdSetAd))
+            return instId;
+        if (instId < 1 || instId > ctx.Instruments.Count)
+            return instId;
+        var key = (instId, fxCmd, fxData);
+        if (ctx.DelayedVelBakeCache.TryGetValue(key, out int cached))
+            return cached;
+        if (ctx.Instruments is not List<InstrumentDef> mutInsts || mutInsts.Count >= byte.MaxValue)
+            return instId;
+
+        var cl = mutInsts[instId - 1].Clone();
+        cl.Id = mutInsts.Count + 1;
+        if (fxCmd == Gt2Constants.CmdSetSr)
+            cl.Sr = fxData;
+        else
+            cl.Ad = fxData;
+        cl.BakedFromInstId = mutInsts[instId - 1].BakedFromInstId > 0 ? mutInsts[instId - 1].BakedFromInstId : instId;
+        mutInsts.Add(cl);
+        ctx.DelayedVelBakeCache[key] = cl.Id;
+        return cl.Id;
+    }
+
+    private static (int InstId, byte Cmd, byte Data) ResolvePercInstAndFx(
+        PercussionMuxContext ctx,
+        int instId,
+        int effVel,
+        int subRowDelayFrames)
+    {
+        var (velCmd, velData) = PercVelFx(ctx.Instruments, instId, effVel);
+        if (subRowDelayFrames <= 0)
+            return (instId, velCmd, velData);
+
+        int bakedInst = TryBakeDelayedVelInst(ctx, instId, velCmd, velData);
+        return (bakedInst, Gt2Constants.CmdNoteDelay, (byte)Math.Clamp(subRowDelayFrames, 1, 0x7F));
+    }
+
+    private static void CommitHitMulti(PercussionMuxContext ctx, int c, int r, PercParams pp, int pevVel, int subRowDelayFrames = 0)
     {
         int pDurEff = (pp.PDur == 2 && r + 1 < ctx.TotalRows &&
                        (ctx.ChActiveEv[c][r + 1] is not null || ctx.PercBusy[c][r + 1])) ? 1 : pp.PDur;
         byte? primaryVol = (pp.PInst >= 1 && pp.PInst <= ctx.Instruments.Count)
             ? ctx.Instruments[pp.PInst - 1].PrimaryLayerVol
             : null;
-        var (pFxC, pFxD) = PercVelFx(ctx.Instruments, pp.PInst, ScaleVelByLayerVol(pevVel, primaryVol));
+        var (finalInst, pFxC, pFxD) = ResolvePercInstAndFx(
+            ctx, pp.PInst, ScaleVelByLayerVol(pevVel, primaryVol), subRowDelayFrames);
         ctx.ChRows[c][r].Note = (byte)pp.PNote;
-        ctx.ChRows[c][r].Inst = (byte)pp.PInst;
+        ctx.ChRows[c][r].Inst = (byte)finalInst;
         ctx.ChRows[c][r].Cmd = pFxC;
         ctx.ChRows[c][r].Data = pFxD;
         if (pDurEff == 2 && r + 1 < ctx.TotalRows && ctx.ChRows[c][r + 1].Note == Gt2Constants.NoteKeyOff)
@@ -972,6 +1013,15 @@ public static class Stage2Percussion
             {
                 ringLen++;
             }
+        }
+        else if (subRowDelayFrames > 0 && ringLen == 1 &&
+                 r + 1 < ctx.TotalRows &&
+                 ctx.ChActiveEv[c][r + 1] is null &&
+                 !ctx.PercBusy[c][r + 1] &&
+                 ctx.ChRows[c][r + 1].Note == Gt2Constants.NoteRest)
+        {
+            // Keep sub-row delayed hits audible past the row boundary instead of cutting to 1 frame.
+            ringLen = 2;
         }
         int rOff = r + ringLen;
         if (rOff < ctx.TotalRows && ctx.ChActiveEv[c][rOff] is null && ctx.ChRows[c][rOff].Note == Gt2Constants.NoteRest)
@@ -1288,7 +1338,7 @@ public static class Stage2Percussion
                         lpHfHits++;
                     if (usedTailRetrig)
                         tailRetrigHits++;
-                    plan.Add(new PlannedPercHit(c, r, pp.Pr, pp.PInst, pp.EffPPitch, pp.PNote, pp.PDur, pevVel));
+                    plan.Add(new PlannedPercHit(c, r, pp.Pr, pp.PInst, pp.EffPPitch, pp.PNote, pp.PDur, pevVel, pev.SubRowDelayFrames));
                 }
                 else if (pp.Pr == GmPrograms.PercShaker && ctx.CymbalPlacedRows.Contains(r))
                 {
@@ -1341,8 +1391,9 @@ public static class Stage2Percussion
             if (drumLayers is null || (!hasExplicitExtraLayers && pmeta.Vel < 65))
                 continue;
 
+            int pInstGroup = pDef.BakedFromInstId > 0 ? pDef.BakedFromInstId : pInstSrc;
             int secId = ctx.GetSecIdFn?.Invoke(rSrc) ?? 0;
-            var gk = (pInstSrc, secId);
+            var gk = (pInstGroup, secId);
             if (!tierGroups.TryGetValue(gk, out var grp))
             {
                 grp = (drumLayers, []);
@@ -1462,16 +1513,26 @@ public static class Stage2Percussion
             if (!fullTierViable)
                 continue;
 
-            foreach (var (layerId, _, rSrc, cLay, pDurL, lNote, effLayerVel, isCymHit) in allPlanned)
+            foreach (var (layerId, cSrc, rSrc, cLay, pDurL, lNote, effLayerVel, isCymHit) in allPlanned)
             {
-                var (lFxC, lFxD) = PercVelFx(ctx.Instruments, layerId, effLayerVel);
+                int srcDelayF = ctx.ChRows[cSrc][rSrc].Cmd == Gt2Constants.CmdNoteDelay ? ctx.ChRows[cSrc][rSrc].Data : 0;
+                var (finalLayerId, lFxC, lFxD) = ResolvePercInstAndFx(ctx, layerId, effLayerVel, srcDelayF);
                 ctx.ChRows[cLay][rSrc].Note = (byte)lNote;
-                ctx.ChRows[cLay][rSrc].Inst = (byte)layerId;
+                ctx.ChRows[cLay][rSrc].Inst = (byte)finalLayerId;
                 ctx.ChRows[cLay][rSrc].Cmd = lFxC;
                 ctx.ChRows[cLay][rSrc].Data = lFxD;
                 if (pDurL == 2 && rSrc + 1 < ctx.TotalRows && ctx.ChRows[cLay][rSrc + 1].Note == Gt2Constants.NoteKeyOff)
                     ctx.ChRows[cLay][rSrc + 1].Note = Gt2Constants.NoteRest;
-                int rOffL = rSrc + pDurL;
+                int ringLenL = pDurL;
+                if (srcDelayF > 0 && ringLenL == 1 &&
+                    rSrc + 1 < ctx.TotalRows &&
+                    ctx.ChActiveEv[cLay][rSrc + 1] is null &&
+                    !ctx.PercBusy[cLay][rSrc + 1] &&
+                    ctx.ChRows[cLay][rSrc + 1].Note == Gt2Constants.NoteRest)
+                {
+                    ringLenL = 2;
+                }
+                int rOffL = rSrc + ringLenL;
                 if (rOffL < ctx.TotalRows && ctx.ChActiveEv[cLay][rOffL] is null && ctx.ChRows[cLay][rOffL].Note == Gt2Constants.NoteRest)
                     ctx.ChRows[cLay][rOffL].Note = Gt2Constants.NoteKeyOff;
                 int endL = Math.Min(ctx.TotalRows, rSrc + pDurL);
@@ -1605,14 +1666,24 @@ public static class Stage2Percussion
                 byte? primaryVol = pp.PInst >= 1 && pp.PInst <= ctx.Instruments.Count
                     ? ctx.Instruments[pp.PInst - 1].PrimaryLayerVol
                     : null;
-                var (pFxC, pFxD) = PercVelFx(ctx.Instruments, pp.PInst, ScaleVelByLayerVol(pev.Vel, primaryVol));
+                var (finalInst, pFxC, pFxD) = ResolvePercInstAndFx(
+                    ctx, pp.PInst, ScaleVelByLayerVol(pev.Vel, primaryVol), pev.SubRowDelayFrames);
                 ctx.ChRows[c][r].Note = (byte)pp.PNote;
-                ctx.ChRows[c][r].Inst = (byte)pp.PInst;
+                ctx.ChRows[c][r].Inst = (byte)finalInst;
                 ctx.ChRows[c][r].Cmd = pFxC;
                 ctx.ChRows[c][r].Data = pFxD;
                 if (pDurEff == 2 && r + 1 < ctx.TotalRows && ctx.ChRows[c][r + 1].Note == Gt2Constants.NoteKeyOff)
                     ctx.ChRows[c][r + 1].Note = Gt2Constants.NoteRest;
-                int rOff = r + pDurEff;
+                int ringLenSingle = pDurEff;
+                if (pev.SubRowDelayFrames > 0 && ringLenSingle == 1 &&
+                    r + 1 < ctx.TotalRows &&
+                    ctx.ChActiveEv[c][r + 1] is null &&
+                    !ctx.PercBusy[c][r + 1] &&
+                    ctx.ChRows[c][r + 1].Note == Gt2Constants.NoteRest)
+                {
+                    ringLenSingle = 2;
+                }
+                int rOff = r + ringLenSingle;
                 if (rOff < ctx.TotalRows && ctx.ChActiveEv[c][rOff] is null && ctx.ChRows[c][rOff].Note == Gt2Constants.NoteRest)
                     ctx.ChRows[c][rOff].Note = Gt2Constants.NoteKeyOff;
                 int endP = Math.Min(ctx.TotalRows, r + pDurEff);

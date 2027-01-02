@@ -77,6 +77,8 @@ internal static class SidAllocationPreparer
         ConversionPipeline.ApplyTrackRolesToQuantizedEvents(baseEvents, opts.TrackOverrides);
 
         var meter = MedievalTheory.ExtractMeterAndKey(parsed.Metadata, opts.MidiPath, baseEvents, parsed.Division, (int)Math.Round(grid));
+        double domUsPlan = parsed.MainBpm > 10.0 ? (60_000_000.0 / parsed.MainBpm) : 500_000.0;
+        double secPerRowPlan = Math.Clamp((grid / Math.Max(1, parsed.Division)) * (domUsPlan / 1_000_000.0), 0.04, 0.40);
         var qEvs = baseEvents;
         int totRows = origTotalRows;
         if (opts.Accompany != AccompanimentMode.Off)
@@ -97,6 +99,9 @@ internal static class SidAllocationPreparer
                 TsNum = meter.TsNum,
                 TsDen = meter.TsDen,
                 IsCompoundTriple = meter.IsCompoundDuple,
+                ArpeggioPolicy = opts.ArpeggioPolicy,
+                SecPerRow = secPerRowPlan,
+                Multispeed = ms,
             };
             var style = registry.Resolve(opts.AccompanyStyle, ctx);
             var accRes = style.Generate(ctx);
@@ -200,6 +205,9 @@ internal static class SidAllocationPreparer
                 TsNum = meter.TsNum,
                 TsDen = meter.TsDen,
                 IsCompoundTriple = meter.IsCompoundDuple,
+                ArpeggioPolicy = opts.ArpeggioPolicy,
+                SecPerRow = secPerRow,
+                Multispeed = ms,
             };
             var style = registry.Resolve(opts.AccompanyStyle, ctx);
             var accRes = style.Generate(ctx);
@@ -272,7 +280,8 @@ internal static class SidAllocationPreparer
             preseededInstruments: preseeded,
             preseededWavetables: preseededWavetables,
             isNtsc: opts.VideoStandard == VideoStandard.Ntsc,
-            noMasterVol: opts.NoMasterVol);
+            noMasterVol: opts.NoMasterVol,
+            arpeggioPolicy: opts.ArpeggioPolicy);
 
         ChannelAllocator.ApplyExpressiveMidiTempos(
             alloc.ChRows, arr.Parsed.Tempos, arr.MinT, arr.Grid, arr.Parsed.Division, arr.TotRows,

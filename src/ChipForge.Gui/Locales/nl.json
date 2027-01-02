@@ -1623,5 +1623,14 @@
   "WebPlayerLibSaveQueue": "Wachtrij opsl.",
   "WebPlayerLibNewPlaylist": "Nieuw",
   "WebPlayerLibRename": "Hernoemen",
-  "WebPlayerLibLegalShort": "HVSC-tunes zijn © hun makers · ChipForge host geen bestanden"
+  "WebPlayerLibLegalShort": "HVSC-tunes zijn © hun makers · ChipForge host geen bestanden",
+  "ArpeggioPolicy": "Arpeggio-modus",
+  "ArpeggioPolicyTip": "Akkoord-arpeggiomodus: auto (adaptief), klassiek C64 (snelle wavetable-arp), piano / natuurlijk (gebroken akkoorden), alleen roll (eenmalige aanslag), uit (alleen polyfonie).",
+  "ArpPolicyAuto": "Auto (Adaptief)",
+  "ArpPolicyClassic": "Klassiek C64",
+  "ArpPolicyPiano": "Piano / Natuurlijk",
+  "ArpPolicyRoll": "Alleen roll",
+  "ArpPolicyOff": "Uit (Alleen poly)",
+  "LufsNormalize": "LUFS",
+  "LufsNormalizeTip": "Normaliseer weergave en WAV-export naar -14 LUFS (ITU-R BS.1770-4) met -1,0 dBFS pieklimiet. Uit laten voor bit-exacte ruwe uitvoer."
 }

@@ -3,10 +3,10 @@ use super::{
     slice_from_raw_mut_checked,
 };
 use crate::audio_player::{
-    self, audio_status, export_current_wav, get_scope_and_spectrum, get_scope_and_spectrum_at,
-    load_pcm_buffer, pause_audio, play_audio, render_midi_preview_pcm, seek_audio, set_audio_loop,
-    set_audio_speed, stop_audio, MidiPreviewCtrl, MidiPreviewNote, NativeTrackerPreviewSong,
-    SidPreviewNote,
+    self, audio_status, export_current_wav, export_current_wav_normalized, get_scope_and_spectrum,
+    get_scope_and_spectrum_at, load_pcm_buffer, pause_audio, play_audio, render_midi_preview_pcm,
+    seek_audio, set_audio_gain_db, set_audio_loop, set_audio_speed, stop_audio, MidiPreviewCtrl,
+    MidiPreviewNote, NativeTrackerPreviewSong, SidPreviewNote,
 };
 use crate::live_synth::SidSynthPatch;
 use std::ffi::CStr;
@@ -527,6 +527,171 @@ pub extern "C" fn chipforge_audio_set_loop(start_frame: usize, end_frame: usize)
 #[no_mangle]
 pub extern "C" fn chipforge_audio_set_speed(speed_pct: u32) {
     ffi_guard((), AssertUnwindSafe(|| set_audio_speed(speed_pct)));
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NativeLoudnessReport {
+    pub lufs: f64,
+    pub peak_db: f64,
+    pub gain_db: f64,
+    pub duration_sec: f64,
+}
+
+#[no_mangle]
+pub extern "C" fn chipforge_audio_set_gain_db(gain_db: f32) {
+    ffi_guard((), AssertUnwindSafe(|| set_audio_gain_db(gain_db)));
+}
+
+/// Exports the currently loaded audio buffer as a WAV file at `path` with static dB gain.
+///
+/// # Safety
+///
+/// - `path`, if non-null, must point to a valid NUL-terminated C string.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_audio_export_wav_normalized(
+    path: *const c_char,
+    gain_db: f32,
+) -> u8 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            if path.is_null() {
+                return 0;
+            }
+            let Ok(p_str) = CStr::from_ptr(path).to_str() else {
+                return 0;
+            };
+            if export_current_wav_normalized(p_str, gain_db).is_ok() {
+                1
+            } else {
+                0
+            }
+        }),
+    )
+}
+
+/// Analyzes ITU-R BS.1770-4 integrated loudness of a `.sng` byte buffer using the shared `chipforge_sid_core::loudness` engine.
+///
+/// # Safety
+///
+/// - `bytes` must be valid for reading `len` bytes.
+/// - `out_report` must be non-null, aligned, and valid for writing one `NativeLoudnessReport`.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_analyze_sng_loudness(
+    bytes: *const u8,
+    len: usize,
+    subtune: usize,
+    chip_is_6581_mask: u8,
+    multispeed_override: i32,
+    ntsc_override: i32,
+    stereo_mode: u8,
+    out_report: *mut NativeLoudnessReport,
+) -> u8 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let Some(data) = slice_from_raw_checked(bytes, len) else {
+                return 0;
+            };
+            let Some(dst) = ptr_mut_checked(out_report) else {
+                return 0;
+            };
+            let chips = [
+                (chip_is_6581_mask & 1) != 0,
+                (chip_is_6581_mask & 2) != 0,
+                (chip_is_6581_mask & 4) != 0,
+            ];
+            let ms_opt = if multispeed_override >= 0 {
+                Some(multispeed_override)
+            } else {
+                None
+            };
+            let ntsc_opt = match ntsc_override {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            };
+            match chipforge_sid_core::loudness::analyze_sng_loudness(
+                data,
+                subtune,
+                chips,
+                ms_opt,
+                ntsc_opt,
+                stereo_mode,
+            ) {
+                Ok(rep) => {
+                    *dst = NativeLoudnessReport {
+                        lufs: rep.lufs,
+                        peak_db: rep.peak_db,
+                        gain_db: rep.gain_db,
+                        duration_sec: rep.duration_sec,
+                    };
+                    1
+                }
+                Err(_) => 0,
+            }
+        }),
+    )
+}
+
+/// Analyzes ITU-R BS.1770-4 integrated loudness of a `.sid` (PSID/RSID) byte buffer using the shared `chipforge_sid_core::loudness` engine.
+///
+/// # Safety
+///
+/// - `bytes` must be valid for reading `len` bytes.
+/// - `out_report` must be non-null, aligned, and valid for writing one `NativeLoudnessReport`.
+#[no_mangle]
+pub unsafe extern "C" fn chipforge_analyze_sid_loudness(
+    bytes: *const u8,
+    len: usize,
+    subtune: usize,
+    chip_is_6581_mask: u8,
+    ntsc_override: i32,
+    stereo_mode: u8,
+    duration_sec: f64,
+    out_report: *mut NativeLoudnessReport,
+) -> u8 {
+    ffi_guard(
+        0,
+        AssertUnwindSafe(|| {
+            let Some(data) = slice_from_raw_checked(bytes, len) else {
+                return 0;
+            };
+            let Some(dst) = ptr_mut_checked(out_report) else {
+                return 0;
+            };
+            let chips = [
+                (chip_is_6581_mask & 1) != 0,
+                (chip_is_6581_mask & 2) != 0,
+                (chip_is_6581_mask & 4) != 0,
+            ];
+            let ntsc_opt = match ntsc_override {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            };
+            match chipforge_sid_core::loudness::analyze_sid_loudness(
+                data,
+                subtune,
+                chips,
+                ntsc_opt,
+                stereo_mode,
+                duration_sec,
+            ) {
+                Ok(rep) => {
+                    *dst = NativeLoudnessReport {
+                        lufs: rep.lufs,
+                        peak_db: rep.peak_db,
+                        gain_db: rep.gain_db,
+                        duration_sec: rep.duration_sec,
+                    };
+                    1
+                }
+                Err(_) => 0,
+            }
+        }),
+    )
 }
 
 /// Exports the currently loaded audio buffer as a WAV file at `path`.

@@ -139,6 +139,7 @@ internal static class ProjectPersistenceService
                     if (styleIdx >= 0) session.AccompanyStyleIndex = styleIdx;
                 }
                 session.VoiceAllocIndex = m.Engine.VoiceAlloc switch { VoiceAllocationMode.Fixed => 1, VoiceAllocationMode.Poly => 2, _ => 0 };
+                session.ArpeggioPolicyIndex = Math.Clamp((int)m.Engine.ArpeggioPolicy, 0, 4);
                 session.StereoStageIndex = m.Engine.StereoStage == StereoStageMode.Spectral ? 1 : 0;
                 session.FilterRoutingIndex = Math.Clamp((int)m.Engine.FilterRouting, 0, 2);
                 session.AudibilityIndex = m.Engine.AudibilityMode == AudibilityMode.Relaxed ? 1 : 0;
@@ -425,6 +426,7 @@ internal static class ProjectPersistenceService
                     AccompanyStyle = session.AccompanyStyleId,
                     Strophes = session.StrophesValue,
                     VoiceAlloc = session.VoiceAllocIndex switch { 1 => VoiceAllocationMode.Fixed, 2 => VoiceAllocationMode.Poly, _ => VoiceAllocationMode.Auto },
+                    ArpeggioPolicy = (ArpeggioPolicy)Math.Clamp(session.ArpeggioPolicyIndex, 0, 4),
                     StereoStage = session.StereoStageIndex == 1 ? StereoStageMode.Spectral : StereoStageMode.Orchestral,
                     FilterRouting = (FilterRoutingMode)Math.Clamp(session.FilterRoutingIndex, 0, 2),
                     AudibilityMode = session.AudibilityIndex == 1 ? AudibilityMode.Relaxed : AudibilityMode.Conservative,

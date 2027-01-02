@@ -216,6 +216,18 @@
           </StackPanel>
 
           <StackPanel Spacing="4">
+            <TextBlock Classes="label" Text="{l:T ArpeggioPolicy}" />
+            <ComboBox HorizontalAlignment="Stretch" SelectedIndex="{Binding Session.ArpeggioPolicyIndex}"
+                      ToolTip.Tip="{l:T ArpeggioPolicyTip}">
+              <ComboBoxItem Content="{l:T ArpPolicyAuto}" />
+              <ComboBoxItem Content="{l:T ArpPolicyClassic}" />
+              <ComboBoxItem Content="{l:T ArpPolicyPiano}" />
+              <ComboBoxItem Content="{l:T ArpPolicyRoll}" />
+              <ComboBoxItem Content="{l:T ArpPolicyOff}" />
+            </ComboBox>
+          </StackPanel>
+
+          <StackPanel Spacing="4">
             <TextBlock Classes="label" Text="{l:T Reverb}" />
             <Border Classes="segGroup" HorizontalAlignment="Stretch">
               <UniformGrid Columns="3">

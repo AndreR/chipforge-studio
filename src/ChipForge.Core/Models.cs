@@ -114,6 +114,8 @@ public sealed class QuantizedEvent
     public double? OrigDyn { get; set; }
     public int? OrigVel { get; set; }
     public int? RollStepFrames { get; set; }
+    /// <summary>Sub-row frame delay (&gt;= 0) relative to <see cref="R0"/> for off-grid/triplet percussion onsets.</summary>
+    public int SubRowDelayFrames { get; set; }
     /// <summary>Number of simultaneous same-program MIDI tracks merged into this event via unison/shadow consolidation.</summary>
     public int UnisonLayerCount { get; set; } = 1;
 
@@ -174,6 +176,7 @@ public sealed class QuantizedEvent
         OrigDyn = OrigDyn,
         OrigVel = OrigVel,
         RollStepFrames = RollStepFrames,
+        SubRowDelayFrames = SubRowDelayFrames,
         UnisonLayerCount = UnisonLayerCount,
     };
 }
@@ -431,6 +434,15 @@ public enum AudibilityMode
     Relaxed
 }
 
+public enum ArpeggioPolicy
+{
+    Auto,
+    ClassicC64,
+    PianoNatural,
+    RollOnly,
+    Off
+}
+
 public static class OptionEnumExtensions
 {
     public static string ToCliString(this SidChipModel m) => m == SidChipModel.Mos6581 ? "6581" : "8580";
@@ -483,6 +495,24 @@ public static class OptionEnumExtensions
         "conservative" => AudibilityMode.Conservative,
         "relaxed" => AudibilityMode.Relaxed,
         _ => throw new ArgumentException($"Invalid audibility mode '{s}'. Expected 'conservative' or 'relaxed'.", nameof(s)),
+    };
+
+    public static string ToCliString(this ArpeggioPolicy p) => p switch
+    {
+        ArpeggioPolicy.ClassicC64 => "classic",
+        ArpeggioPolicy.PianoNatural => "piano",
+        ArpeggioPolicy.RollOnly => "roll",
+        ArpeggioPolicy.Off => "off",
+        _ => "auto",
+    };
+    public static ArpeggioPolicy ParseArpeggioPolicy(string? s) => s?.Trim().ToLowerInvariant() switch
+    {
+        "auto" => ArpeggioPolicy.Auto,
+        "classic" or "classic-c64" or "classic_c64" => ArpeggioPolicy.ClassicC64,
+        "piano" or "piano-natural" or "piano_natural" or "natural" => ArpeggioPolicy.PianoNatural,
+        "roll" or "roll-only" or "roll_only" => ArpeggioPolicy.RollOnly,
+        "off" or "none" or "poly-only" => ArpeggioPolicy.Off,
+        _ => throw new ArgumentException($"Invalid arpeggio policy '{s}'. Expected 'auto', 'classic', 'piano', 'roll', or 'off'.", nameof(s)),
     };
 }
 
@@ -1233,6 +1263,7 @@ public sealed record ConversionOptions
     public int Multispeed { get; set; } = 1;
     public bool? Reverb { get; set; }
     public VoiceAllocationMode VoiceAlloc { get; set; } = VoiceAllocationMode.Auto;
+    public ArpeggioPolicy ArpeggioPolicy { get; set; } = ArpeggioPolicy.Auto;
     public double Brightness { get; set; }
     public FilterRoutingMode FilterRouting { get; set; } = FilterRoutingMode.Auto;
     public AudibilityMode AudibilityMode { get; set; } = AudibilityMode.Conservative;

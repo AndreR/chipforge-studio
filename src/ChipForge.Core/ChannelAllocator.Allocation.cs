@@ -28,12 +28,13 @@ public static partial class ChannelAllocator
         IReadOnlyList<InstrumentDef>? preseededInstruments = null,
         IReadOnlyDictionary<int, IReadOnlyList<(byte Wave, byte Note)>>? preseededWavetables = null,
         bool isNtsc = false,
-        bool noMasterVol = false) =>
+        bool noMasterVol = false,
+        ArpeggioPolicy arpeggioPolicy = ArpeggioPolicy.Auto) =>
         AllocateChannels(
             quantizedEvents, totalRows, autotune, secPerRow, sidModel, barRows,
             autotuneMaxClusters, autotuneHook, autotuneCache, multispeed, reverb,
             maxRamBytes, returnSounding, voiceAlloc, brightness, filterRouting,
-            audibilityMode, numSids, sidModels, stereoStage, layering, allowClassicFallback, preseededInstruments, preseededWavetables, isNtsc, noMasterVol);
+            audibilityMode, numSids, sidModels, stereoStage, layering, allowClassicFallback, preseededInstruments, preseededWavetables, isNtsc, noMasterVol, arpeggioPolicy);
 
     public static AllocationResult AllocateChannels(
         IReadOnlyList<QuantizedEvent> quantizedEvents,
@@ -61,7 +62,8 @@ public static partial class ChannelAllocator
         IReadOnlyList<InstrumentDef>? preseededInstruments = null,
         IReadOnlyDictionary<int, IReadOnlyList<(byte Wave, byte Note)>>? preseededWavetables = null,
         bool isNtsc = false,
-        bool noMasterVol = false)
+        bool noMasterVol = false,
+        ArpeggioPolicy arpeggioPolicy = ArpeggioPolicy.Auto)
     {
         numSids = Math.Max(1, Math.Min(3, numSids));
         int numCh = numSids * 3;
@@ -92,24 +94,47 @@ public static partial class ChannelAllocator
 
         Stage2Percussion.ApplyKthPhraseDynamics(cleanEvents, barRows);
 
+        static bool IsAcousticGentleProg(int p) => p is >= 0 and <= 7 or 24 or 25 or 46 or 48 or 49;
+        static bool ShouldUseOneShotGentleRoll(
+            ArpeggioPolicy policy,
+            bool hasExplicitRoll,
+            bool allAcousticGentle,
+            double secPerRowVal,
+            double avgDynVal)
+        {
+            if (hasExplicitRoll) return true;
+            return policy switch
+            {
+                ArpeggioPolicy.PianoNatural or ArpeggioPolicy.RollOnly => true,
+                ArpeggioPolicy.ClassicC64 or ArpeggioPolicy.Off => false,
+                _ => allAcousticGentle && (secPerRowVal >= 0.085 || avgDynVal <= 0.78),
+            };
+        }
+
         double msAlloc = multispeed == 0 ? 0.5 : Math.Max(1, multispeed);
         int defChordStepF = Math.Max(2, Math.Min(64, MusicMath.RoundToInt(1.0 * msAlloc)));
         var chordCounter = new Dictionary<(string IvsKey, InstrumentFamily Fam, int StepF), (ChordSpec Spec, int Count)>();
-        var rowChordSpec = new (int BaseP, int[] Ivs, InstrumentFamily Fam, int StepF, int CR0, int CR1, double CDyn, HashSet<int> AbsIds)?[totalRows];
+        var rowChordSpec = new (int BaseP, int[] Ivs, InstrumentFamily Fam, int StepF, int CR0, int CR1, double CDyn, HashSet<int> AbsIds, bool IsOneShotRoll)?[totalRows];
 
         foreach (var ev in cleanEvents)
         {
-            if (ev.PadChordIvs is { Count: > 0 } padIvs && ev.R0 < totalRows)
+            if (ev.PadChordIvs is { Count: > 0 } padIvs && ev.R0 < totalRows && arpeggioPolicy != ArpeggioPolicy.Off)
             {
+                bool hasPadRoll = ev.RollStepFrames is not null;
+                if (arpeggioPolicy == ArpeggioPolicy.RollOnly && !hasPadRoll)
+                    continue;
                 InstrumentFamily fam = SidTables.GetInstrumentFamily(ev.Progs);
                 int[] ivsArr = [.. padIvs];
-                int stepF = ev.RollStepFrames ?? defChordStepF;
+                bool isOneShotPad = ShouldUseOneShotGentleRoll(
+                    arpeggioPolicy, hasPadRoll, ev.Progs.All(IsAcousticGentleProg), secPerRow, ev.Dyn);
+                int gentlePadStepF = Math.Clamp(MusicMath.RoundToInt(Math.Max(2.0, msAlloc * (secPerRow >= 0.12 ? 3.0 : 2.0))), 2, 10);
+                int stepF = ev.RollStepFrames ?? (isOneShotPad ? gentlePadStepF : defChordStepF);
                 string ivsKey = string.Join(",", ivsArr);
                 var ck = (ivsKey, fam, stepF);
                 chordCounter[ck] = chordCounter.TryGetValue(ck, out var cur)
                     ? (cur.Spec, cur.Count + 1)
                     : (new ChordSpec(ivsArr, fam, stepF), 1);
-                rowChordSpec[ev.R0] = (ev.Pitch, ivsArr, fam, stepF, ev.R0, ev.R1, ev.Dyn, [ev.Id]);
+                rowChordSpec[ev.R0] = (ev.Pitch, ivsArr, fam, stepF, ev.R0, ev.R1, ev.Dyn, [ev.Id], isOneShotPad);
             }
         }
 
@@ -197,11 +222,17 @@ public static partial class ChannelAllocator
                             if (ivs.Count == 3)
                                 break;
                         }
-                        if (ivs.Count >= 2)
+                        if (ivs.Count >= 2 && arpeggioPolicy != ArpeggioPolicy.Off)
                         {
-                            int[] ivsArr = [0, .. ivs.Skip(1).OrderBy(x => x)];
                             int? rollStep = midNew.Select(mv => mv.RollStepFrames).FirstOrDefault(x => x is not null);
-                            int stepF = rollStep ?? defChordStepF;
+                            if (arpeggioPolicy == ArpeggioPolicy.RollOnly && rollStep is null)
+                                continue;
+                            int[] ivsArr = [0, .. ivs.Skip(1).OrderBy(x => x)];
+                            double avgMidDyn = midNew.Average(mv => mv.Dyn);
+                            bool useGentleRoll = ShouldUseOneShotGentleRoll(
+                                arpeggioPolicy, rollStep is not null, allMidProgs.All(IsAcousticGentleProg), secPerRow, avgMidDyn);
+                            int gentleStepF = Math.Clamp(MusicMath.RoundToInt(Math.Max(2.0, msAlloc * (secPerRow >= 0.12 ? 3.0 : 2.0))), 2, 10);
+                            int stepF = rollStep ?? (useGentleRoll ? gentleStepF : defChordStepF);
                             int chordDurR = Math.Max(1, midNew.Max(mv => mv.R1) - r);
                             double availGateS = Math.Max(0.040, chordDurR * secPerRow - 0.035);
                             double baseFps = isNtsc ? GmPrograms.NtscFps : GmPrograms.PalFps;
@@ -212,7 +243,7 @@ public static partial class ChannelAllocator
                             chordCounter[ck] = chordCounter.TryGetValue(ck, out var cur)
                                 ? (cur.Spec, cur.Count + 1)
                                 : (new ChordSpec(ivsArr, fam, stepF), 1);
-                            rowChordSpec[r] = (baseP, ivsArr, fam, stepF, r, midNew.Max(mv => mv.R1), midNew[0].Dyn, midNew.Select(mv => mv.Id).ToHashSet());
+                            rowChordSpec[r] = (baseP, ivsArr, fam, stepF, r, midNew.Max(mv => mv.R1), avgMidDyn, midNew.Select(mv => mv.Id).ToHashSet(), useGentleRoll);
                         }
                     }
                 }
@@ -951,8 +982,10 @@ public static partial class ChannelAllocator
                         ? rcPoly
                         : ((numSids >= 2 || allowCh2) && remUnassigned <= freeChCnt && !preserveSingleSidRoll);
 
-                    if (cSpec is { } cs && !chordAssigned && !canPlayTruePoly && cs.AbsIds.Contains(eid))
+                    bool rollOnlyBlocked = arpeggioPolicy == ArpeggioPolicy.RollOnly && !rowChordHasRoll && ev.RollStepFrames is null;
+                    if (cSpec is { } cs && !chordAssigned && !canPlayTruePoly && cs.AbsIds.Contains(eid) && arpeggioPolicy != ArpeggioPolicy.Off && !rollOnlyBlocked)
                     {
+                        bool allowChordAsOneShot = cs.IsOneShotRoll || rowChordHasRoll || ev.RollStepFrames is not null;
                         int arpCh = -1;
                         if (numSids == 1)
                         {
@@ -1019,9 +1052,9 @@ public static partial class ChannelAllocator
                                 arpInst = GetAutotunedChordInst(
                                     tunedInstC ?? baseInstC, cs.Ivs, cs.StepF, msAlloc, autotune, instruments, tables,
                                     instMaxWtRel, autotunedChordCache, maxAutotunedChords,
-                                    isOneShotRoll: rowChordHasRoll || ev.RollStepFrames is not null);
+                                    isOneShotRoll: allowChordAsOneShot);
                             }
-                            if (arpInst is null)
+                            if (arpInst is null && !allowChordAsOneShot)
                             {
                                 string k1 = SidTables.MakeChordKey(cs.Ivs, cs.Fam, cs.StepF);
                                 string k2 = SidTables.MakeChordKey(cs.Ivs, cs.Fam);

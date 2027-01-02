@@ -47,6 +47,7 @@ public sealed record ProjectEngineSpec
     public string AccompanyStyle { get; init; } = "auto";
     public int? Strophes { get; init; }
     public VoiceAllocationMode VoiceAlloc { get; init; } = VoiceAllocationMode.Auto;
+    public ArpeggioPolicy ArpeggioPolicy { get; init; } = ArpeggioPolicy.Auto;
     public StereoStageMode StereoStage { get; init; } = StereoStageMode.Orchestral;
     public FilterRoutingMode FilterRouting { get; init; } = FilterRoutingMode.Auto;
     public AudibilityMode AudibilityMode { get; init; } = AudibilityMode.Relaxed;
@@ -466,6 +467,7 @@ public static class ProjectArchive
         if (!string.IsNullOrWhiteSpace(m.Engine.AccompanyStyle))
             options.AccompanyStyle = m.Engine.AccompanyStyle;
         options.VoiceAlloc = m.Engine.VoiceAlloc;
+        options.ArpeggioPolicy = m.Engine.ArpeggioPolicy;
         options.StereoStage = m.Engine.StereoStage;
         options.FilterRouting = m.Engine.FilterRouting;
         options.AudibilityMode = m.Engine.AudibilityMode;

@@ -588,7 +588,8 @@ public static partial class ChannelAllocator
                     Gt2Constants.CmdSetFilterPtr,
                     Gt2Constants.CmdSetMasterVol,
                     Gt2Constants.CmdFunkTempo,
-                    Gt2Constants.CmdSetTempo
+                    Gt2Constants.CmdSetTempo,
+                    Gt2Constants.CmdNoteDelay
                 ];
                 int minSafeEqT = Math.Max(3, (int)Math.Ceiling(0.034 * effFps) + 1);
                 var eqClaimedRows = new HashSet<int>();
