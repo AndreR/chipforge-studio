@@ -1399,6 +1399,70 @@ kbd {
   .lib-icon-btn { width: 30px; height: 30px; }
   .lib-foot-sep { display: none; }
 }
+
+/* ---------- STIL.txt Tune Info Modal ---------- */
+.stil-backdrop {
+  position: fixed; inset: 0; z-index: 60;
+  background: rgba(5, 7, 10, 0.72);
+  backdrop-filter: blur(3px);
+}
+.stil-modal {
+  position: fixed; z-index: 61;
+  top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: min(640px, calc(100vw - 24px));
+  max-height: min(78vh, 640px);
+  display: flex; flex-direction: column;
+  border: 1px solid var(--border-strong, var(--cyan-line));
+  border-radius: 12px;
+  background: var(--surface, #0e1217);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+.stil-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+.stil-title-wrap { display: flex; align-items: center; gap: 8px; }
+.stil-title-wrap .ico { color: var(--amber); }
+.stil-head h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.stil-meta {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 8px 14px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.06));
+  background: rgba(255, 255, 255, 0.02);
+}
+.stil-path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; }
+.stil-source { color: var(--cyan-text); white-space: nowrap; }
+.stil-body {
+  padding: 12px 14px;
+  overflow-y: auto;
+  display: flex; flex-direction: column; gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.stil-section {
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.stil-section.active {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: var(--amber-soft, rgba(245, 158, 11, 0.08));
+}
+.stil-subtune {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
+  color: var(--amber); text-transform: uppercase;
+  margin-bottom: 6px;
+}
+.stil-field { display: grid; grid-template-columns: 78px 1fr; gap: 8px; margin: 3px 0; }
+.stil-key { font-size: 11px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; padding-top: 1px; }
+.stil-val { white-space: pre-wrap; word-break: break-word; color: var(--text-primary); }
+.stil-empty { color: var(--text-secondary); padding: 12px 2px; }
 @media (max-height: 480px) {
   .lib-optin { padding: 14px 20px; gap: 7px; }
   .lib-optin h3 { font-size: 14px; }

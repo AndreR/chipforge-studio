@@ -660,7 +660,14 @@ const el = {
   pianoRoll: observeCanvas($("piano-roll")),
   spectrum: observeCanvas($("spectrum")),
   regs: $("regs"),
+  btnStil: $("btn-stil"),
   btnShare: $("btn-share"),
+  stilBackdrop: $("stil-backdrop"),
+  stilModal: $("stil-modal"),
+  stilPath: $("stil-path"),
+  stilSource: $("stil-source"),
+  stilBody: $("stil-body"),
+  stilClose: $("stil-close"),
   btnWakeLock: $("btn-wakelock"),
   btnRestart: $("btn-restart"),
   btnPlay: $("btn-play"),
@@ -3469,6 +3476,8 @@ function handleWorkletMessage(msg) {
       el.btnRestart.disabled = false;
       el.btnStop.disabled = false;
       el.btnShare.hidden = false;
+      if (el.btnStil) el.btnStil.hidden = !currentHvscPath;
+      closeStilModal();
       el.emptyState.hidden = true;
       el.live.hidden = false;
       el.appShell.dataset.loaded = "true";
@@ -4413,6 +4422,156 @@ library = createLibraryController({
 if (el.btnLibrary) el.btnLibrary.onclick = () => library.open();
 if (el.btnEmptyLibrary) el.btnEmptyLibrary.onclick = () => library.open();
 
+let stilRequestId = 0;
+function closeStilModal() {
+  stilRequestId++;
+  if (el.stilBackdrop) el.stilBackdrop.hidden = true;
+  if (el.stilModal) el.stilModal.hidden = true;
+}
+
+function renderStilResult(result) {
+  if (!el.stilBody) return;
+  el.stilBody.textContent = "";
+  if (el.stilSource) {
+    if (result.source === "local") {
+      el.stilSource.textContent = "Local STIL.txt";
+    } else {
+      const verTag = result.version > 0 ? ` v${result.version}` : "";
+      el.stilSource.textContent = `HVSC STIL${verTag}${result.cached ? " (cached)" : ""}`;
+    }
+  }
+  if (!result.found || !result.sections?.length) {
+    const empty = document.createElement("p");
+    empty.className = "stil-empty";
+    empty.textContent = "No STIL entry found for this tune.";
+    el.stilBody.appendChild(empty);
+    return;
+  }
+  const activeSub = (currentMeta?.subtuneIndex || 0) + 1;
+  for (const sec of result.sections) {
+    const box = document.createElement("section");
+    box.className = "stil-section";
+    if (sec.subtune !== null && sec.subtune === activeSub) box.classList.add("active");
+    if (sec.subtune !== null) {
+      const hdr = document.createElement("div");
+      hdr.className = "stil-subtune";
+      hdr.textContent = `Subtune #${sec.subtune}`;
+      box.appendChild(hdr);
+    }
+    for (const f of sec.fields) {
+      const row = document.createElement("div");
+      row.className = "stil-field";
+      const k = document.createElement("span");
+      k.className = "stil-key";
+      k.textContent = f.key;
+      const v = document.createElement("span");
+      v.className = "stil-val";
+      v.textContent = f.value;
+      row.append(k, v);
+      box.appendChild(row);
+    }
+    el.stilBody.appendChild(box);
+  }
+}
+
+async function openStilModal() {
+  if (!currentHvscPath || !el.stilModal || !el.stilBackdrop || !el.stilBody) return;
+  const reqId = ++stilRequestId;
+  const relPath = currentHvscPath;
+  el.stilBackdrop.hidden = false;
+  el.stilModal.hidden = false;
+  if (el.stilPath) el.stilPath.textContent = `/${relPath}`;
+  if (el.stilSource) el.stilSource.textContent = "";
+  el.stilBody.textContent = "";
+  const loading = document.createElement("p");
+  loading.className = "stil-empty";
+  loading.textContent = "Checking local / cached STIL.txt…";
+  el.stilBody.appendChild(loading);
+
+  try {
+    let result = await library.lookupStilInfo(relPath, { allowFetch: false });
+    if (reqId !== stilRequestId) return;
+    if (!result) {
+      loading.textContent = "Downloading STIL.txt (~3.8 MB) from official HVSC mirror…";
+      result = await library.lookupStilInfo(relPath, { allowFetch: true });
+      if (reqId !== stilRequestId) return;
+    }
+    if (!result) {
+      loading.textContent = "STIL.txt is currently unavailable.";
+      return;
+    }
+    renderStilResult(result);
+  } catch (e) {
+    if (reqId !== stilRequestId) return;
+    loading.textContent = `Could not load STIL.txt: ${e?.message || e}`;
+  }
+}
+
+if (el.btnStil) el.btnStil.onclick = () => openStilModal();
+if (el.stilClose) el.stilClose.onclick = () => closeStilModal();
+if (el.stilBackdrop) el.stilBackdrop.onclick = () => closeStilModal();
+
+const MAX_DROP_FILES = 150000;
+const MAX_DROP_DEPTH = 32;
+function readDirectoryEntriesBatch(reader) {
+  return new Promise((resolve) => {
+    reader.readEntries(
+      (entries) => resolve(Array.isArray(entries) ? entries : []),
+      () => resolve([])
+    );
+  });
+}
+
+function getEntryFile(entry) {
+  return new Promise((resolve) => {
+    entry.file(
+      (file) => resolve(file),
+      () => resolve(null)
+    );
+  });
+}
+
+async function extractDroppedItems(dataTransfer) {
+  const items = dataTransfer?.items ? Array.from(dataTransfer.items) : [];
+  const entries = items
+    .map((it) => (typeof it.webkitGetAsEntry === "function" ? it.webkitGetAsEntry() : null))
+    .filter(Boolean);
+  const hasDirectory = entries.some((e) => e.isDirectory);
+  if (!hasDirectory) {
+    return { hasDirectory: false, files: Array.from(dataTransfer?.files || []), relFiles: [], rootName: "" };
+  }
+  const relFiles = [];
+  const rootName = entries.length === 1 && entries[0].isDirectory ? entries[0].name : "Dropped folder";
+  const walk = async (entry, prefix, depth) => {
+    if (depth > MAX_DROP_DEPTH || relFiles.length >= MAX_DROP_FILES) return;
+    if (entry.isFile) {
+      const file = await getEntryFile(entry);
+      if (file) {
+        const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+        relFiles.push({ file, relPath });
+      }
+      return;
+    }
+    if (!entry.isDirectory) return;
+    if (entry.name === ".git" || entry.name === "node_modules") return;
+    const reader = entry.createReader();
+    const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+    while (relFiles.length < MAX_DROP_FILES) {
+      const batch = await readDirectoryEntriesBatch(reader);
+      if (!batch.length) break;
+      for (const child of batch) {
+        if (relFiles.length >= MAX_DROP_FILES) break;
+        await walk(child, nextPrefix, depth + 1);
+      }
+    }
+  };
+  for (const entry of entries) {
+    if (relFiles.length >= MAX_DROP_FILES) break;
+    await walk(entry, "", 0);
+  }
+  return { hasDirectory: true, files: relFiles.map((x) => x.file), relFiles, rootName };
+}
+
 el.fileInput.onchange = () => {
   const files = el.fileInput.files ? Array.from(el.fileInput.files) : [];
   el.fileInput.value = "";
@@ -4435,11 +4594,23 @@ window.addEventListener("dragleave", () => {
   dragDepth = Math.max(0, dragDepth - 1);
   if (!dragDepth) el.dropOverlay.hidden = true;
 });
-window.addEventListener("drop", (e) => {
+window.addEventListener("drop", async (e) => {
   e.preventDefault();
   dragDepth = 0;
   el.dropOverlay.hidden = true;
-  loadFiles(e.dataTransfer?.files);
+  const dropped = await extractDroppedItems(e.dataTransfer);
+  if (!dropped.hasDirectory) {
+    loadFiles(dropped.files);
+    return;
+  }
+  const hasSonglengths = dropped.relFiles.some((x) => /(?:^|\/)songlengths\.md5$/i.test(x.relPath));
+  const songCount = dropped.relFiles.filter((x) => /\.(sng|sid|psid|rsid)$/i.test(x.relPath)).length;
+  if (hasSonglengths || songCount > 15) {
+    await library.importDroppedFiles(dropped.relFiles, dropped.rootName);
+    library.open("local");
+    return;
+  }
+  loadFiles(dropped.files);
 });
 window.addEventListener("blur", () => {
   seekDragging = false;
@@ -4458,6 +4629,11 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (el.stilModal && !el.stilModal.hidden) {
+      e.preventDefault();
+      closeStilModal();
+      return;
+    }
     if (library.isOpen()) {
       e.preventDefault();
       library.close();
