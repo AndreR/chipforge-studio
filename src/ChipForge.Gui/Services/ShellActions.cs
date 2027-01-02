@@ -166,6 +166,72 @@ public sealed class ShellActions
         }
     }
 
+    public async Task OpenSidAsync()
+    {
+        if (!await ConfirmReplaceActiveAsync()) return;
+        var files = await Storage.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.Instance["DlgSelectSid"],
+            AllowMultiple = false,
+            SuggestedStartLocation = await PickerFolderHelper.GetStartLocationAsync(Storage, "sid", Session.LoadedSidFile?.Path),
+            FileTypeFilter =
+            [
+                new FilePickerFileType("C64 SID File (.sid/.psid/.rsid)") { Patterns = ["*.sid", "*.psid", "*.rsid"] },
+                FilePickerFileTypes.All,
+            ],
+        });
+        var path = files.Count > 0 ? files[0].TryGetLocalPath() : null;
+        if (string.IsNullOrWhiteSpace(path)) return;
+
+        await LoadAndShowSidFileAsync(path);
+    }
+
+    private async Task LoadAndShowSidFileAsync(string path)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                _vm.ShowToast(Loc.Format("ToastFileNotFound", Path.GetFileName(path ?? "")), 4000);
+                return;
+            }
+            var spec = await Task.Run(() =>
+            {
+                byte[] bytes = File.ReadAllBytes(path);
+                return ChipForge.Core.NativeDsp.InspectSidFile(path, bytes);
+            });
+            if (spec is null)
+            {
+                string err = Loc.Instance["SidLoadError"];
+                _vm.Log.Append($"ERROR loading .sid: {err}");
+                _vm.ShowToast(err, 4000);
+                return;
+            }
+            PickerFolderHelper.Remember("sid", path);
+            Session.ApplyLoadedSidSpec(spec);
+            Session.ClearDirty();
+            _vm.AddRecentFile(path);
+            _vm.MonitorOpen = true;
+            _vm.MonitorStageOpen = true;
+            _vm.Preview.ClearLoop();
+            await _vm.Preview.SetSourceAsync(isSid: true, triggerRender: false);
+            bool ok = await _vm.Preview.RenderAndLoadAsync(0.0, autoPlay: true);
+            if (!ok)
+            {
+                string err = Loc.Instance["SidLoadError"];
+                _vm.Log.Append($"ERROR rendering .sid '{Path.GetFileName(path)}'");
+                _vm.ShowToast(err, 4000);
+                return;
+            }
+            _vm.ShowToast(Loc.Format("ToastSidLoaded", Session.MidiFileName));
+        }
+        catch (Exception ex)
+        {
+            _vm.Log.Append($"ERROR loading .sid: {ex.Message}");
+            _vm.ShowToast(Loc.Format("ToastError", ex.Message), 4000);
+        }
+    }
+
     public async Task OpenSngAsync()
     {
         if (!await ConfirmReplaceActiveAsync()) return;
@@ -259,6 +325,11 @@ public sealed class ShellActions
         {
             if (!await ConfirmReplaceActiveAsync()) return;
             await ImportAudioAsync(path);
+        }
+        else if (ProjectSession.IsSidFileExtension(path))
+        {
+            if (!await ConfirmReplaceActiveAsync()) return;
+            await LoadAndShowSidFileAsync(path);
         }
         else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
         {
@@ -570,6 +641,12 @@ public sealed class ShellActions
                 _vm.Log.Append($"[Drop] SidFont: {Path.GetFileName(path)}");
                 _vm.ActiveWorkspace = Workspace.SidFont;
                 _vm.ShowToast($"SidFont: {Path.GetFileName(path)}");
+            }
+            else if (ProjectSession.IsSidFileExtension(path))
+            {
+                if (!await ConfirmReplaceActiveAsync()) return;
+                _vm.Log.Append($"[Drop] C64 SID: {Path.GetFileName(path)}");
+                await LoadAndShowSidFileAsync(path);
             }
             else if (ext.Equals(".sng", StringComparison.OrdinalIgnoreCase))
             {

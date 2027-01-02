@@ -66,12 +66,21 @@ public sealed partial class ProjectSession : ObservableObject
         OnPropertyChanged(nameof(MultispeedLabel));
         OnPropertyChanged(nameof(SoundFontLabel));
         OnPropertyChanged(nameof(HardwareRasterWarningText));
-        if (StandaloneSong is { } s)
+        if (LoadedSidFile is { } sid)
+            MidiInfo = FormatSidFileInfo(sid);
+        else if (StandaloneSong is { } s)
             MidiInfo = string.IsNullOrWhiteSpace(s.ImportedSngPath)
                 ? FormatStandaloneMidiInfo(s)
                 : FormatImportedSngMidiInfo(s);
         else if (MidiStats is { } ms)
             MidiInfo = ms.ToString();
+    }
+
+    internal string FormatSidFileInfo(SidFileSpec spec)
+    {
+        string clockLabel = VideoStandardIndex == 1 ? "NTSC" : "PAL";
+        string durLabel = TimeSpan.FromSeconds(spec.DurationSec).ToString(@"m\:ss", Loc.Instance.CurrentCulture);
+        return Loc.Format("SidInfoFmt", spec.Format, spec.Version, spec.NumSids, clockLabel, spec.SubtuneCount, durLabel);
     }
 
     public bool IsSecondaryInstance { get; set; }
@@ -86,7 +95,7 @@ public sealed partial class ProjectSession : ObservableObject
 
     public void MarkDirty()
     {
-        if (HasActiveSong)
+        if (HasActiveSong && !IsSidFileMode)
         {
             HasUnsavedChanges = true;
             _autoSaveDirty = true;
@@ -320,11 +329,29 @@ public sealed partial class ProjectSession : ObservableObject
     public bool BypassTrackerEdits { get; set; }
 
     public bool HasMidi => !IsBatch
+        && !IsSidFileMode
+        && !IsSidFileExtension(InputPath)
         && !string.Equals(Path.GetExtension((InputPath ?? "").Trim()), ".sng", StringComparison.OrdinalIgnoreCase)
         && File.Exists(InputPath?.Trim() ?? "");
     public bool IsStandaloneMode => StandaloneSong is not null;
-    public bool HasActiveSong => HasMidi || IsStandaloneMode;
-    public string MidiFileName => HasMidi ? Path.GetFileName((InputPath ?? "").Trim()) : (IsStandaloneMode ? (string.IsNullOrWhiteSpace(SongTitle) ? Loc.Instance["StandaloneNewSongTitle"] : SongTitle) : "");
+    public bool IsSidFileMode => LoadedSidFile is not null;
+    public bool HasActiveSong => HasMidi || IsStandaloneMode || IsSidFileMode;
+    public string MidiFileName => HasMidi
+        ? Path.GetFileName((InputPath ?? "").Trim())
+        : IsSidFileMode
+            ? (string.IsNullOrWhiteSpace(SongTitle) ? Path.GetFileName(LoadedSidFile!.Path) : SongTitle)
+            : (IsStandaloneMode ? (string.IsNullOrWhiteSpace(SongTitle) ? Loc.Instance["StandaloneNewSongTitle"] : SongTitle) : "");
+
+    public static bool IsSidFileExtension(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string ext = Path.GetExtension(path.Trim());
+        return ext.Equals(".sid", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".psid", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".rsid", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [ObservableProperty] private SidFileSpec? _loadedSidFile;
     public int NumSids => Math.Clamp(NumSidsIndex + 1, 1, 3);
     public bool IsMultiSid => NumSids >= 2;
     public bool IsTripleSid => NumSids >= 3;
@@ -371,7 +398,7 @@ public sealed partial class ProjectSession : ObservableObject
 
     private static readonly HashSet<string> NonOptionProps =
     [
-        nameof(MidiInfo), nameof(MidiStats), nameof(IsBatch), nameof(ActivePresetKey), nameof(IsPlanBusy), nameof(HasUnsavedChanges), nameof(ActiveProjectPath), nameof(NormalizeLufs),
+        nameof(MidiInfo), nameof(MidiStats), nameof(IsBatch), nameof(ActivePresetKey), nameof(IsPlanBusy), nameof(HasUnsavedChanges), nameof(ActiveProjectPath), nameof(NormalizeLufs), nameof(LoadedSidFile),
     ];
 
     private static readonly HashSet<string> PresetNeutralProps =
@@ -379,7 +406,7 @@ public sealed partial class ProjectSession : ObservableObject
         nameof(InputPath), nameof(OutputPath), nameof(Recursive), nameof(SongTitle), nameof(Author), nameof(Copyright),
         nameof(Gt2RelocPath), nameof(Zx02Path), nameof(VsidPath), nameof(Gt2ExePath), nameof(Ultimate64Host),
         nameof(SoundFontPath), nameof(TempoText), nameof(StrophesIndex), nameof(Sid2Address),
-        nameof(UseSidFont), nameof(AutotuneAlways), nameof(NormalizeLufs),
+        nameof(UseSidFont), nameof(AutotuneAlways), nameof(NormalizeLufs), nameof(LoadedSidFile),
     ];
 
     private static readonly HashSet<string> PlanAffectingProps =
@@ -394,6 +421,12 @@ public sealed partial class ProjectSession : ObservableObject
 
         switch (name)
         {
+            case nameof(LoadedSidFile):
+                OnPropertyChanged(nameof(IsSidFileMode));
+                OnPropertyChanged(nameof(HasMidi));
+                OnPropertyChanged(nameof(HasActiveSong));
+                OnPropertyChanged(nameof(MidiFileName));
+                break;
             case nameof(InputPath):
                 OnInputPathUpdated();
                 break;
@@ -595,12 +628,28 @@ public sealed partial class ProjectSession : ObservableObject
         ActiveProjectPath = null;
         _activeProjectCreatedUtc = null;
         MissingProjectSourcePath = null;
+        LoadedSidFile = null;
         InputPath = folder;
         OutputPath = folder;
     }
 
     private int _inputUpdateSeq;
     private bool _suppressInputPathUpdate;
+
+    internal void SetInputPathSilent(string value)
+    {
+        if (string.Equals(InputPath, value, StringComparison.Ordinal))
+            return;
+        _suppressInputPathUpdate = true;
+        try
+        {
+            InputPath = value;
+        }
+        finally
+        {
+            _suppressInputPathUpdate = false;
+        }
+    }
 
     private void OnInputPathUpdated()
     {
@@ -629,6 +678,32 @@ public sealed partial class ProjectSession : ObservableObject
                 {
                     Message?.Invoke($"ERROR loading .sng '{Path.GetFileName(path)}': {ex.Message}");
                     if (seq == _inputUpdateSeq && string.Equals(InputPath?.Trim(), path, StringComparison.OrdinalIgnoreCase))
+                        InputPath = "";
+                }
+            });
+            return;
+        }
+        if (!string.IsNullOrEmpty(path) && IsSidFileExtension(path) && File.Exists(path))
+        {
+            long sidSeq = _inputUpdateSeq;
+            IsBatch = false;
+            OnPropertyChanged(nameof(HasMidi));
+            OnPropertyChanged(nameof(IsStandaloneMode));
+            OnPropertyChanged(nameof(IsSidFileMode));
+            OnPropertyChanged(nameof(HasActiveSong));
+            OnPropertyChanged(nameof(MidiFileName));
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (sidSeq != _inputUpdateSeq || !string.Equals(InputPath?.Trim(), path, StringComparison.OrdinalIgnoreCase))
+                    return;
+                try
+                {
+                    LoadSidFile(path);
+                }
+                catch (Exception ex)
+                {
+                    Message?.Invoke($"ERROR loading .sid '{Path.GetFileName(path)}': {ex.Message}");
+                    if (sidSeq == _inputUpdateSeq && string.Equals(InputPath?.Trim(), path, StringComparison.OrdinalIgnoreCase))
                         InputPath = "";
                 }
             });
@@ -714,6 +789,7 @@ public sealed partial class ProjectSession : ObservableObject
         OutputPath = "";
         SoundFontPath = "";
         StandaloneSong = null;
+        LoadedSidFile = null;
         SourceAudioPath = null;
         ActiveAudioRefMap = null;
         ActiveAudioRefMapPath = null;
@@ -855,6 +931,7 @@ public sealed partial class ProjectSession : ObservableObject
             ChannelPatternLens = SnapshotChannelPatternLens(),
             Subtunes = Subtunes.Count > 1 ? Subtunes.Select(s => s.Clone()).ToList() : null,
             StandaloneSong = StandaloneSong?.Clone(),
+            SidFile = LoadedSidFile?.Clone(),
             MutableArrangement = MutableArrangement?.Clone(),
             CustomInstruments = !IsBatch && (IsStandaloneMode || PreviewAudioService.HasExportableCustomInstruments)
                 ? PreviewAudioService.ExportProjectInstruments()
@@ -891,6 +968,7 @@ public sealed partial class ProjectSession : ObservableObject
         opts.ChannelPatternLens = SnapshotChannelPatternLens();
         opts.Subtunes = Subtunes.Count > 1 ? Subtunes.Select(s => s.Clone()).ToList() : null;
         opts.StandaloneSong = StandaloneSong?.Clone();
+        opts.SidFile = LoadedSidFile?.Clone();
         opts.MutableArrangement = MutableArrangement?.Clone();
         return opts;
     }

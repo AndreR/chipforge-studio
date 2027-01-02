@@ -61,6 +61,12 @@
                 <TextBlock Text="{l:T TrackerOpenSng}" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
+            <Button Classes="dense" Click="OnOpenSidClick" ToolTip.Tip="{l:T OpenSidTip}">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <PathIcon Classes="sm" Data="{StaticResource IconChip}" />
+                <TextBlock Text="{l:T OpenSid}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
             <Button Classes="dense" Click="OnLoadProjectClick" ToolTip.Tip="Ctrl+Shift+O">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <PathIcon Classes="sm" Data="{StaticResource IconFolderOpen}" />

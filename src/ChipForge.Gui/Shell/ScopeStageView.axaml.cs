@@ -489,7 +489,7 @@ public partial class ScopeStageView : UserControl
         if (cfg.ShowHud)
             UpdateTelemetryHudCore(p, s, snap, chipCount, posSec, cfg);
         if (cfg.ShowVfd)
-            UpdateVfdDisplaysCore(p, s, snap, chipCount, posSec, cfg, deltaSec);
+            UpdateVfdDisplaysCore(p, s, snap, chipCount, posSec, cfg, deltaSec, framePos);
         if (cfg.ShowRegs)
             UpdateStageRegisters(p, s, chipCount, framePos);
     }
@@ -574,7 +574,7 @@ public partial class ScopeStageView : UserControl
                 ? PreviewAudioService.TryGetChipRegistersAt((long)fp, c, regs)
                 : PreviewAudioService.TryGetChipRegisters(c, regs);
 
-            string addr = SidRegisterFormatter.FormatChipBaseAddress(c, s.Sid2Address);
+            string addr = FormatStageChipAddress(c, s, PreviewAudioService.LastTrackerSnapshot);
             var cachedSlice = _lastRegSnapshot.AsSpan(c * 25, 25);
             bool same = !layoutChanged
                 && _lastRegValid[c] == ok
@@ -646,8 +646,13 @@ public partial class ScopeStageView : UserControl
         return _cachedVfdMasterVols[chipIdx];
     }
 
+    private static string FormatStageChipAddress(int chipIdx, State.ProjectSession s, PreviewTrackerSnapshot? snap) =>
+        snap is null && s.LoadedSidFile is { } sidMeta && chipIdx >= 0 && chipIdx < sidMeta.SidAddresses.Length && sidMeta.SidAddresses[chipIdx] >= 0xD400
+            ? $"${sidMeta.SidAddresses[chipIdx]:X4}"
+            : SidRegisterFormatter.FormatChipBaseAddress(chipIdx, s.Sid2Address);
+
     private void UpdateVfdDisplays(Services.PreviewController p, State.ProjectSession s, PreviewTrackerSnapshot? snap, int chipCount, double posSec) =>
-        UpdateVfdDisplaysCore(p, s, snap, chipCount, posSec, null, null);
+        UpdateVfdDisplaysCore(p, s, snap, chipCount, posSec, null, null, null);
 
     private void UpdateVfdDisplaysCore(
         Services.PreviewController p,
@@ -656,7 +661,8 @@ public partial class ScopeStageView : UserControl
         int chipCount,
         double posSec,
         OfflineStageConfig? offlineConfig,
-        double? fixedDeltaSec)
+        double? fixedDeltaSec,
+        ulong? offlineFramePos)
     {
         if (!VfdStripGrid.IsVisible) return;
         int cols = p.IsSidPreview ? Math.Clamp(chipCount, 1, 3) : 1;
@@ -678,16 +684,54 @@ public partial class ScopeStageView : UserControl
         float decayScale = fixedDeltaSec is { } dt ? Math.Clamp((float)(dt * 60.0), 0.2f, 3.0f) : 1f;
         bool noMasterVol = s.NoMasterVol;
         string lang = Loc.Instance.CurrentLanguage;
+        Span<byte> liveRegs = stackalloc byte[25];
 
         for (int visCol = 0; visCol < cols; visCol++)
         {
             int c = swap23 ? (visCol == 1 ? 2 : visCol == 2 ? 1 : 0) : visCol;
             var vfd = visCol switch { 0 => VfdChip0, 1 => VfdChip1, _ => VfdChip2 };
-            string addr = SidRegisterFormatter.FormatChipBaseAddress(c, s.Sid2Address);
-            bool is6581 = snap is not null && c < snap.ChipModels.Count && snap.ChipModels[c] == SidChipModel.Mos6581;
+            string addr = FormatStageChipAddress(c, s, PreviewAudioService.LastTrackerSnapshot);
+            bool is6581 = snap is not null && c < snap.ChipModels.Count
+                ? snap.ChipModels[c] == SidChipModel.Mos6581
+                : (c switch { 0 => s.Sid1ModelIndex == 1, 1 => s.Sid2ModelIndex == 1, _ => s.Sid3ModelIndex == 1 });
             string stereo = s.IsViceStereoActive && cols >= 2 ? (c == 0 ? "L" : c == 1 ? "R" : "C") : "C";
             var filt = GetCachedVfdFilterState(snap, c, curRow);
             var (masterVol, hasVolCmd) = GetCachedVfdMasterVol(snap, c, curRow);
+            bool gotLiveRegs = snap is null && p.IsSidPreview && (offlineFramePos is { } fp
+                ? PreviewAudioService.TryGetChipRegistersAt((long)fp, c, liveRegs)
+                : PreviewAudioService.TryGetChipRegisters(c, liveRegs));
+            if (gotLiveRegs)
+            {
+                byte fcLo = liveRegs[21];
+                byte fcHi = liveRegs[22];
+                byte resFilt = liveRegs[23];
+                byte modeVol = liveRegs[24];
+                int cut11 = ((fcHi << 3) | (fcLo & 0x07)) & 0x7FF;
+                byte cut8 = (byte)Math.Clamp(cut11 >> 3, 0, 255);
+                byte res4 = (byte)((resFilt >> 4) & 0x0F);
+                byte route3 = (byte)(resFilt & 0x07);
+                int modeBits = (modeVol >> 4) & 0x07;
+                string modeStr = modeBits switch
+                {
+                    1 => "LP",
+                    2 => "BP",
+                    3 => "LP+BP",
+                    4 => "HP",
+                    5 => "LP+HP",
+                    6 => "BP+HP",
+                    7 => "LP+BP+HP",
+                    _ => "OFF",
+                };
+                filt = new ChipFilterState(
+                    Mode: modeStr,
+                    Cutoff: cut8,
+                    Resonance: res4,
+                    FilterPtr: route3 != 0 && modeBits != 0 ? 1 : 0,
+                    HasConflict: false,
+                    FilteredVoiceMask: route3);
+                masterVol = (byte)(modeVol & 0x0F);
+                hasVolCmd = true;
+            }
             string volChar = (noMasterVol && !hasVolCmd) ? "-" : $"{masterVol:X1}";
 
             bool fltOn = filt.FilterPtr > 0;

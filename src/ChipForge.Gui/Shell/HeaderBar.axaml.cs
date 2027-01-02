@@ -73,12 +73,14 @@ public partial class HeaderBar : UserControl
 
         ModeText.Text = s.IsBatch
             ? Loc.Instance["ModeBatch"]
-            : s.StandaloneSong?.ImportedSngPath is not null
-                ? Loc.Instance["ModeSng"]
-                : s.IsStandaloneMode
-                    ? Loc.Instance["ModeStandalone"]
-                    : Loc.Instance["ModeSingle"];
-        ModeBadge.Classes.Set("accent", s.IsBatch);
+            : s.IsSidFileMode
+                ? Loc.Instance["ModeSid"]
+                : s.StandaloneSong?.ImportedSngPath is not null
+                    ? Loc.Instance["ModeSng"]
+                    : s.IsStandaloneMode
+                        ? Loc.Instance["ModeStandalone"]
+                        : Loc.Instance["ModeSingle"];
+        ModeBadge.Classes.Set("accent", s.IsBatch || s.IsSidFileMode);
 
         var c = _vm.Conversion;
         int? limit = s.MaxRamBytes;
@@ -98,7 +100,7 @@ public partial class HeaderBar : UserControl
             RamBadge.Classes.Set("error", false);
         }
 
-        ConvertButton.IsEnabled = !c.IsConverting;
+        ConvertButton.IsEnabled = !c.IsConverting && !s.IsSidFileMode;
         ConvertText.Text = c.IsConverting ? Loc.Instance["Converting"] : Loc.Instance["Convert"];
     }
 
@@ -173,6 +175,7 @@ public partial class HeaderBar : UserControl
     private void OnOpenMidiClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenMidiAsync(), "OpenMidi", showToast: true);
     private void OnOpenBatchClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenBatchFolderAsync(), "OpenBatch", showToast: true);
     private void OnOpenSngClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenSngAsync(), "OpenSng", showToast: true);
+    private void OnOpenSidClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.OpenSidAsync(), "OpenSid", showToast: true);
     private void OnLoadProjectClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.LoadProjectAsync(), "LoadProject", showToast: true);
     private void OnSaveProjectClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.SaveProjectAsync(), "SaveProject", showToast: true);
     private void OnSaveProjectAsClick(object? sender, RoutedEventArgs e) => _vm.RunSafe(vm => vm.Actions.SaveProjectAsAsync(), "SaveProjectAs", showToast: true);

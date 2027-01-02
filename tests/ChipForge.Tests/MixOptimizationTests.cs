@@ -2005,6 +2005,71 @@ public sealed class MixOptimizationTests : IDisposable
         Assert.True(sawFilteredMaskOnLead, "Expected filtered track to actually route through the SID chip filter.");
     }
 
+    [Fact]
+    public void OptimizeArrangement_UsesCompactUnfiltered1v_AndSensitivityWeightedDryFallback()
+    {
+        // Part A: cell has filtered_1v + unfiltered 1V compact (no dry_1v). When filters are disallowed,
+        // the optimizer must select the real measured 'compact' tier rather than synthesizing a dummy 'dry_1v'.
+        var secondaryCompact = MakeProgramEntry(
+            prog: 48,
+            name: "CompactDry",
+            cells:
+            [
+                MakeCell("mid", "long", "mid", "retrigger",
+                    MakeTier(SidFontTierKinds.Filtered1v, voices: 1, loss: 0.25f, layerVol: 15, baseS: 8, wave: 0x21,
+                        filter: MakeFilter(Gt2Constants.FilterLp, 0xC0, 0)),
+                    MakeTier(SidFontTierKinds.Compact, voices: 1, loss: 0.28f, layerVol: 15, baseS: 8, wave: 0x21))
+            ]);
+        var eventsA = new List<QuantizedEvent>
+        {
+            MakeEvent(id: 1, trk: 0, prog: 48, r0: 0, r1: 16, pitch: 55, vel: 90, dyn: 0.8, isAccomp: true),
+        };
+        var phrasesA = PhraseSegmenter.SegmentPhrases(eventsA, totalRows: 16, barRows: 16, secPerRow: 0.125);
+        var stackA = MakeStack([secondaryCompact]);
+        var analysesA = ArrangementTrellisOptimizer.AnalyzeTrackAmbitusAndCoherence(
+            eventsA, 0.125, stackA, numSids: 1, chipModels: ["8580"], filterAllowed: false, multispeed: 1)
+            .ToDictionary(a => a.TrackIndex);
+        var resA = ArrangementTrellisOptimizer.OptimizeArrangement(
+            phrasesA, analysesA, [], new SongTables(), stackA,
+            numSids: 1, chipModels: ["8580"], filterAllowed: false, layering: false, multispeed: 1);
+        Assert.Equal(SidFontTierKinds.Compact, resA.PhraseDecisions[0].TrackTiers[0]);
+
+        // Part B: both tracks only have filtered_1v (no unfiltered 1V tier) with equal loss and equal prominence.
+        // Resonant BP noise must beat mild high-cutoff LP sawtooth for the single 8580 hardware filter.
+        var mildLpOnly = MakeProgramEntry(
+            prog: 10,
+            name: "MildLpOnly",
+            cells:
+            [
+                MakeCell("mid", "long", "mid", "retrigger",
+                    MakeTier(SidFontTierKinds.Filtered1v, voices: 1, loss: 0.50f, layerVol: 15, baseS: 8, wave: 0x21,
+                        filter: MakeFilter(Gt2Constants.FilterLp, 0xF0, 0)))
+            ]);
+        var resonantBpNoiseOnly = MakeProgramEntry(
+            prog: 11,
+            name: "ResBpNoiseOnly",
+            cells:
+            [
+                MakeCell("mid", "long", "mid", "retrigger",
+                    MakeTier(SidFontTierKinds.Filtered1v, voices: 1, loss: 0.50f, layerVol: 15, baseS: 8, wave: 0x81,
+                        filter: MakeFilter(Gt2Constants.FilterBp, 0x28, 12)))
+            ]);
+        var eventsB = new List<QuantizedEvent>
+        {
+            MakeEvent(id: 1, trk: 0, prog: 10, r0: 0, r1: 16, pitch: 60, vel: 100, dyn: 0.9, isAccomp: true),
+            MakeEvent(id: 2, trk: 1, prog: 11, r0: 0, r1: 16, pitch: 60, vel: 100, dyn: 0.9, isAccomp: true),
+        };
+        var phrasesB = PhraseSegmenter.SegmentPhrases(eventsB, totalRows: 16, barRows: 16, secPerRow: 0.125);
+        var stackB = MakeStack([mildLpOnly, resonantBpNoiseOnly]);
+        var analysesB = ArrangementTrellisOptimizer.AnalyzeTrackAmbitusAndCoherence(
+            eventsB, 0.125, stackB, numSids: 1, chipModels: ["8580"], filterAllowed: true, multispeed: 1)
+            .ToDictionary(a => a.TrackIndex);
+        var resB = ArrangementTrellisOptimizer.OptimizeArrangement(
+            phrasesB, analysesB, [], new SongTables(), stackB,
+            numSids: 1, chipModels: ["8580"], filterAllowed: true, layering: false, multispeed: 1);
+        Assert.Equal(1, resB.PhraseDecisions[0].ChipFilters[0].OwnerTrackIndex);
+    }
+
     private sealed class MixResultOverlayHook(
         AutotuneResult overlay,
         SongTables overlayTables,

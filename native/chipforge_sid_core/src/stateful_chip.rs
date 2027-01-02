@@ -45,6 +45,8 @@ pub struct StatefulSidChip {
     aa_filter: ButterworthLp4,
     step_acc_out: f32,
     step_out_count: u32,
+    track_voice_filters: bool,
+    step_acc_v_out: [f32; 3],
     last_bus_byte: u8,
     voice_muted: [bool; 3],
     clock_hz: f64,
@@ -144,6 +146,8 @@ impl StatefulSidChip {
             aa_filter: ButterworthLp4::for_decimation_4x(sr_u32),
             step_acc_out: 0.0,
             step_out_count: 0,
+            track_voice_filters: false,
+            step_acc_v_out: [0.0; 3],
             last_bus_byte: 0,
             voice_muted: [false; 3],
             clock_hz: eff_clock,
@@ -251,11 +255,22 @@ impl StatefulSidChip {
         }
     }
 
+    #[inline]
+    pub fn set_track_voice_filters(&mut self, enabled: bool) {
+        self.track_voice_filters = enabled;
+    }
+
+    #[inline]
+    pub fn track_voice_filters(&self) -> bool {
+        self.track_voice_filters
+    }
+
     /// Clocks the chip for exactly `n_cycles` C64 cycles, accumulating filtered output
     /// for later readback via `finish_sample_with_voices()`.
     #[inline]
     pub fn clock_cycles_accumulate(&mut self, n_cycles: u32) {
         let vdc = self.voice_dc;
+        let track_vf = self.track_voice_filters;
         for _ in 0..n_cycles {
             let mut msb_risings = [false; 3];
             for vi in 0..3 {
@@ -295,6 +310,19 @@ impl StatefulSidChip {
                 self.extfilt.clock(f_out);
                 self.step_acc_out += self.extfilt.output();
                 self.step_out_count += 1;
+                if track_vf {
+                    let vf0 = self.voice_filters[0].clock(avg0, vdc, vdc, 0.0);
+                    self.voice_extfilts[0].clock(vf0);
+                    self.step_acc_v_out[0] += self.voice_extfilts[0].output();
+
+                    let vf1 = self.voice_filters[1].clock(vdc, avg1, vdc, 0.0);
+                    self.voice_extfilts[1].clock(vf1);
+                    self.step_acc_v_out[1] += self.voice_extfilts[1].output();
+
+                    let vf2 = self.voice_filters[2].clock(vdc, vdc, avg2, 0.0);
+                    self.voice_extfilts[2].clock(vf2);
+                    self.step_acc_v_out[2] += self.voice_extfilts[2].output();
+                }
             }
             self.last_voice = cur_v;
         }
@@ -303,14 +331,37 @@ impl StatefulSidChip {
     /// Finalizes and returns `(chip_out, pre_filter_voice_scopes)` accumulated since the last call.
     #[inline]
     pub fn finish_sample_with_voices(&mut self) -> (f32, [f32; 3]) {
+        let (out, voices, _) = self.finish_sample_with_voices_and_filtered();
+        (out, voices)
+    }
+
+    /// Finalizes and returns `(chip_out, pre_filter_voice_scopes, post_filter_voice_mix)` accumulated since the last call.
+    #[inline]
+    pub fn finish_sample_with_voices_and_filtered(&mut self) -> (f32, [f32; 3], [f32; 3]) {
         const NORM: f32 = 1.0 / (2047.0 * 255.0);
-        let out = if self.step_out_count > 0 {
-            self.step_acc_out * (NORM / self.step_out_count as f32)
+        let (out, post_voices) = if self.step_out_count > 0 {
+            let inv = NORM / self.step_out_count as f32;
+            let pv = if self.track_voice_filters {
+                [
+                    self.step_acc_v_out[0] * inv,
+                    self.step_acc_v_out[1] * inv,
+                    self.step_acc_v_out[2] * inv,
+                ]
+            } else {
+                [0.0; 3]
+            };
+            (self.step_acc_out * inv, pv)
         } else {
-            self.extfilt.output() * NORM
+            let pv = if self.track_voice_filters {
+                std::array::from_fn(|vi| self.voice_extfilts[vi].output() * NORM)
+            } else {
+                [0.0; 3]
+            };
+            (self.extfilt.output() * NORM, pv)
         };
         self.step_acc_out = 0.0;
         self.step_out_count = 0;
+        self.step_acc_v_out = [0.0; 3];
         let vdc = self.voice_dc;
         let mut voices = [
             ((self.last_voice[0] - vdc) * NORM).clamp(-1.0, 1.0),
@@ -318,16 +369,25 @@ impl StatefulSidChip {
             ((self.last_voice[2] - vdc) * NORM).clamp(-1.0, 1.0),
         ];
         self.apply_modulator_scope_taps(&mut voices);
-        (out, voices)
+        (out, voices, post_voices)
     }
 
     /// Replays current `$D400..=$D418` register state and voice mute flags into `dst`
     /// so chip model (`6581`/`8580`) or clock (`PAL`/`NTSC`) can switch seamlessly live.
     pub fn replay_regs_into(&self, dst: &mut StatefulSidChip) {
+        dst.set_track_voice_filters(self.track_voice_filters);
         for vi in 0..3 {
             dst.set_voice_mute(vi, self.voice_muted[vi]);
         }
-        for r in 0..25 {
+        // Write voice freq, pw, and ADSR before CTRL so GATE=1 never triggers with AD=0/SR=0.
+        for vi in 0..3 {
+            let base = vi * 7;
+            for off in [0usize, 1, 2, 3, 5, 6] {
+                dst.write_reg((base + off) as u8, self.regs[base + off]);
+            }
+            dst.write_reg((base + 4) as u8, self.regs[base + 4]);
+        }
+        for r in 21..25 {
             dst.write_reg(r as u8, self.regs[r]);
         }
     }

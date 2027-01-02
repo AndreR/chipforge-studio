@@ -1,11 +1,13 @@
 mod engine;
 mod scope;
+mod sid_file_player;
 #[cfg(test)]
 mod tests;
 mod tracker_player;
 
 pub use engine::*;
 pub use scope::*;
+pub use sid_file_player::*;
 pub use tracker_player::*;
 
 #[cfg(test)]

@@ -889,6 +889,21 @@ public static class SidFontArchive
     }
 
     /// <summary>
+    /// Returns <c>true</c> when <paramref name="cell"/> already contains a finite, positive-loss,
+    /// waveform-valid 1-voice / 1-chip tier (<c>Voices == 1</c> and a single chip).
+    /// </summary>
+    public static bool CellHasSingleVoiceTier(SidFontCell cell)
+    {
+        ArgumentNullException.ThrowIfNull(cell);
+        return cell.Tiers.Any(t =>
+            t.Voices == 1
+            && t.Chips.Count == 1
+            && !TierHasNoWaveform(t)
+            && float.IsFinite(t.Loss)
+            && t.Loss > 0f);
+    }
+
+    /// <summary>
     /// Removes duplicate <c>(genome, filter)</c> tiers and Pareto-dominated tiers so cost -&gt; loss
     /// strictly improves by at least a loss-proportional threshold (capped at <paramref name="minGain"/>,
     /// floored at <c>0.002</c> when <paramref name="minGain"/> &gt; 0) over cheaper-or-equal alternatives.
@@ -911,10 +926,10 @@ public static class SidFontArchive
         float minLoss = waveformValid.Min(t => t.Loss);
         float minScore = waveformValid.Min(SidFontQualityGate.ComputeCompositeScore);
 
-        // Drop tiers with a measured critical quality defect only when a clean, non-catastrophic
-        // tier exists in the same or lower (ChipCount, Voices) resource class — unless the defective
-        // tier is itself catastrophic relative to a viable clean tier in the cell. Higher-voice or
-        // multi-SID tiers must never lock out the cell's only viable 1V/1-chip fallback (Issue #94).
+        // Hardware budget classes: a filtered tier (NeedsFilter == 1) or a higher-voice / multi-SID
+        // tier can never substitute for a cell's only unfiltered 1V/1-chip fallback (Issues #94, #136).
+        // Still drop genuinely catastrophic defective tiers (e.g. +19st wrong-pitch loss 10..160)
+        // when a viable clean tier exists anywhere in the cell.
         static bool IsQualityDefective(SidFontTier t) =>
             SidFontQualityGate.HasTierQualityOrVibratoDefect(t);
         bool IsViableCleanTier(SidFontTier t) =>
@@ -929,7 +944,10 @@ public static class SidFontArchive
             .ToList();
         bool hasAnyViableCleanTier = viableCleanCosts.Count > 0;
         bool HasCleanInSameOrLowerBudget(TierCostKey cost) =>
-            viableCleanCosts.Any(cc => cc.ChipCount <= cost.ChipCount && cc.Voices <= cost.Voices);
+            viableCleanCosts.Any(cc =>
+                cc.ChipCount <= cost.ChipCount
+                && cc.Voices <= cost.Voices
+                && cc.NeedsFilter <= cost.NeedsFilter);
 
         var validCandidates = candidateEntries
             .Where(c =>

@@ -14,7 +14,7 @@ internal static class ProjectPersistenceService
 {
     public static void SaveAutoSaveSnapshot(ProjectSession session)
     {
-        if (session.IsSecondaryInstance)
+        if (session.IsSecondaryInstance || session.IsSidFileMode)
             return;
         try
         {

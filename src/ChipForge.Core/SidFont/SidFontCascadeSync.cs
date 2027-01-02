@@ -17,7 +17,9 @@ public sealed record SidFontCascadeSyncStats(
     int KeptBetterExistingTiers,
     int SkippedLockedEntries,
     int SkippedImplausibleTiers,
-    int UpgradedLegacyTiers = 0);
+    int UpgradedLegacyTiers = 0,
+    int SkippedLockedCells = 0,
+    int SkippedPreservedCells = 0);
 
 public sealed record SidFontCascadeSyncResult(
     SidFontFile File,
@@ -164,7 +166,9 @@ public static class SidFontCascadeSync
         int KeptBetter,
         int SkippedLocked,
         int SkippedImplausible,
-        int UpgradedLegacy);
+        int UpgradedLegacy,
+        int SkippedLockedCells = 0,
+        int SkippedPreservedCells = 0);
 
     private static int ResolveEffectiveParallelism(IReadOnlyList<SidFontEntry> sourceEntries, int requested)
     {
@@ -186,7 +190,8 @@ public static class SidFontCascadeSync
         bool forceReimport = false,
         Action<int, int, string>? onProgress = null,
         int maxDegreeOfParallelism = 1,
-        bool upgradeLegacyLoss = false)
+        bool upgradeLegacyLoss = false,
+        bool preserveExistingCells = false)
     {
         ArgumentNullException.ThrowIfNull(sourceFont);
         ArgumentNullException.ThrowIfNull(targetFont);
@@ -200,7 +205,7 @@ public static class SidFontCascadeSync
 
         return ExecuteSync(
             sourceFont, targetFont, sourceMs, targetMs, reevaluator,
-            forceReimport, upgradeLegacyLoss, isDownscale: false, onProgress, maxDegreeOfParallelism);
+            forceReimport, upgradeLegacyLoss, preserveExistingCells, isDownscale: false, onProgress, maxDegreeOfParallelism);
     }
 
     private static SidFontTier? BuildScaledInheritedTier(
@@ -388,7 +393,8 @@ public static class SidFontCascadeSync
         bool forceReimport = false,
         Action<int, int, string>? onProgress = null,
         int maxDegreeOfParallelism = 1,
-        bool upgradeLegacyLoss = false)
+        bool upgradeLegacyLoss = false,
+        bool preserveExistingCells = false)
     {
         ArgumentNullException.ThrowIfNull(sourceFont);
         ArgumentNullException.ThrowIfNull(targetFont);
@@ -403,7 +409,7 @@ public static class SidFontCascadeSync
 
         return ExecuteSync(
             sourceFont, targetFont, sourceMs, targetMs, reevaluator,
-            forceReimport, upgradeLegacyLoss, isDownscale: true, onProgress, maxDegreeOfParallelism);
+            forceReimport, upgradeLegacyLoss, preserveExistingCells, isDownscale: true, onProgress, maxDegreeOfParallelism);
     }
 
     private static SidFontCascadeSyncResult ExecuteSync(
@@ -414,6 +420,7 @@ public static class SidFontCascadeSync
         Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator,
         bool forceReimport,
         bool upgradeLegacyLoss,
+        bool preserveExistingCells,
         bool isDownscale,
         Action<int, int, string>? onProgress,
         int maxDegreeOfParallelism)
@@ -442,7 +449,7 @@ public static class SidFontCascadeSync
                 var srcEntry = sourceEntries[i];
                 outcomes[i] = ProcessEntrySync(
                     srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
-                    reevaluator, forceReimport, upgradeLegacyLoss, isDownscale);
+                    reevaluator, forceReimport, upgradeLegacyLoss, preserveExistingCells, isDownscale);
                 int done = Interlocked.Increment(ref processed);
                 onProgress?.Invoke(done, totalEntries, srcEntry.Name);
             });
@@ -455,7 +462,7 @@ public static class SidFontCascadeSync
                 onProgress?.Invoke(i + 1, totalEntries, srcEntry.Name);
                 var outcome = ProcessEntrySync(
                     srcEntry, sourceFont, workingEntries, sourceMs, targetMs, nowUtc,
-                    reevaluator, forceReimport, upgradeLegacyLoss, isDownscale);
+                    reevaluator, forceReimport, upgradeLegacyLoss, preserveExistingCells, isDownscale);
                 outcomes[i] = outcome;
                 if (outcome.UpdatedEntry is not null && outcome.VisualSource is not null)
                 {
@@ -483,7 +490,7 @@ public static class SidFontCascadeSync
                         var (entry, _) = workingEntries[id];
                         if (!entry.UserLocked)
                         {
-                            var updated = UpgradeLegacyEntryTiers(entry, reevaluator, nowUtc, out int cnt);
+                            var updated = UpgradeLegacyEntryTiers(entry, reevaluator, nowUtc, preserveExistingCells, out int cnt);
                             upgradedEntries[i] = (id, updated, cnt);
                         }
                     });
@@ -496,7 +503,7 @@ public static class SidFontCascadeSync
                         var (entry, _) = workingEntries[id];
                         if (!entry.UserLocked)
                         {
-                            var updated = UpgradeLegacyEntryTiers(entry, reevaluator, nowUtc, out int cnt);
+                            var updated = UpgradeLegacyEntryTiers(entry, reevaluator, nowUtc, preserveExistingCells, out int cnt);
                             upgradedEntries[i] = (id, updated, cnt);
                         }
                     }
@@ -540,6 +547,7 @@ public static class SidFontCascadeSync
         SidFontEntry entry,
         Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?> reevaluator,
         string nowUtc,
+        bool preserveExistingCells,
         out int upgradedCount)
     {
         upgradedCount = 0;
@@ -547,6 +555,11 @@ public static class SidFontCascadeSync
         var updatedCells = new List<SidFontCell>(entry.Cells.Count);
         foreach (var cell in entry.Cells)
         {
+            if (cell.UserLocked || (preserveExistingCells && cell.Tiers.Count > 0))
+            {
+                updatedCells.Add(cell);
+                continue;
+            }
             bool cellChanged = false;
             var updatedTiers = new List<SidFontTier>(cell.Tiers.Count);
             foreach (var tier in cell.Tiers)
@@ -589,6 +602,7 @@ public static class SidFontCascadeSync
         Func<SidFontEntry, SidFontCell, SidFontTier, SidFontCascadeEvalResult?>? reevaluator,
         bool forceReimport,
         bool upgradeLegacyLoss,
+        bool preserveExistingCells,
         bool isDownscale)
     {
         int importedNew = 0;
@@ -597,6 +611,8 @@ public static class SidFontCascadeSync
         int skippedUnchanged = 0;
         int keptBetter = 0;
         int skippedLocked = 0;
+        int skippedLockedCells = 0;
+        int skippedPreservedCells = 0;
         int skippedImplausible = 0;
         int upgradedLegacy = 0;
 
@@ -636,6 +652,7 @@ public static class SidFontCascadeSync
                     newCells.Add(srcCell with
                     {
                         TotalRestarts = 0,
+                        UserLocked = false,
                         Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
                     });
                 }
@@ -721,6 +738,7 @@ public static class SidFontCascadeSync
                     dstCells.Add(cellToAdd with
                     {
                         TotalRestarts = 0,
+                        UserLocked = false,
                         Tiers = SidFontArchive.ParetoPruneTiers(importedTiers),
                     });
                     entryChanged = true;
@@ -730,6 +748,16 @@ public static class SidFontCascadeSync
 
             touchedCellIndices.Add(dstCellIdx);
             var dstCell = dstCells[dstCellIdx];
+            if (dstCell.UserLocked)
+            {
+                skippedLockedCells++;
+                continue;
+            }
+            if (preserveExistingCells && dstCell.Tiers.Count > 0)
+            {
+                skippedPreservedCells++;
+                continue;
+            }
             var tierByKind = new Dictionary<string, SidFontTier>(StringComparer.OrdinalIgnoreCase);
             foreach (var t in dstCell.Tiers)
                 tierByKind[t.Kind] = t;
@@ -839,6 +867,16 @@ public static class SidFontCascadeSync
                 if (touchedCellIndices.Contains(ci))
                     continue;
                 var untouchedCell = dstCells[ci];
+                if (untouchedCell.UserLocked)
+                {
+                    skippedLockedCells++;
+                    continue;
+                }
+                if (preserveExistingCells && untouchedCell.Tiers.Count > 0)
+                {
+                    skippedPreservedCells++;
+                    continue;
+                }
                 bool uChanged = false;
                 var uTiers = new List<SidFontTier>(untouchedCell.Tiers.Count);
                 foreach (var ut in untouchedCell.Tiers)
@@ -891,7 +929,7 @@ public static class SidFontCascadeSync
         return new EntrySyncOutcome(
             dstEntry.Id, updatedEntry, updatedEntry is not null ? targetPair.VisualSource : null,
             IsNewEntry: false,
-            importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, skippedLocked, skippedImplausible, upgradedLegacy);
+            importedNew, updatedInherited, replacedNative, skippedUnchanged, keptBetter, skippedLocked, skippedImplausible, upgradedLegacy, skippedLockedCells, skippedPreservedCells);
     }
 
     private static SidFontCascadeSyncResult FinalizeSyncResult(
@@ -912,6 +950,8 @@ public static class SidFontCascadeSync
         int skippedUnchanged = 0;
         int keptBetter = 0;
         int skippedLocked = 0;
+        int skippedLockedCells = 0;
+        int skippedPreservedCells = 0;
         int skippedImplausible = 0;
         int upgradedLegacy = extraUpgradedLegacy;
 
@@ -923,6 +963,8 @@ public static class SidFontCascadeSync
             skippedUnchanged += o.SkippedUnchanged;
             keptBetter += o.KeptBetter;
             skippedLocked += o.SkippedLocked;
+            skippedLockedCells += o.SkippedLockedCells;
+            skippedPreservedCells += o.SkippedPreservedCells;
             skippedImplausible += o.SkippedImplausible;
             upgradedLegacy += o.UpgradedLegacy;
 
@@ -1014,7 +1056,9 @@ public static class SidFontCascadeSync
                 keptBetter,
                 skippedLocked,
                 skippedImplausible,
-                upgradedLegacy));
+                upgradedLegacy,
+                skippedLockedCells,
+                skippedPreservedCells));
     }
 
     private static SidFontTier? BuildDownscaledBackportTier(

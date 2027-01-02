@@ -1632,5 +1632,13 @@
   "ArpPolicyRoll": "Endast roll",
   "ArpPolicyOff": "Av (Endast poly)",
   "LufsNormalize": "LUFS",
-  "LufsNormalizeTip": "Normalisera uppspelning och WAV-export till -14 LUFS (ITU-R BS.1770-4) med -1,0 dBFS topptak. Lämna av för bitexakt råutdata."
+  "LufsNormalizeTip": "Normalisera uppspelning och WAV-export till -14 LUFS (ITU-R BS.1770-4) med -1,0 dBFS topptak. Lämna av för bitexakt råutdata.",
+  "OpenSid": "Öppna .sid…",
+  "OpenSidTip": "Ladda och spela upp en C64 .sid-fil (PSID/RSID) direkt",
+  "DlgSelectSid": "Välj C64 .sid-fil",
+  "ModeSid": "SID-uppspelning",
+  "SidSubtuneTip": "Byt delspår i den laddade .sid-filen",
+  "ToastSidLoaded": "SID laddad: {0}",
+  "SidLoadError": "Kunde inte ladda .sid-filen (ogiltigt eller ostött PSID/RSID-format).",
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} delspår · {5}"
 }

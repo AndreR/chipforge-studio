@@ -52,7 +52,7 @@ public static class SidFontBuildCommand
         errorExitCode = 0;
         var ap = ArgParser.Parse(args, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "resume", "cross-sid", "same-chip-mv", "mv-only", "compact", "improve", "legato", "reevaluate",
+            "resume", "cross-sid", "same-chip-mv", "mv-only", "missing-1v", "compact", "improve", "legato", "reevaluate",
             "auto-trainer", "detect-ghost-hits", "dynamic-workers", "bucket-drain", "no-crosseval"
         });
 
@@ -208,7 +208,11 @@ public static class SidFontBuildCommand
             ? Math.Clamp(ap.GetInt("max-dynamic-workers", workers), Math.Max(1, workers), 64)
             : Math.Clamp(Environment.ProcessorCount, Math.Max(4, workers), 32);
         int maxRestarts = Math.Max(0, ap.GetInt("max-restarts", 0));
-        bool resume = ap.HasFlag("resume") || improve || reevaluate;
+        bool onlyMissing1v = ap.HasFlag("missing-1v");
+        bool onlyMv = ap.HasFlag("mv-only");
+        if (onlyMissing1v && onlyMv)
+            throw new ArgumentException("Options --missing-1v and --mv-only cannot be combined.");
+        bool resume = ap.HasFlag("resume") || improve || reevaluate || onlyMissing1v;
 
         bool useNeuralSeeds = ParseBoolOption(ap.GetString("use-neural-seeds"), "use-neural-seeds", defaultValue: true);
 
@@ -238,6 +242,7 @@ public static class SidFontBuildCommand
             CrossSid = ap.HasFlag("cross-sid"),
             SameChipMultiVoice = ap.HasFlag("same-chip-mv"),
             OnlyMultiVoiceCandidates = ap.HasFlag("mv-only"),
+            OnlyMissing1v = onlyMissing1v,
             Compact = ap.HasFlag("compact"),
             DetectMelodicGhostHits = ap.HasFlag("detect-ghost-hits"),
             Improve = improve,

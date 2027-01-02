@@ -121,8 +121,13 @@ public sealed partial class PreviewController : ObservableObject
                 or nameof(ProjectSession.Sid3ModelIndex)
                 or nameof(ProjectSession.Multispeed)
                 or nameof(ProjectSession.VideoStandardIndex)
-                or nameof(ProjectSession.ViceStereoModeIndex))
+                or nameof(ProjectSession.ViceStereoModeIndex)
+                or nameof(ProjectSession.LoadedSidFile)
+                or nameof(ProjectSession.ActiveSubtuneIndex))
             {
+                if (e.PropertyName is nameof(ProjectSession.LoadedSidFile) or nameof(ProjectSession.ActiveSubtuneIndex)
+                    && !_session.IsSidFileMode)
+                    return;
                 ResetLoudnessAnalysis();
                 if (_session.NormalizeLufs && IsSidPreview && _session.HasActiveSong)
                     ScheduleLoudnessAnalysis();
@@ -164,7 +169,7 @@ public sealed partial class PreviewController : ObservableObject
                 bool shouldRender = PlayingTrackIndex is null
                     && AuditioningSlot is null && !_auditioningLead
                     && (IsSidPreview
-                        ? (st.IsPlaying || _session.IsStandaloneMode || forcePausedSid)
+                        ? (st.IsPlaying || _session.IsStandaloneMode || _session.IsSidFileMode || forcePausedSid)
                         : (_channelMuteDirty && st.IsPlaying));
                 if (shouldRender)
                 {
@@ -200,7 +205,7 @@ public sealed partial class PreviewController : ObservableObject
         }
         if (IsSidPreview && PlayingTrackIndex is null
             && AuditioningSlot is null && !_auditioningLead
-            && (isPlaying || _session.IsStandaloneMode))
+            && (isPlaying || _session.IsStandaloneMode || _session.IsSidFileMode))
         {
             _reRenderTimer.Stop();
             _reRenderTimer.Start();
@@ -234,7 +239,7 @@ public sealed partial class PreviewController : ObservableObject
             _previewDirty = true;
             if (IsSidPreview && PlayingTrackIndex is null
                 && AuditioningSlot is null && !_auditioningLead
-                && (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode))
+                && (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode || _session.IsSidFileMode))
             {
                 _reRenderTimer.Stop();
                 _reRenderTimer.Start();
@@ -360,10 +365,12 @@ public sealed partial class PreviewController : ObservableObject
             return;
         }
 
-        string? sngPath = _session.StandaloneSong?.ImportedSngPath;
-        if ((string.IsNullOrWhiteSpace(sngPath) || !File.Exists(sngPath)) && !_session.HasUnsavedChanges)
+        string? sidPath = _session.LoadedSidFile?.Path;
+        bool isSidFile = !string.IsNullOrWhiteSpace(sidPath) && File.Exists(sidPath);
+        string? sngPath = isSidFile ? null : _session.StandaloneSong?.ImportedSngPath;
+        if (!isSidFile && (string.IsNullOrWhiteSpace(sngPath) || !File.Exists(sngPath)) && !_session.HasUnsavedChanges)
             sngPath = _session.OutputPath;
-        if (string.IsNullOrWhiteSpace(sngPath) || !sngPath.EndsWith(".sng", StringComparison.OrdinalIgnoreCase) || !File.Exists(sngPath))
+        if (!isSidFile && (string.IsNullOrWhiteSpace(sngPath) || !sngPath.EndsWith(".sng", StringComparison.OrdinalIgnoreCase) || !File.Exists(sngPath)))
         {
             _hasLufsReport = false;
             LufsGainDb = 0.0;
@@ -380,18 +387,31 @@ public sealed partial class PreviewController : ObservableObject
             (_session.Sid2ModelIndex == 1 ? 2 : 0) |
             (_session.Sid3ModelIndex == 1 ? 4 : 0));
         int ms = _session.Multispeed;
-        bool? ntsc = _session.VideoStandardIndex == 1 ? true : null;
+        bool? ntsc = isSidFile ? (_session.VideoStandardIndex == 1) : (_session.VideoStandardIndex == 1 ? true : null);
         byte stereo = (byte)Math.Clamp(_session.ViceStereoModeIndex, 0, 2);
+        var sidSnap = _session.LoadedSidFile;
 
         _lufsTask = Task.Run<LoudnessReport?>(async () =>
         {
             try
             {
-                byte[] bytes = await File.ReadAllBytesAsync(sngPath, token);
-                var rep = await LoudnessNormalizer.AnalyzeSngAsync(
-                    bytes, subtune: 0, chipIs6581Mask: chipMask,
-                    multispeedOverride: ms > 0 ? ms : null, ntscOverride: ntsc,
-                    stereoMode: stereo, ct: token);
+                LoudnessReport? rep;
+                if (isSidFile && sidSnap is not null)
+                {
+                    byte[] bytes = await File.ReadAllBytesAsync(sidPath!, token);
+                    rep = await LoudnessNormalizer.AnalyzeSidAsync(
+                        bytes, subtune: sidSnap.ActiveSubtune, chipIs6581Mask: chipMask,
+                        ntscOverride: ntsc, stereoMode: stereo,
+                        durationSec: sidSnap.DurationSec, ct: token);
+                }
+                else
+                {
+                    byte[] bytes = await File.ReadAllBytesAsync(sngPath!, token);
+                    rep = await LoudnessNormalizer.AnalyzeSngAsync(
+                        bytes, subtune: 0, chipIs6581Mask: chipMask,
+                        multispeedOverride: ms > 0 ? ms : null, ntscOverride: ntsc,
+                        stereoMode: stereo, ct: token);
+                }
                 if (token.IsCancellationRequested || gen != Volatile.Read(ref _lufsGen)) return null;
                 Dispatcher.UIThread.Post(() =>
                 {
@@ -980,7 +1000,7 @@ public sealed partial class PreviewController : ObservableObject
 
     private async Task<bool> RenderAndLoadCoreAsync(double seekSec, bool autoPlay)
     {
-        if (_session.IsStandaloneMode && !IsSidPreview)
+        if ((_session.IsStandaloneMode || _session.IsSidFileMode) && !IsSidPreview)
             IsSidPreview = true;
 
         IsRendering = true;
@@ -1004,7 +1024,7 @@ public sealed partial class PreviewController : ObservableObject
             var muted = Channels.Where(c => !c.IsEnabled).Select(c => c.Index).ToHashSet();
             var trackIdx = _session.TrackSummaries.Select(t => t.TrackIndex).ToList();
 
-            if (sidMode && !_session.IsStandaloneMode)
+            if (sidMode && !_session.IsStandaloneMode && !_session.IsSidFileMode)
             {
                 if (!await ValidateSidPreviewAsync(opts))
                     return false;
@@ -1039,21 +1059,26 @@ public sealed partial class PreviewController : ObservableObject
             _auditioningLead = false;
             if (totalFrames > 0)
             {
+                bool staleRender = _renderEpoch != renderEpochAtStart;
                 if (sidMode)
                 {
                     PreviewAudioService.SetLiveVoiceMuteMask(GetSidVoiceMuteMask());
-                    ScheduleLoudnessAnalysis();
+                    if (!staleRender)
+                        ScheduleLoudnessAnalysis();
                 }
                 else
                 {
                     ApplyLiveLufsGain();
                 }
-                ulong seekFrame = (ulong)Math.Clamp(seekSec * PreviewAudioService.DefaultSampleRate, 0, totalFrames);
-                PreviewAudioService.Seek(seekFrame);
-                if (_loopEndFrame > _loopStartFrame)
-                    PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
-                if (autoPlay && _transportEpoch == transportEpochAtStart && PreviewAudioService.Play())
-                    IsPlaying = true;
+                if (!staleRender)
+                {
+                    ulong seekFrame = (ulong)Math.Clamp(seekSec * PreviewAudioService.DefaultSampleRate, 0, totalFrames);
+                    PreviewAudioService.Seek(seekFrame);
+                    if (_loopEndFrame > _loopStartFrame)
+                        PreviewAudioService.SetLoop(_loopStartFrame, _loopEndFrame);
+                    if (autoPlay && _transportEpoch == transportEpochAtStart && PreviewAudioService.Play())
+                        IsPlaying = true;
+                }
             }
             if (_renderEpoch != renderEpochAtStart)
             {
@@ -1061,7 +1086,7 @@ public sealed partial class PreviewController : ObservableObject
                 if (sidMode && PlayingTrackIndex is null
                     && AuditioningSlot is null && !_auditioningLead)
                 {
-                    if (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode)
+                    if (PreviewAudioService.GetStatus().IsPlaying || _session.IsStandaloneMode || _session.IsSidFileMode)
                     {
                         _reRenderTimer.Stop();
                         _reRenderTimer.Start();
@@ -1316,7 +1341,9 @@ public sealed partial class PreviewController : ObservableObject
 
     public string SuggestedExportName(string ext)
     {
-        string baseName = _session.HasMidi ? Path.GetFileNameWithoutExtension(_session.InputPath) : "preview";
+        string baseName = _session.LoadedSidFile is { } sid
+            ? Path.GetFileNameWithoutExtension(sid.Path)
+            : (_session.HasMidi ? Path.GetFileNameWithoutExtension(_session.InputPath) : "preview");
         return ext == "mp4" ? $"{baseName}_sid.mp4" : $"{baseName}{(IsSidPreview ? "_sid" : "_midi")}.{ext}";
     }
 

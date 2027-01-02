@@ -109,6 +109,9 @@
               <MenuItem Header="{l:T TrackerOpenSng}" Click="OnOpenSngClick">
                 <MenuItem.Icon><PathIcon Data="{StaticResource IconTracker}" /></MenuItem.Icon>
               </MenuItem>
+              <MenuItem Header="{l:T OpenSid}" Click="OnOpenSidClick" ToolTip.Tip="{l:T OpenSidTip}">
+                <MenuItem.Icon><PathIcon Data="{StaticResource IconChip}" /></MenuItem.Icon>
+              </MenuItem>
               <Separator />
               <MenuItem Name="RecentFilesMenu" Header="{l:T RecentFilesMenu}" />
               <MenuItem Name="ExamplesMenu" Header="{l:T ExamplesMenu}" />
@@ -144,9 +147,9 @@
                   <TextBlock Classes="label" Text="{l:T NumSids}" />
                   <Border Grid.Column="1" Classes="segGroup" HorizontalAlignment="Stretch">
                     <UniformGrid Columns="3">
-                      <RadioButton Classes="seg" GroupName="hdrNumSids" Content="1" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
-                      <RadioButton Classes="seg" GroupName="hdrNumSids" Content="2" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
-                      <RadioButton Classes="seg" GroupName="hdrNumSids" Content="3" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
+                      <RadioButton Classes="seg" GroupName="hdrNumSids" Content="1" IsEnabled="{Binding !Session.IsSidFileMode}" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=0}" />
+                      <RadioButton Classes="seg" GroupName="hdrNumSids" Content="2" IsEnabled="{Binding !Session.IsSidFileMode}" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=1}" />
+                      <RadioButton Classes="seg" GroupName="hdrNumSids" Content="3" IsEnabled="{Binding !Session.IsSidFileMode}" IsChecked="{Binding Session.NumSidsIndex, Converter={x:Static l:Conv.IndexEq}, ConverterParameter=2}" />
                     </UniformGrid>
                   </Border>
                 </Grid>

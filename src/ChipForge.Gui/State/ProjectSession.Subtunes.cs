@@ -13,6 +13,18 @@ public sealed partial class ProjectSession
 
     public void SwitchSubtune(int targetIndex)
     {
+        if (LoadedSidFile is { } sid && File.Exists(sid.Path))
+        {
+            int sidClamped = Math.Clamp(targetIndex, 0, Math.Max(0, sid.SubtuneCount - 1));
+            if (sidClamped == ActiveSubtuneIndex && sidClamped == sid.ActiveSubtune) return;
+            bool ntscOverride = VideoStandardIndex == 1;
+            byte[] bytes = File.ReadAllBytes(sid.Path);
+            var updated = NativeDsp.InspectSidFile(sid.Path, bytes, subtune: sidClamped, ntscOverride: ntscOverride);
+            if (updated is not null)
+                ApplySidSubtuneSpec(updated, sidClamped);
+            return;
+        }
+
         if (Subtunes.Count == 0) Subtunes.Add(new SubtuneEntry { Name = "00 Main" });
         int clamped = Math.Clamp(targetIndex, 0, Subtunes.Count - 1);
         if (clamped == ActiveSubtuneIndex) return;
@@ -21,6 +33,16 @@ public sealed partial class ProjectSession
         SaveCurrentToActiveSubtune();
         ActiveSubtuneIndex = clamped;
         LoadActiveSubtuneFromEntry();
+    }
+
+    public void ApplySidSubtuneSpec(SidFileSpec updated, int subtuneIndex)
+    {
+        ArgumentNullException.ThrowIfNull(updated);
+        ActiveSubtuneIndex = Math.Clamp(subtuneIndex, 0, Math.Max(0, updated.SubtuneCount - 1));
+        LoadedSidFile = updated;
+        MidiInfo = FormatSidFileInfo(updated);
+        OnPropertyChanged(nameof(ActiveSubtuneIndex));
+        OptionsChanged?.Invoke();
     }
 
     public int AddNewSubtune(string? name = null)

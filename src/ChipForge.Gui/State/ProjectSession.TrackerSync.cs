@@ -347,6 +347,72 @@ public sealed partial class ProjectSession
         return arr.Patterns.Count > 0 ? 0 : 0;
     }
 
+    public void LoadSidFile(string sidPath)
+    {
+        if (string.IsNullOrWhiteSpace(sidPath) || !File.Exists(sidPath))
+            throw new FileNotFoundException(Loc.Instance["SidLoadError"], sidPath);
+        byte[] bytes = File.ReadAllBytes(sidPath);
+        var spec = NativeDsp.InspectSidFile(sidPath, bytes)
+            ?? throw new InvalidDataException(Loc.Instance["SidLoadError"]);
+        ApplyLoadedSidSpec(spec);
+    }
+
+    public void ApplyLoadedSidSpec(SidFileSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        UndoHistory.Clear();
+        TrackerBaselineArrangement = null;
+        ActiveProjectPath = null;
+        _activeProjectCreatedUtc = null;
+        MissingProjectSourcePath = null;
+        SourceAudioPath = null;
+        ActiveAudioRefMap = null;
+        ActiveAudioRefMapPath = null;
+        _inputUpdateSeq++;
+        SetInputPathSilent("");
+        OutputPath = "";
+        IsBatch = false;
+        StandaloneSong = null;
+        MutableArrangement = null;
+        _arrangementEdited = false;
+        MidiStats = null;
+        TrackSummaries = [];
+        TrackOverrides = [];
+        StrophePlan = [];
+        TrackerOverrides = [];
+        Array.Clear(ChannelPatternLens);
+        TrackerBookmarks = [];
+        ChordTrack = [];
+        _subtuneMutableArrangements.Clear();
+
+        using (SuppressSidReductionPrompt())
+            NumSidsIndex = Math.Clamp(spec.NumSids - 1, 0, 2);
+        Sid1ModelIndex = spec.SidModels[0] == 1 ? 1 : 0;
+        Sid2ModelIndex = spec.NumSids >= 2 && spec.SidModels[1] == 1 ? 1 : 0;
+        Sid3ModelIndex = spec.NumSids >= 3 && spec.SidModels[2] == 1 ? 1 : 0;
+        VideoStandardIndex = spec.Clock == 2 ? 1 : 0;
+
+        SongTitle = string.IsNullOrWhiteSpace(spec.Title) ? Path.GetFileNameWithoutExtension(spec.Path) : spec.Title;
+        Author = spec.Author;
+        Copyright = spec.Released;
+        Subtunes = [];
+        for (int si = 0; si < Math.Max(1, spec.SubtuneCount); si++)
+            Subtunes.Add(new SubtuneEntry { Name = $"{si + 1:D2} / {spec.SubtuneCount:D2}" });
+        ActiveSubtuneIndex = Math.Clamp(spec.ActiveSubtune, 0, Math.Max(0, Subtunes.Count - 1));
+        LoadedSidFile = spec;
+        MidiInfo = FormatSidFileInfo(spec);
+        BypassTrackerEdits = false;
+        PreviewAudioService.ClearSidInstruments();
+        PreviewAudioService.ClearMixOptimizationOverlay();
+
+        OnPropertyChanged(nameof(ActiveSubtuneIndex));
+        OnPropertyChanged(nameof(IsStandaloneMode));
+        MidiLoaded?.Invoke();
+        TracksChanged?.Invoke();
+        StrophePlanReplaced?.Invoke();
+        OptionsChanged?.Invoke();
+    }
+
     public void LoadSngFile(string sngPath)
     {
         var parsed = SngReader.ReadFile(sngPath);
@@ -359,6 +425,7 @@ public sealed partial class ProjectSession
         OutputPath = "";
         IsBatch = false;
         StandaloneSong = null;
+        LoadedSidFile = null;
         MutableArrangement = null;
         Subtunes = [];
         _subtuneMutableArrangements.Clear();
@@ -443,7 +510,10 @@ public sealed partial class ProjectSession
     {
         bool hasMidi = !IsBatch && !string.IsNullOrWhiteSpace(path) && File.Exists(path);
         if (hasMidi)
+        {
             StandaloneSong = null;
+            LoadedSidFile = null;
+        }
         MutableArrangement = null;
         _arrangementEdited = false;
 

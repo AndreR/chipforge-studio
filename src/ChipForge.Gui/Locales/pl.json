@@ -1632,5 +1632,13 @@
   "ArpPolicyRoll": "Tylko roll",
   "ArpPolicyOff": "Wył. (Tylko poli)",
   "LufsNormalize": "LUFS",
-  "LufsNormalizeTip": "Normalizuj odtwarzanie i eksport WAV do -14 LUFS (ITU-R BS.1770-4) z limitem szczytowym -1,0 dBFS. Wyłącz dla surowego wyjścia bit-exact."
+  "LufsNormalizeTip": "Normalizuj odtwarzanie i eksport WAV do -14 LUFS (ITU-R BS.1770-4) z limitem szczytowym -1,0 dBFS. Wyłącz dla surowego wyjścia bit-exact.",
+  "OpenSid": "Otwórz .sid…",
+  "OpenSidTip": "Wczytaj i odtwarzaj plik C64 .sid (PSID/RSID) bezpośrednio",
+  "DlgSelectSid": "Wybierz plik C64 .sid",
+  "ModeSid": "Odtwarzanie SID",
+  "SidSubtuneTip": "Przełącz podutwór wczytanego pliku .sid",
+  "ToastSidLoaded": "Wczytano SID: {0}",
+  "SidLoadError": "Nie udało się wczytać pliku .sid (nieprawidłowy lub nieobsługiwany format PSID/RSID).",
+  "SidInfoFmt": "{0} v{1} · {2}× SID · {3} · {4} podutwór/y · {5}"
 }

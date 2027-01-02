@@ -20,6 +20,7 @@ public static class SidFontSyncCliRunner
         bool force = false;
         bool noEval = false;
         bool upgradeLegacyLoss = false;
+        bool preserveExistingCells = false;
         uint rate = 48_000;
         int workers = Math.Max(1, Environment.ProcessorCount);
 
@@ -102,6 +103,9 @@ public static class SidFontSyncCliRunner
                     break;
                 case "upgrade-legacy-loss":
                     upgradeLegacyLoss = inlineVal is null || !string.Equals(inlineVal, "false", StringComparison.OrdinalIgnoreCase);
+                    break;
+                case "preserve-existing-cells":
+                    preserveExistingCells = inlineVal is null || !string.Equals(inlineVal, "false", StringComparison.OrdinalIgnoreCase);
                     break;
                 default:
                     Console.Error.WriteLine($"Unknown or incomplete option: {a}");
@@ -193,7 +197,7 @@ public static class SidFontSyncCliRunner
 
         Console.WriteLine(
             $"Syncing '{resolvedSourceProfile}' ({sourceMs}x) -> '{resolvedTargetProfile}' ({targetMs}x) " +
-            $"[mode={(isDownscale ? "higher->lower" : "lower->higher")}, force={force}, eval={(reevaluator is not null)}, upgradeLegacy={upgradeLegacyLoss}, workers={workers}]...");
+            $"[mode={(isDownscale ? "higher->lower" : "lower->higher")}, force={force}, eval={(reevaluator is not null)}, upgradeLegacy={upgradeLegacyLoss}, preserveExisting={preserveExistingCells}, workers={workers}]...");
 
         Action<int, int, string> onProgress = (done, total, entryName) =>
         {
@@ -210,7 +214,8 @@ public static class SidFontSyncCliRunner
                 forceReimport: force,
                 onProgress: onProgress,
                 maxDegreeOfParallelism: workers,
-                upgradeLegacyLoss: upgradeLegacyLoss)
+                upgradeLegacyLoss: upgradeLegacyLoss,
+                preserveExistingCells: preserveExistingCells)
             : SidFontCascadeSync.SyncFromLowerMultispeed(
                 sourceFont,
                 targetFont,
@@ -218,7 +223,8 @@ public static class SidFontSyncCliRunner
                 forceReimport: force,
                 onProgress: onProgress,
                 maxDegreeOfParallelism: workers,
-                upgradeLegacyLoss: upgradeLegacyLoss);
+                upgradeLegacyLoss: upgradeLegacyLoss,
+                preserveExistingCells: preserveExistingCells);
         sw.Stop();
 
         SidFontArchive.Save(outPath, result.File);
@@ -233,6 +239,8 @@ public static class SidFontSyncCliRunner
         Console.WriteLine($"  Skipped implausible: {s.SkippedImplausibleTiers}");
         Console.WriteLine($"  Kept better target : {s.KeptBetterExistingTiers}");
         Console.WriteLine($"  Skipped locked     : {s.SkippedLockedEntries}");
+        Console.WriteLine($"  Skipped locked cell: {s.SkippedLockedCells}");
+        Console.WriteLine($"  Skipped preserved  : {s.SkippedPreservedCells}");
         return 0;
     }
 }

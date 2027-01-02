@@ -284,10 +284,10 @@ public sealed partial class SidFontBuilderService
         drum3Res.Loss3sid = float.PositiveInfinity;
 
         string dMultiKey = $"{item.EntryId}|{item.CellKey}";
-        List<NativeDsp.NativeDiscoverMultiHit>? dMultiSeeds = (ctx.Options.CrossSid && ctx.BucketStore is { } drumMultiStorePre)
+        List<NativeDsp.NativeDiscoverMultiHit>? dMultiSeeds = (ctx.Options.CrossSid && !ctx.Options.OnlyMissing1v && ctx.BucketStore is { } drumMultiStorePre)
             ? drumMultiStorePre.GetTopMultiSeeds(dMultiKey, max2v: 4, max3v: 2)
             : null;
-        byte enableDrumCross2v3v = ctx.Options.CrossSid ? (byte)1 : (byte)0;
+        byte enableDrumCross2v3v = (ctx.Options.CrossSid && !ctx.Options.OnlyMissing1v) ? (byte)1 : (byte)0;
 
         int executedPasses = 1;
         unsafe
@@ -326,7 +326,7 @@ public sealed partial class SidFontBuilderService
                         drumIters,
                         passSeed ^ (ulong)di,
                         enableDrumCross2v3v,
-                        ctx.Options.SameChipMultiVoice ? (byte)1 : (byte)0,
+                        (ctx.Options.SameChipMultiVoice && !ctx.Options.OnlyMissing1v) ? (byte)1 : (byte)0,
                         enableDrumCross2v3v,
                         &seedCopy,
                         &candDryG,
@@ -409,7 +409,7 @@ public sealed partial class SidFontBuilderService
             }
         }
 
-        if (ctx.Options.CrossSid && drum2Res.Has2sid != 0 && float.IsFinite(drum2Res.Loss2sid) && drum2Res.Loss2sid > 0f)
+        if (!ctx.Options.OnlyMissing1v && ctx.Options.CrossSid && drum2Res.Has2sid != 0 && float.IsFinite(drum2Res.Loss2sid) && drum2Res.Loss2sid > 0f)
         {
             var l2v0 = SidFontLayer.FromNative(in drum2Res.G1, in drum2Res.F1, ctx.ModelNorm, detuneCents: 0f, layerVol: 15);
             byte vol2 = Math.Clamp(drum2Res.Vol2, (byte)1, (byte)15);
@@ -426,7 +426,7 @@ public sealed partial class SidFontBuilderService
             };
         }
 
-        if (ctx.Options.SameChipMultiVoice && sc2Res.Has2sid != 0 && float.IsFinite(sc2Res.Loss2sid) && sc2Res.Loss2sid > 0f)
+        if (!ctx.Options.OnlyMissing1v && ctx.Options.SameChipMultiVoice && sc2Res.Has2sid != 0 && float.IsFinite(sc2Res.Loss2sid) && sc2Res.Loss2sid > 0f)
         {
             var sc0 = SidFontLayer.FromNative(in sc2Res.G1, in sc2Res.F1, ctx.ModelNorm, detuneCents: 0f, layerVol: 15);
             byte scVol2 = Math.Clamp(sc2Res.Vol2, (byte)1, (byte)15);
@@ -443,10 +443,10 @@ public sealed partial class SidFontBuilderService
             };
         }
 
-        if (ctx.Options.SameChipMultiVoice && sc3Res.Has3sid != 0 && float.IsFinite(sc3Res.Loss3sid) && sc3Res.Loss3sid > 0f)
+        if (!ctx.Options.OnlyMissing1v && ctx.Options.SameChipMultiVoice && sc3Res.Has3sid != 0 && float.IsFinite(sc3Res.Loss3sid) && sc3Res.Loss3sid > 0f)
             bestSameChip3vTier = BuildSameChip3vDrumTier(in sc3Res, ctx.ModelNorm);
 
-        if (ctx.Options.CrossSid && drum3Res.Has3sid != 0 && float.IsFinite(drum3Res.Loss3sid) && drum3Res.Loss3sid > 0f)
+        if (!ctx.Options.OnlyMissing1v && ctx.Options.CrossSid && drum3Res.Has3sid != 0 && float.IsFinite(drum3Res.Loss3sid) && drum3Res.Loss3sid > 0f)
         {
             byte v1 = Math.Clamp(drum3Res.Vol1, (byte)1, (byte)15);
             byte v2 = Math.Clamp(drum3Res.Vol2, (byte)1, (byte)15);
@@ -497,7 +497,7 @@ public sealed partial class SidFontBuilderService
         if (bestSameChip3vTier is not null) drumCandidates.Add(WithTierMaxGateSec(bestSameChip3vTier, drumGateSec));
         if (bestCross2vTier is not null) drumCandidates.Add(WithTierMaxGateSec(bestCross2vTier, drumGateSec));
         if (bestCross3vTier is not null) drumCandidates.Add(WithTierMaxGateSec(bestCross3vTier, drumGateSec));
-        if ((ctx.Improve || ctx.Options.BucketDrainOnly) && item.ExistingCell is not null)
+        if ((ctx.Improve || ctx.Options.BucketDrainOnly || ctx.Options.OnlyMissing1v) && item.ExistingCell is not null)
             drumCandidates.AddRange(item.ExistingCell.Tiers);
 
         return (drumCandidates, executedPasses);
@@ -552,7 +552,7 @@ public sealed partial class SidFontBuilderService
         ref SidFontTier? bestCross2vTier,
         ref SidFontTier? bestCross3vTier)
     {
-        if (!ctx.Options.CrossSid || ctx.BucketStore is not { } drumMultiStore || dMultiSeeds is not { Count: > 0 })
+        if (ctx.Options.OnlyMissing1v || !ctx.Options.CrossSid || ctx.BucketStore is not { } drumMultiStore || dMultiSeeds is not { Count: > 0 })
             return;
 
         var dSample = new NativeNoteSample { MidiPitch = item.Note, GateSec = drumGateSec, VelocityDyn = 1.0f };
