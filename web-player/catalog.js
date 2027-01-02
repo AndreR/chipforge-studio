@@ -303,6 +303,9 @@ export function createLibraryController(deps) {
     btnPlSaveQ: document.getElementById("lib-btn-pl-saveq"),
     btnPlNew: document.getElementById("lib-btn-pl-new"),
     btnPlRename: document.getElementById("lib-btn-pl-rename"),
+    btnPlExport: document.getElementById("lib-btn-pl-export"),
+    btnPlImport: document.getElementById("lib-btn-pl-import"),
+    plImportInput: document.getElementById("lib-pl-import-input"),
     btnPlDelete: document.getElementById("lib-btn-pl-delete"),
     search: document.getElementById("lib-search"),
     searchClear: document.getElementById("lib-search-clear"),
@@ -370,6 +373,7 @@ export function createLibraryController(deps) {
     localFileMapLower: new Map(), // lower(relPath) -> { relPath, file }
     localRelPathLower: new Map(), // lower(relPath) -> relPath (for Songlengths fast-path)
     localFastPath: false,
+    localMd5Map: null,
     // Online HVSC state
     hvscEntries: [],
     hvscMeta: null, // { fetchedAt, etag, lastModified, entryCount, source, version }
@@ -536,6 +540,136 @@ export function createLibraryController(deps) {
     await savePlaylistRecord(pl);
     updateHeaderBars();
     applyFilters();
+  }
+
+  async function movePlaylistItem(entryId, delta) {
+    const pl = getActivePlaylist();
+    if (!pl || state.query.trim()) return;
+    const idx = pl.items.findIndex((x) => x.id === entryId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= pl.items.length) return;
+    const [moved] = pl.items.splice(idx, 1);
+    pl.items.splice(target, 0, moved);
+    await savePlaylistRecord(pl);
+    updateHeaderBars();
+    applyFilters();
+  }
+
+  function exportPlaylistsJson() {
+    const payload = {
+      format: "chipforge-playlists",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      playlists: state.playlists.map((pl) => ({
+        id: pl.id,
+        name: pl.name,
+        isDefault: Boolean(pl.isDefault),
+        items: pl.items.map((it) => snapshotEntryForPlaylist(it))
+      }))
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "chipforge-playlists.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onStatus?.("ok", `Exported ${state.playlists.length} playlist(s)`);
+  }
+
+  function sanitizeImportedItem(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const source = raw.source;
+    if (source !== "builtin" && source !== "local" && source !== "hvsc") return null;
+    let relPath = typeof raw.relPath === "string" ? raw.relPath.trim().slice(0, 512) : "";
+    const displayName = typeof raw.displayName === "string" ? raw.displayName.trim().slice(0, 200) : "";
+    if (!relPath || !displayName) return null;
+    if (source === "hvsc" && typeof normalizeHvscPath === "function") {
+      const norm = normalizeHvscPath(relPath);
+      if (!norm) return null;
+      relPath = norm.relPath;
+    }
+    const safeId = `${source}:${relPath}`;
+    const durationsSec = Array.isArray(raw.durationsSec)
+      ? raw.durationsSec.filter((x) => typeof x === "number" && Number.isFinite(x) && x >= 0).slice(0, 256)
+      : null;
+    return snapshotEntryForPlaylist({
+      id: safeId,
+      source,
+      demoId: source === "builtin" && typeof raw.demoId === "string" ? raw.demoId.slice(0, 64) : null,
+      relPath,
+      dir: typeof raw.dir === "string" ? raw.dir.slice(0, 512) : "",
+      fileName: typeof raw.fileName === "string" ? raw.fileName.slice(0, 256) : displayName,
+      displayName,
+      composer: typeof raw.composer === "string" ? raw.composer.slice(0, 128) : "",
+      category: typeof raw.category === "string" ? raw.category.slice(0, 32) : "OTHER",
+      ext: typeof raw.ext === "string" ? raw.ext.toLowerCase().slice(0, 8) : "sid",
+      md5: typeof raw.md5 === "string" && /^[0-9a-f]{32}$/i.test(raw.md5) ? raw.md5.toLowerCase() : "",
+      totalSec: typeof raw.totalSec === "number" && Number.isFinite(raw.totalSec) && raw.totalSec >= 0 ? raw.totalSec : 0,
+      subtuneCount: typeof raw.subtuneCount === "number" && Number.isInteger(raw.subtuneCount) && raw.subtuneCount >= 0 ? raw.subtuneCount : 0,
+      durationsSec,
+      isMultiSid: Boolean(raw.isMultiSid),
+      isHvscCompatible: Boolean(raw.isHvscCompatible)
+    });
+  }
+
+  async function importPlaylistsJson(file) {
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      onError?.("Playlist JSON file is too large (max 2 MB).");
+      return;
+    }
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (!parsed || parsed.format !== "chipforge-playlists" || !Array.isArray(parsed.playlists)) {
+        throw new Error("Invalid ChipForge playlist backup file.");
+      }
+      const incoming = parsed.playlists.slice(0, 100);
+      let importedCount = 0;
+      let favAdded = 0;
+      const fav = state.playlists.find((p) => p.id === PLAYLIST_FAVORITES_ID);
+      for (const rawPl of incoming) {
+        if (!rawPl || typeof rawPl !== "object" || !Array.isArray(rawPl.items)) continue;
+        const cleanItems = [];
+        const seenIds = new Set();
+        for (const rawIt of rawPl.items.slice(0, 2000)) {
+          const item = sanitizeImportedItem(rawIt);
+          if (!item || seenIds.has(item.id)) continue;
+          seenIds.add(item.id);
+          cleanItems.push(item);
+        }
+        if (rawPl.id === PLAYLIST_FAVORITES_ID || rawPl.isDefault) {
+          if (!fav) continue;
+          const existing = new Set(fav.items.map((x) => x.id));
+          for (const it of cleanItems) {
+            if (!existing.has(it.id)) {
+              fav.items.push(it);
+              existing.add(it.id);
+              favAdded++;
+            }
+          }
+          await savePlaylistRecord(fav);
+          continue;
+        }
+        const name = typeof rawPl.name === "string" ? rawPl.name.trim().slice(0, 64) : "";
+        if (!name) continue;
+        const now = Date.now();
+        const id = `pl_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}_${importedCount}`;
+        const pl = { id, name, isDefault: false, items: cleanItems, createdAt: now, updatedAt: now };
+        state.playlists.push(pl);
+        await savePlaylistRecord(pl);
+        importedCount++;
+      }
+      rebuildFavSet();
+      updateBadges();
+      updateHeaderBars();
+      applyFilters();
+      onStatus?.("ok", `Imported ${importedCount} playlist(s)${favAdded ? ` (+${favAdded} Favorites)` : ""}`);
+    } catch (e) {
+      onError?.(`Could not import playlists: ${e?.message || e}`);
+    }
   }
 
   async function deleteActivePlaylist() {
@@ -1033,6 +1167,36 @@ export function createLibraryController(deps) {
     const actions = buildEl("div", "lib-row-actions");
     const isFav = state.favIdSet.has(entry.id);
     if (state.activeTab === "playlists") {
+      const pl = getActivePlaylist();
+      const canReorder = Boolean(pl && !state.query.trim() && pl.items.length > 1);
+      if (canReorder) {
+        const plIdx = pl.items.findIndex((x) => x.id === entry.id);
+        if (plIdx >= 0) {
+          const upBtn = buildEl("button", "lib-icon-btn");
+          upBtn.type = "button";
+          upBtn.title = "Move up";
+          upBtn.setAttribute("aria-label", `Move ${entry.displayName} up`);
+          upBtn.disabled = plIdx === 0;
+          upBtn.appendChild(buildSvgIcon("i-up"));
+          upBtn.onclick = (e) => {
+            e.stopPropagation();
+            movePlaylistItem(entry.id, -1);
+          };
+          actions.appendChild(upBtn);
+
+          const dnBtn = buildEl("button", "lib-icon-btn");
+          dnBtn.type = "button";
+          dnBtn.title = "Move down";
+          dnBtn.setAttribute("aria-label", `Move ${entry.displayName} down`);
+          dnBtn.disabled = plIdx === pl.items.length - 1;
+          dnBtn.appendChild(buildSvgIcon("i-down"));
+          dnBtn.onclick = (e) => {
+            e.stopPropagation();
+            movePlaylistItem(entry.id, 1);
+          };
+          actions.appendChild(dnBtn);
+        }
+      }
       const rmBtn = buildEl("button", "lib-icon-btn");
       rmBtn.type = "button";
       rmBtn.title = "Remove from playlist";
@@ -1398,6 +1562,7 @@ export function createLibraryController(deps) {
     state.localFileMap.clear();
     state.localFileMapLower.clear();
     state.localFastPath = false;
+    state.localMd5Map = null;
 
     try {
       // Resolve C64Music subfolder upfront so both fast-path and generic walk use the same root handle.
@@ -1428,6 +1593,7 @@ export function createLibraryController(deps) {
             state.localDirName = effectiveHandle.name;
             state.localNeedsReconnect = false;
             state.localFastPath = true;
+            state.localMd5Map = parsed.md5Map;
             indexLocalRelPaths();
             await idbPut(state.db, STORE_HANDLES, HANDLE_KEY_LOCAL_DIR, effectiveHandle);
             onSonglengthsParsed?.(parsed.md5Map);
@@ -1467,6 +1633,7 @@ export function createLibraryController(deps) {
                   if (mf.size <= maxMd5Bytes) {
                     const text = await mf.text();
                     const parsed = parseHvscCatalogFromMd5(text, "local");
+                    state.localMd5Map = parsed.md5Map;
                     onSonglengthsParsed?.(parsed.md5Map);
                   }
                 } catch { /* ignore */ }
@@ -1543,6 +1710,7 @@ export function createLibraryController(deps) {
     state.localFileMapLower.clear();
     state.localRelPathLower.clear();
     state.localFastPath = false;
+    state.localMd5Map = null;
     state.dirPrefix = "";
     await idbDeleteMany(state.db, STORE_HANDLES, [HANDLE_KEY_LOCAL_DIR]);
     updateBadges();
@@ -1560,6 +1728,7 @@ export function createLibraryController(deps) {
     state.localFileMap.clear();
     state.localFileMapLower.clear();
     state.localFastPath = false;
+    state.localMd5Map = null;
 
     try {
       const firstRel = files[0].webkitRelativePath || files[0].name;
@@ -1593,6 +1762,7 @@ export function createLibraryController(deps) {
       if (md5File && md5File.size <= maxMd5Bytes) {
         const text = await md5File.text();
         const parsed = parseHvscCatalogFromMd5(text, "local");
+        state.localMd5Map = parsed.md5Map;
         onSonglengthsParsed?.(parsed.md5Map);
         // Enrich matching local entries with durations & MD5
         const metaByLower = new Map();
@@ -1693,6 +1863,9 @@ export function createLibraryController(deps) {
     await idbDeleteMany(state.db, STORE_ENTRIES, [HVSC_ONLINE_MD5_KEY]);
     await idbDeleteMany(state.db, STORE_META, [META_HVSC_KEY]);
     if (typeof onHvscIndexCleared === "function") await onHvscIndexCleared();
+    if (state.localMd5Map && state.localMd5Map.size > 0) {
+      onSonglengthsParsed?.(state.localMd5Map);
+    }
     updateBadges();
     updateHeaderBars();
     applyFilters();
@@ -1919,6 +2092,13 @@ export function createLibraryController(deps) {
   dom.btnPlSaveQ?.addEventListener("click", () => saveQueueAsPlaylist());
   dom.btnPlNew?.addEventListener("click", () => createNewPlaylist());
   dom.btnPlRename?.addEventListener("click", () => renameActivePlaylist());
+  dom.btnPlExport?.addEventListener("click", () => exportPlaylistsJson());
+  dom.btnPlImport?.addEventListener("click", () => dom.plImportInput?.click());
+  dom.plImportInput?.addEventListener("change", () => {
+    const f = dom.plImportInput.files?.[0] || null;
+    dom.plImportInput.value = "";
+    importPlaylistsJson(f);
+  });
   dom.btnPlDelete?.addEventListener("click", () => deleteActivePlaylist());
 
   function makeHvscEntry(relPath) {

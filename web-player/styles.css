@@ -1338,6 +1338,11 @@ kbd {
   background: var(--bg-hover);
   color: var(--cyan-text);
 }
+.lib-icon-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+  pointer-events: none;
+}
 .lib-icon-btn.fav-on {
   color: var(--amber);
 }
