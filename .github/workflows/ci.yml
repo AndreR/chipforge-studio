@@ -164,7 +164,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-        if: needs.changes.outputs.code_changed == 'true' || matrix.os == 'windows-latest'
+        if: needs.changes.outputs.code_changed == 'true' || (needs.changes.outputs.locales_changed == 'true' && matrix.os == 'windows-latest')
 
       - name: Install Linux audio dependencies
         if: needs.changes.outputs.code_changed == 'true' && matrix.os == 'ubuntu-latest'
@@ -175,7 +175,7 @@ jobs:
         run: choco install ffmpeg -y --no-progress
 
       - name: Setup .NET 10
-        if: needs.changes.outputs.code_changed == 'true' || matrix.os == 'windows-latest'
+        if: needs.changes.outputs.code_changed == 'true' || (needs.changes.outputs.locales_changed == 'true' && matrix.os == 'windows-latest')
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
@@ -216,3 +216,52 @@ jobs:
       - name: Run LocaleParityTests (locales-only on Windows)
         if: needs.changes.outputs.code_changed == 'false' && needs.changes.outputs.locales_changed == 'true' && matrix.os == 'windows-latest'
         run: dotnet run --project tests/ChipForge.Gui.Tests/ChipForge.Gui.Tests.csproj --configuration Release --no-build -- -class ChipForge.Gui.Tests.Headless.LocaleParityTests
+
+  # Stable single required status check for branch protection ruleset.
+  # Keeps web-player-only and docs-only PRs fast (no dummy matrix runners).
+  ci-gate:
+    name: ci-gate
+    needs: [ changes, web-player-check, build-and-test ]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required CI jobs passed
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code_changed }}
+          WEB_PLAYER_CHANGED: ${{ needs.changes.outputs.web_player_changed }}
+          LOCALES_CHANGED: ${{ needs.changes.outputs.locales_changed }}
+          WEB_PLAYER_RESULT: ${{ needs.web-player-check.result }}
+          BUILD_RESULT: ${{ needs.build-and-test.result }}
+        run: |
+          echo "changes=${CHANGES_RESULT} (code=${CODE_CHANGED}, web_player=${WEB_PLAYER_CHANGED}, locales=${LOCALES_CHANGED})"
+          echo "web-player-check=${WEB_PLAYER_RESULT}"
+          echo "build-and-test=${BUILD_RESULT}"
+
+          if [ "${CHANGES_RESULT}" != "success" ]; then
+            echo "::error::changes job did not succeed (${CHANGES_RESULT})"
+            exit 1
+          fi
+
+          if [ "${WEB_PLAYER_CHANGED}" = "true" ]; then
+            if [ "${WEB_PLAYER_RESULT}" != "success" ]; then
+              echo "::error::web-player-check was required but ended with '${WEB_PLAYER_RESULT}'"
+              exit 1
+            fi
+          elif [ "${WEB_PLAYER_RESULT}" != "success" ] && [ "${WEB_PLAYER_RESULT}" != "skipped" ]; then
+            echo "::error::web-player-check ended with '${WEB_PLAYER_RESULT}'"
+            exit 1
+          fi
+
+          if [ "${CODE_CHANGED}" = "true" ] || [ "${LOCALES_CHANGED}" = "true" ]; then
+            if [ "${BUILD_RESULT}" != "success" ]; then
+              echo "::error::build-and-test was required but ended with '${BUILD_RESULT}'"
+              exit 1
+            fi
+          elif [ "${BUILD_RESULT}" != "success" ] && [ "${BUILD_RESULT}" != "skipped" ]; then
+            echo "::error::build-and-test ended with '${BUILD_RESULT}'"
+            exit 1
+          fi
+
+          echo "All applicable CI jobs passed."
