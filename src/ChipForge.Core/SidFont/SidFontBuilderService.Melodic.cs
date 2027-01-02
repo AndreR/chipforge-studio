@@ -3495,9 +3495,20 @@ public sealed partial class SidFontBuilderService
             float rtScore = SidFontQualityGate.ComputeCompositeScore(rtForLeg);
             bool rescuesCatastrophic = baseLegTiers.Length > 0 && baseLegTiers.All(existingLeg =>
                 SidFontQualityGate.IsCatastrophicRelativeTo(existingLeg, rtForLeg.Loss, rtScore));
-            if (rtHasDefect && !rescuesCatastrophic)
+            // Preserve missing 1V/1-chip budget classes (dry_1v vs filtered_1v) from retrigger so
+            // ParetoPruneTiers makes the single authoritative budget-class decision (#94, #136).
+            bool fillsMissing1vBudgetClass =
+                rtForLeg.Voices == 1
+                && rtForLeg.Chips.Count == 1
+                && !baseLegTiers.Any(existingLeg =>
+                    existingLeg.Voices == 1
+                    && existingLeg.Chips.Count == 1
+                    && (existingLeg.NeedsFilter ? 1 : 0) <= (rtForLeg.NeedsFilter ? 1 : 0)
+                    && !SidFontQualityGate.HasTierQualityOrVibratoDefect(existingLeg));
+            if (rtHasDefect && !rescuesCatastrophic && !fillsMissing1vBudgetClass)
                 continue;
             if (legatoTier is null
+                || fillsMissing1vBudgetClass
                 || (rtScore < SidFontQualityGate.ComputeCompositeScore(legatoTier)
                     && SidFontQualityGate.ShouldReplaceTier(legatoTier, rtForLeg)))
             {

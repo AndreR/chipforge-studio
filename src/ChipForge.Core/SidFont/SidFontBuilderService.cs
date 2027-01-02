@@ -916,11 +916,11 @@ public sealed partial class SidFontBuilderService : IDisposable
                         {
                             bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
                             bool isAutoFillAlias = string.Equals(existingAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase);
-                            bool shouldRetryAlias = ShouldRetryExistingAliasForMode(
+                            bool shouldRetryAlias = !options.OnlyMissing1v && ShouldRetryExistingAliasForMode(
                                 deviationFiltered, cellDeviation, deviationMin, options.AutoTrainer, percussive,
                                 isAutoFillAlias, improve, options.Resume, options.BucketDrainOnly,
                                 existingAlias.EvalLoss, improveAbove, maxRestarts, existingAlias.TotalRestarts);
-                            if (!shouldRetryAlias && ShouldRetrySpikeAlias(improve, improveAbove, existingAlias, maxRestarts))
+                            if (!options.OnlyMissing1v && !shouldRetryAlias && ShouldRetrySpikeAlias(improve, improveAbove, existingAlias, maxRestarts))
                                 shouldRetryAlias = true;
 
                             if (!shouldRetryAlias)
@@ -959,7 +959,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                         }
                         else
                         {
-                            if (deviationFiltered && cellDeviation <= deviationMin)
+                            if (options.OnlyMissing1v || (deviationFiltered && cellDeviation <= deviationMin))
                             {
                                 planSlots.Add(new SidFontClusterSlot(
                                     slotIdx, entryId, entryName, false, category, cellKey,
@@ -1214,11 +1214,11 @@ public sealed partial class SidFontBuilderService : IDisposable
                             {
                                 bool percussive = string.Equals(existingAlias.Reason, "percussive_decay", StringComparison.OrdinalIgnoreCase);
                                 bool isAutoFillAlias = string.Equals(existingAlias.Reason, "cross_eval_fill", StringComparison.OrdinalIgnoreCase);
-                                bool shouldRetryAlias = ShouldRetryExistingAliasForMode(
+                                bool shouldRetryAlias = !options.OnlyMissing1v && ShouldRetryExistingAliasForMode(
                                     deviationFiltered, cellDeviation, deviationMin, options.AutoTrainer, percussive,
                                     isAutoFillAlias, improve, options.Resume, options.BucketDrainOnly,
                                     existingAlias.EvalLoss, improveAbove, maxRestarts, existingAlias.TotalRestarts);
-                                if (!shouldRetryAlias && ShouldRetrySpikeAlias(improve, improveAbove, existingAlias, maxRestarts))
+                                if (!options.OnlyMissing1v && !shouldRetryAlias && ShouldRetrySpikeAlias(improve, improveAbove, existingAlias, maxRestarts))
                                     shouldRetryAlias = true;
 
                                 if (!shouldRetryAlias)
@@ -1261,7 +1261,7 @@ public sealed partial class SidFontBuilderService : IDisposable
                             }
                             else
                             {
-                                if (deviationFiltered && cellDeviation <= deviationMin)
+                                if (options.OnlyMissing1v || (deviationFiltered && cellDeviation <= deviationMin))
                                 {
                                     planSlots.Add(new SidFontClusterSlot(
                                         slotIdx, entryId, entryName, false, category, cellKey,
@@ -1381,6 +1381,14 @@ public sealed partial class SidFontBuilderService : IDisposable
                         continue;
                     }
                 }
+                else if (options.OnlyMissing1v)
+                {
+                    planSlots.Add(new SidFontClusterSlot(
+                        slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
+                        SidFontClusterState.Skipped, null, null, 0));
+                    skipped++;
+                    continue;
+                }
 
                 planSlots.Add(new SidFontClusterSlot(
                     slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,
@@ -1388,7 +1396,7 @@ public sealed partial class SidFontBuilderService : IDisposable
             }
             else
             {
-                if (options.DeviationMin > 0f)
+                if (options.OnlyMissing1v || options.DeviationMin > 0f)
                 {
                     planSlots.Add(new SidFontClusterSlot(
                         slotIdx, entryId, entryName, true, SidFontCategories.Drums, cellKey,

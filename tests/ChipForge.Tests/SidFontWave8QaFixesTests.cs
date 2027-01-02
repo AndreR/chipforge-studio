@@ -133,14 +133,29 @@ public sealed class SidFontWave8QaFixesTests
         Assert.Contains(kept3v, t => t.Kind == SidFontTierKinds.Filtered1v && t.Voices == 1);
         Assert.Contains(kept3v, t => t.Kind == SidFontTierKinds.SameChip3v);
 
-        // Within the same (1-chip, 1-voice) budget class, a clean 1V tier DOES drop a defective 1V tier.
+        // Within the same (1-chip, 1-voice, needsFilter) budget class, a clean 1V tier DOES drop a defective 1V tier.
+        // Across filter classes (#136), a clean filtered_1v MUST NOT drop a non-catastrophic defective dry_1v fallback.
         var dry1vDefective = MakeTier(
             SidFontTierKinds.Dry1v, 1.42f, voices: 1, chips: ["8580"], needsFilter: false, profile: defectiveProfile);
         var filt1vClean = MakeTier(
             SidFontTierKinds.Filtered1v, 1.45f, voices: 1, chips: ["8580"], needsFilter: true, profile: cleanProfile);
-        var keptSameClass = SidFontArchive.ParetoPruneTiers([dry1vDefective, filt1vClean]);
-        var soleSameClass = Assert.Single(keptSameClass);
-        Assert.Equal(SidFontTierKinds.Filtered1v, soleSameClass.Kind);
+        var keptAcrossFilter = SidFontArchive.ParetoPruneTiers([dry1vDefective, filt1vClean]);
+        Assert.Contains(keptAcrossFilter, t => t.Kind == SidFontTierKinds.Dry1v && !t.NeedsFilter);
+        Assert.Contains(keptAcrossFilter, t => t.Kind == SidFontTierKinds.Filtered1v && t.NeedsFilter);
+
+        var dry1vCleanSameClass = MakeTier(
+            SidFontTierKinds.Dry1v, 1.45f, voices: 1, chips: ["8580"], needsFilter: false, profile: cleanProfile);
+        var keptSameClassDry = SidFontArchive.ParetoPruneTiers([dry1vDefective, dry1vCleanSameClass]);
+        var soleSameClassDry = Assert.Single(keptSameClassDry);
+        Assert.Equal(SidFontTierKinds.Dry1v, soleSameClassDry.Kind);
+        Assert.Equal(1.45f, soleSameClassDry.Loss, 3);
+
+        var filt1vDefectiveSameClass = MakeTier(
+            SidFontTierKinds.Filtered1v, 1.42f, voices: 1, chips: ["8580"], needsFilter: true, profile: defectiveProfile);
+        var keptSameClassFilt = SidFontArchive.ParetoPruneTiers([filt1vDefectiveSameClass, filt1vClean]);
+        var soleSameClassFilt = Assert.Single(keptSameClassFilt);
+        Assert.Equal(SidFontTierKinds.Filtered1v, soleSameClassFilt.Kind);
+        Assert.Equal(1.45f, soleSameClassFilt.Loss, 3);
 
         // A clean 1V tier DOES drop a defective higher-budget 2V tier.
         var sameChip2vDefective = MakeTier(
@@ -368,9 +383,14 @@ public sealed class SidFontWave8QaFixesTests
             sourceMultispeed: 4);
         Assert.False(SidFontQualityGate.HasVibratoDefect(clampedShift));
 
-        // ParetoPruneTiers drops the ghost/slow-ramp Dry1v tier when a clean 1V tier exists.
-        var pruned = SidFontArchive.ParetoPruneTiers([ghostGm001, cleanVib with { Kind = SidFontTierKinds.Filtered1v, NeedsFilter = true, Loss = 2.05f }]);
-        var survivor = Assert.Single(pruned);
+        // ParetoPruneTiers drops the ghost/slow-ramp Dry1v tier when a clean same-class Dry1v tier exists,
+        // while keeping it as an unfiltered fallback against a higher-budget Filtered1v tier (#136).
+        var prunedSameClass = SidFontArchive.ParetoPruneTiers([ghostGm001, cleanVib with { Kind = SidFontTierKinds.Dry1v, NeedsFilter = false, Loss = 2.05f }]);
+        var survivor = Assert.Single(prunedSameClass);
         Assert.False(SidFontQualityGate.HasVibratoDefect(survivor));
+
+        var prunedAcrossFilter = SidFontArchive.ParetoPruneTiers([ghostGm001, cleanVib with { Kind = SidFontTierKinds.Filtered1v, NeedsFilter = true, Loss = 2.05f }]);
+        Assert.Contains(prunedAcrossFilter, t => t.Kind == SidFontTierKinds.Dry1v && !t.NeedsFilter);
+        Assert.Contains(prunedAcrossFilter, t => t.Kind == SidFontTierKinds.Filtered1v && t.NeedsFilter);
     }
 }

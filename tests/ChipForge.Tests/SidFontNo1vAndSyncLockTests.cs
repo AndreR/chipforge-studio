@@ -276,4 +276,79 @@ public sealed class SidFontNo1vAndSyncLockTests
         Assert.Single(keptWithCleanDry);
         Assert.Equal(2.30f, keptWithCleanDry[0].Loss, 3);
     }
+
+    [Fact]
+    public void MergeLegatoAndRetriggerTiers_PreservesMissing1vBudgetClassesFromRetrigger()
+    {
+        var defectiveProfile = new SidFontQualityProfile
+        {
+            AttackSlopeErr = 0.61f,
+            SustainDropoutFrac = 0.01f,
+            RoughnessExcess = 0.02f,
+            DcDriftExcess = 0.01f,
+        };
+        var cleanProfile = new SidFontQualityProfile
+        {
+            AttackSlopeErr = 0.37f,
+            SustainDropoutFrac = 0.0f,
+            RoughnessExcess = 0.02f,
+            DcDriftExcess = 0.01f,
+        };
+
+        var retrigDry1v = MakeTier(SidFontTierKinds.Dry1v, voices: 1, loss: 1.261f) with
+        {
+            NeedsFilter = false,
+            QualityProfile = defectiveProfile,
+        };
+        var retrigCompact = MakeTier(SidFontTierKinds.Compact, voices: 1, loss: 0.381f) with
+        {
+            NeedsFilter = true,
+            Layers = [MakeValidLayer() with { Filter = new SidFontFilterData { Enabled = 1, Mode = Gt2Constants.FilterLp, Cutoff = 0x40, Res = 0x0B, VoiceMask = 1 } }],
+            QualityProfile = defectiveProfile,
+        };
+        var clean3v = MakeTier(SidFontTierKinds.CrossSid3v, voices: 3, loss: 0.262f, chips: ["8580", "8580"]) with
+        {
+            NeedsFilter = true,
+            Layers =
+            [
+                MakeValidLayer() with { Filter = new SidFontFilterData { Enabled = 1, Mode = Gt2Constants.FilterLp, Cutoff = 0x40, Res = 0x0B, VoiceMask = 1 } },
+                MakeValidLayer(),
+            ],
+            QualityProfile = cleanProfile,
+        };
+
+        var existingLegato = new SidFontCell
+        {
+            Register = "low",
+            Duration = "long",
+            VelocityBand = "mid",
+            Articulation = "legato",
+            Tiers = [clean3v],
+        };
+
+        var merged = SidFontBuilderService.MergeLegatoAndRetriggerTiers(
+            legatoTier: null,
+            existingLegatoCell: existingLegato,
+            prunedRetriggerTiers: [retrigDry1v, retrigCompact, clean3v]);
+
+        Assert.Contains(merged, t => t.Kind == SidFontTierKinds.Dry1v && !t.NeedsFilter);
+        Assert.Contains(merged, t => t.Kind == SidFontTierKinds.Compact && t.NeedsFilter);
+        Assert.Contains(merged, t => t.Kind == SidFontTierKinds.CrossSid3v);
+
+        // When a clean filtered_1v legato tier already exists, a non-catastrophic defective dry_1v
+        // from retrigger must still be preserved because filtered_1v cannot substitute for dry_1v.
+        var cleanLegFilt = MakeTier(SidFontTierKinds.Filtered1v, voices: 1, loss: 0.45f) with
+        {
+            NeedsFilter = true,
+            Layers = [MakeValidLayer() with { Filter = new SidFontFilterData { Enabled = 1, Mode = Gt2Constants.FilterLp, Cutoff = 0x40, Res = 0x04, VoiceMask = 1 } }],
+            QualityProfile = cleanProfile,
+        };
+        var mergedWithFiltLeg = SidFontBuilderService.MergeLegatoAndRetriggerTiers(
+            legatoTier: cleanLegFilt,
+            existingLegatoCell: existingLegato with { Tiers = [cleanLegFilt] },
+            prunedRetriggerTiers: [retrigDry1v]);
+
+        Assert.Contains(mergedWithFiltLeg, t => t.Kind == SidFontTierKinds.Dry1v && !t.NeedsFilter);
+        Assert.Contains(mergedWithFiltLeg, t => t.Kind == SidFontTierKinds.Filtered1v && t.NeedsFilter);
+    }
 }
